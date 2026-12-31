@@ -4017,5 +4017,556 @@ defmodule Muro.BufTest do
       assert {:error, "verilog: unsupported Buf in Holder"} =
                Muro.emit_verilog(v_data_p, explain: true)
     end
+
+    test "wnone-first and wnone-only matches across call/ctor/let/nested/scrutinee shapes and withBuf Opt callbacks compile and run in C" do
+      dir = tmp_dir("wnone_opt_join")
+
+      # Part 1: every reproducer shape for non-tail Opt-expected positions and every scrutinee kind
+      # (WBool, Nat, Enum, Data, Opt, Atom), including wnone-first, wnone-only, multi-arg calls,
+      # constructors, let bindings, nested non-tail match, and direct match over a wnone-first match.
+      opt_match_src = """
+      data HoldOpt : Type where
+        mkHO : Opt U32 → HoldOpt
+
+      data Switch : Type where
+        off : Switch
+        on : Switch
+
+      data Maybe32 : Type where
+        mnone : Maybe32
+        msome : U32 → Maybe32
+
+      def takeOpt : run Π (o : Opt U32) → U32 :=
+        λ (o : Opt U32) →
+          match o motive (λ _ → U32)
+            | wsome v => v
+            | wnone => toU32 9
+
+      def idO : run Π (o : Opt U32) → Opt U32 :=
+        λ (o : Opt U32) → o
+
+      def takeTwoOpt : run Π (o : Opt U32) → Π (k : U32) → U32 :=
+        λ (o : Opt U32) → λ (k : U32) →
+          match o motive (λ _ → U32)
+            | wsome v => addi v k
+            | wnone => addi (toU32 100) k
+
+      def unwrapHO : run Π (h : HoldOpt) → U32 :=
+        λ (h : HoldOpt) →
+          match h motive (λ _ → U32)
+            | mkHO o => takeOpt o
+
+      def callWnoneFirst : run Π (b : WBool) → Π (x : U32) → U32 :=
+        λ (b : WBool) → λ (x : U32) →
+          takeOpt (match b motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse => wsome x)
+
+      def callWnoneBoth : run Π (b : WBool) → U32 :=
+        λ (b : WBool) →
+          takeOpt (match b motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse => wnone)
+
+      def multiArgWnoneFirst : run Π (b : WBool) → Π (c : WBool) → Π (x : U32) → U32 :=
+        λ (b : WBool) → λ (c : WBool) → λ (x : U32) →
+          takeTwoOpt
+            (match b motive (λ _ → Opt U32)
+              | wtrue => wnone
+              | wfalse => wsome x)
+            (match c motive (λ _ → U32)
+              | wtrue => toU32 10
+              | wfalse => toU32 20)
+
+      def multiArgWnoneBoth : run Π (b : WBool) → U32 :=
+        λ (b : WBool) →
+          takeTwoOpt
+            (match b motive (λ _ → Opt U32)
+              | wtrue => wnone
+              | wfalse => wnone)
+            (toU32 5)
+
+      def ctorWnoneFirst : run Π (b : WBool) → Π (x : U32) → U32 :=
+        λ (b : WBool) → λ (x : U32) →
+          unwrapHO (mkHO (match b motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse => wsome x))
+
+      def ctorWnoneBoth : run Π (b : WBool) → U32 :=
+        λ (b : WBool) →
+          unwrapHO (mkHO (match b motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse => wnone))
+
+      def letWnoneFirst : run Π (b : WBool) → Π (x : U32) → U32 :=
+        λ (b : WBool) → λ (x : U32) →
+          (λ (o : Opt U32) → takeOpt o)
+            (match b motive (λ _ → Opt U32)
+              | wtrue => wnone
+              | wfalse => wsome x)
+
+      def letWnoneBoth : run Π (b : WBool) → U32 :=
+        λ (b : WBool) →
+          (λ (o : Opt U32) → takeOpt o)
+            (match b motive (λ _ → Opt U32)
+              | wtrue => wnone
+              | wfalse => wnone)
+
+      def nestedWnoneFirst : run Π (a : WBool) → Π (b : WBool) → Π (x : U32) → U32 :=
+        λ (a : WBool) → λ (b : WBool) → λ (x : U32) →
+          takeOpt (match a motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse =>
+              match b motive (λ _ → Opt U32)
+                | wtrue => wnone
+                | wfalse => wsome x)
+
+      def nestedWnoneBoth : run Π (a : WBool) → Π (b : WBool) → U32 :=
+        λ (a : WBool) → λ (b : WBool) →
+          takeOpt (match a motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse =>
+              match b motive (λ _ → Opt U32)
+                | wtrue => wnone
+                | wfalse => wnone)
+
+      def directMatchWnoneFirst : run Π (b : WBool) → Π (x : U32) → U32 :=
+        λ (b : WBool) → λ (x : U32) →
+          match (match b motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse => wsome x)
+          motive (λ _ → U32)
+            | wsome v => v
+            | wnone => toU32 77
+
+      def natWnoneFirst : run Π (n : Nat) → U32 :=
+        λ (n : Nat) →
+          takeOpt (match n motive (λ _ → Opt U32)
+            | 0 => wnone
+            | suc y => wsome (toU32 y))
+
+      def swOff : run Switch := off
+      def swOn : run Switch := on
+      def mbNone : run Maybe32 := mnone
+      def mbSome : run Π (x : U32) → Maybe32 := λ (x : U32) → msome x
+
+      def enumWnoneFirst : run Π (sw : Switch) → Π (x : U32) → U32 :=
+        λ (sw : Switch) → λ (x : U32) →
+          takeOpt (idO (match sw motive (λ _ → Opt U32)
+            | off => wnone
+            | on => wsome x))
+
+      def dataWnoneFirst : run Π (m : Maybe32) → U32 :=
+        λ (m : Maybe32) →
+          takeOpt (idO (match m motive (λ _ → Opt U32)
+            | mnone => wnone
+            | msome x => wsome x))
+
+      def optWnoneFirst : run Π (o : Opt U32) → Π (x : U32) → U32 :=
+        λ (o : Opt U32) → λ (x : U32) →
+          takeOpt (match o motive (λ _ → Opt U32)
+            | wsome _ => wnone
+            | wnone => wsome x)
+
+      def atomLitA : run Atom := :empty
+      def atomLitB : run Atom := :full
+
+      def atomWnoneFirst : run Π (a : Atom) → Π (x : U32) → U32 :=
+        λ (a : Atom) → λ (x : U32) →
+          takeOpt (match a motive (λ _ → Opt U32)
+            | :empty => wnone
+            | :full => wsome x)
+      """
+
+      # Verify Muro.IR.Check and Muro.IR.Anf infer concrete {:opt, :u32} on wnone-first matches.
+      {opt_book, {:ok, opt_funs}} = check_and_elab(opt_match_src)
+      assert :ok = Muro.IR.Check.check(opt_funs, book: opt_book)
+      anf_funs = Muro.IR.Anf.funs(opt_funs, book: opt_book)
+      assert :ok = Muro.IR.Check.check(anf_funs, book: opt_book)
+      anf_call = Enum.find(anf_funs, &(&1.name == "callWnoneFirst"))
+      assert {:let, _, {:opt, :u32}, _, {:match, _, _}, _} = find_let(anf_call.body)
+
+      for {mode, emit_opts, pfx} <- [
+            {"plain", [nif: false], ""},
+            {"noshare", [nif: false, share: false], ""},
+            {"pref", [nif: false, c_prefix: "p_"], "p_"}
+          ] do
+        tag = "opt_match_#{mode}"
+        p = write_muro!(dir, "#{tag}.muro", opt_match_src)
+        assert :ok = Muro.check_file(p)
+        assert {:ok, [hp, cp]} = Muro.emit_c(p, emit_opts)
+
+        main_c = """
+        #include <assert.h>
+        #include "#{Path.basename(hp)}"
+
+        int main(void) {
+          assert(#{pfx}callWnoneFirst(1, 31) == 9);
+          assert(#{pfx}callWnoneFirst(0, 31) == 31);
+          assert(#{pfx}callWnoneBoth(1) == 9);
+          assert(#{pfx}callWnoneBoth(0) == 9);
+
+          assert(#{pfx}multiArgWnoneFirst(1, 1, 7) == 110);
+          assert(#{pfx}multiArgWnoneFirst(0, 1, 7) == 17);
+          assert(#{pfx}multiArgWnoneFirst(0, 0, 7) == 27);
+          assert(#{pfx}multiArgWnoneBoth(1) == 105);
+          assert(#{pfx}multiArgWnoneBoth(0) == 105);
+
+          assert(#{pfx}ctorWnoneFirst(1, 41) == 9);
+          assert(#{pfx}ctorWnoneFirst(0, 41) == 41);
+          assert(#{pfx}ctorWnoneBoth(1) == 9);
+          assert(#{pfx}ctorWnoneBoth(0) == 9);
+
+          assert(#{pfx}letWnoneFirst(1, 51) == 9);
+          assert(#{pfx}letWnoneFirst(0, 51) == 51);
+          assert(#{pfx}letWnoneBoth(1) == 9);
+          assert(#{pfx}letWnoneBoth(0) == 9);
+
+          assert(#{pfx}nestedWnoneFirst(1, 0, 61) == 9);
+          assert(#{pfx}nestedWnoneFirst(0, 1, 61) == 9);
+          assert(#{pfx}nestedWnoneFirst(0, 0, 61) == 61);
+          assert(#{pfx}nestedWnoneBoth(1, 0) == 9);
+          assert(#{pfx}nestedWnoneBoth(0, 0) == 9);
+
+          assert(#{pfx}directMatchWnoneFirst(1, 88) == 77);
+          assert(#{pfx}directMatchWnoneFirst(0, 88) == 88);
+
+          assert(#{pfx}natWnoneFirst(0) == 9);
+          assert(#{pfx}natWnoneFirst(4) == 3);
+
+          assert(#{pfx}enumWnoneFirst(#{pfx}swOff(), 19) == 9);
+          assert(#{pfx}enumWnoneFirst(#{pfx}swOn(), 19) == 19);
+
+          assert(#{pfx}dataWnoneFirst(#{pfx}mbNone()) == 9);
+          assert(#{pfx}dataWnoneFirst(#{pfx}mbSome(23)) == 23);
+
+          muro__opt_u32 some_v = {1, 5};
+          muro__opt_u32 none_v = {0, 0};
+          assert(#{pfx}optWnoneFirst(some_v, 67) == 9);
+          assert(#{pfx}optWnoneFirst(none_v, 67) == 67);
+
+          assert(#{pfx}atomWnoneFirst(#{pfx}atomLitA(), 73) == 9);
+          assert(#{pfx}atomWnoneFirst(#{pfx}atomLitB(), 73) == 73);
+          return 0;
+        }
+        """
+
+        main_path = Path.join(dir, "#{tag}_main.c")
+        File.write!(main_path, main_c)
+        bin = Path.join(dir, "#{tag}_bin")
+        assert :ok = cc!(dir, [Path.basename(cp), Path.basename(main_path)], bin)
+        assert {"", 0} = System.cmd(bin, [], stderr_to_stdout: true)
+      end
+
+      # Part 2: withBuf ... (Opt T) callbacks returning wnone, wnone-first match, wnone-only match,
+      # and sliceFold starting at wnone, in both tail and non-tail positions.
+      withbuf_opt_src = """
+      def takeOpt : run Π (o : Opt U32) → U32 :=
+        λ (o : Opt U32) →
+          match o motive (λ _ → U32)
+            | wsome v => v
+            | wnone => toU32 9
+
+      def wbMatchTail : run Π (flg : WBool) → Opt U32 :=
+        λ (flg : WBool) →
+          withBuf U32 (toU64 2) (toU32 42) (Opt U32) (λ (buf : Buf U32) →
+            match flg motive (λ _ → Opt U32)
+              | wtrue => wnone
+              | wfalse => let (v, _b1) = bufGet buf (toU64 0) in v)
+
+      def wbMatchCall : run Π (flg : WBool) → U32 :=
+        λ (flg : WBool) →
+          takeOpt (withBuf U32 (toU64 2) (toU32 42) (Opt U32) (λ (buf : Buf U32) →
+            match flg motive (λ _ → Opt U32)
+              | wtrue => wnone
+              | wfalse => let (v, _b1) = bufGet buf (toU64 0) in v))
+
+      def wbMatchScrut : run Π (flg : WBool) → U32 :=
+        λ (flg : WBool) →
+          match (withBuf U32 (toU64 2) (toU32 42) (Opt U32) (λ (buf : Buf U32) →
+            match flg motive (λ _ → Opt U32)
+              | wtrue => wnone
+              | wfalse => let (v, _b1) = bufGet buf (toU64 0) in v))
+          motive (λ _ → U32)
+            | wsome v => v
+            | wnone => toU32 13
+
+      def wbNoneTail : run Opt U32 :=
+        withBuf U32 (toU64 2) (toU32 0) (Opt U32) (λ (_b : Buf U32) → wnone)
+
+      def wbNoneCall : run U32 :=
+        takeOpt (withBuf U32 (toU64 2) (toU32 0) (Opt U32) (λ (_b : Buf U32) → wnone))
+
+      def wbNoneLet : run U32 :=
+        (λ (o : Opt U32) → takeOpt o)
+          (withBuf U32 (toU64 2) (toU32 0) (Opt U32) (λ (_b : Buf U32) → wnone))
+
+      def wbNoneBoth : run Π (flg : WBool) → Opt U32 :=
+        λ (flg : WBool) →
+          withBuf U32 (toU64 2) (toU32 0) (Opt U32) (λ (b : Buf U32) →
+            let (_n, _b1) = bufLen b in
+            match flg motive (λ _ → Opt U32)
+              | wtrue => wnone
+              | wfalse => wnone)
+
+      def wbFoldNone : run Π (s : Slice) → Opt U32 :=
+        λ (s : Slice) →
+          withBuf U32 (toU64 2) (toU32 0) (Opt U32) (λ (_b : Buf U32) →
+            sliceFold (Opt U32) wnone
+              (λ (c : U8) → λ (_ : Slice) → λ (_acc : Opt U32) → wsome (asU32 c))
+              s)
+
+      def matchArmWbNone : run Π (flg : WBool) → Opt U32 :=
+        λ (flg : WBool) →
+          match flg motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse => withBuf U32 (toU64 2) (toU32 0) (Opt U32) (λ (_b : Buf U32) → wnone)
+      """
+
+      for {mode, emit_opts, pfx} <- [
+            {"plain", [nif: false], ""},
+            {"pref", [nif: false, c_prefix: "p_"], "p_"}
+          ] do
+        tag = "withbuf_opt_#{mode}"
+        p = write_muro!(dir, "#{tag}.muro", withbuf_opt_src)
+        assert :ok = Muro.check_file(p)
+        assert {:ok, [hp, cp]} = Muro.emit_c(p, emit_opts)
+
+        main_c = """
+        #include <assert.h>
+        #include "#{Path.basename(hp)}"
+
+        int main(void) {
+          muro__opt_u32 r1 = #{pfx}wbMatchTail(1);
+          assert(r1.tag == 0);
+          muro__opt_u32 r2 = #{pfx}wbMatchTail(0);
+          assert(r2.tag == 1 && r2.val == 42);
+
+          assert(#{pfx}wbMatchCall(1) == 9);
+          assert(#{pfx}wbMatchCall(0) == 42);
+          assert(#{pfx}wbMatchScrut(1) == 13);
+          assert(#{pfx}wbMatchScrut(0) == 42);
+
+          muro__opt_u32 r3 = #{pfx}wbNoneTail();
+          assert(r3.tag == 0);
+          assert(#{pfx}wbNoneCall() == 9);
+          assert(#{pfx}wbNoneLet() == 9);
+          assert(#{pfx}wbNoneBoth(1).tag == 0);
+          assert(#{pfx}wbNoneBoth(0).tag == 0);
+
+          static const uint8_t bytes[2] = {7, 11};
+          muro__slice s_empty = muro__slice_empty();
+          muro__slice s_nonempty = {bytes, 2};
+          assert(#{pfx}wbFoldNone(s_empty).tag == 0);
+          muro__opt_u32 rf = #{pfx}wbFoldNone(s_nonempty);
+          assert(rf.tag == 1 && rf.val == 11);
+          assert(#{pfx}matchArmWbNone(1).tag == 0);
+          assert(#{pfx}matchArmWbNone(0).tag == 0);
+          return 0;
+        }
+        """
+
+        main_path = Path.join(dir, "#{tag}_main.c")
+        File.write!(main_path, main_c)
+        bin = Path.join(dir, "#{tag}_bin")
+        assert :ok = cc!(dir, [Path.basename(cp), Path.basename(main_path)], bin)
+        assert {"", 0} = System.cmd(bin, [], stderr_to_stdout: true)
+      end
+
+      # Part 3: negative tests verifying genuinely mismatched Opt types, polymorphic pair/stream
+      # Opt wrappers (Nit 2), polymorphic Opt slots, and non-Data / escaping withBuf arms remain refused.
+      for {name, expected, src} <- [
+            {"mismatch_opt_alias_match", "c:unsupported: run go: mismatched Opt layout",
+             """
+             def MyElem : spec Type := U32
+
+             def go : run Π (b : WBool) → Π (x : U32) → Opt MyElem :=
+               λ (b : WBool) → λ (x : U32) →
+                 match b motive (λ _ → Opt MyElem)
+                   | wtrue => wnone
+                   | wfalse => wsome x
+             """},
+            {"mismatch_opt_alias_var_arg", "c:unsupported: run go: mismatched Opt layout",
+             """
+             def MyElem : spec Type := U32
+
+             def takeOpt : run Π (o : Opt U32) → U32 :=
+               λ (o : Opt U32) →
+                 match o motive (λ _ → U32)
+                   | wsome v => v
+                   | wnone => toU32 0
+
+             def go : run Π (o : Opt MyElem) → U32 :=
+               λ (o : Opt MyElem) → takeOpt o
+             """},
+            {"slot_box_wnone_match", "c:unsupported: run go: Opt in a polymorphic slot",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (b : WBool) → Π (x : U32) → Box (Opt U32) :=
+               λ (b : WBool) → λ (x : U32) →
+                 box (match b motive (λ _ → Opt U32)
+                   | wtrue => wnone
+                   | wfalse => wsome x)
+             """},
+            {"slot_box_wnone_only_match", "c:unsupported: run go: Opt in a polymorphic slot",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (b : WBool) → Box (Opt U32) :=
+               λ (b : WBool) →
+                 box (match b motive (λ _ → Opt U32)
+                   | wtrue => wnone
+                   | wfalse => wnone)
+             """},
+            {"pair_wnone_match", "c:unsupported: run go: Opt in a pair",
+             """
+             def go : run Π (b : WBool) → Π (x : U32) → Opt U32 × U32 :=
+               λ (b : WBool) → λ (x : U32) →
+                 (match b motive (λ _ → Opt U32)
+                   | wtrue => wnone
+                   | wfalse => wsome x, toU32 1)
+             """},
+            {"nit2_wrappo_unused", "c:unsupported: type WrapPO: Opt of polymorphic payload",
+             """
+             data WrapPO (A : Type) : Type where
+               mkWPO : Opt (A × U32) → WrapPO A
+
+             def ok : run Nat := 0
+             """},
+            {"nit2_wrapso_unused", "c:unsupported: type WrapSO: Opt of polymorphic payload",
+             """
+             data WrapSO (A : Type) : Type where
+               mkWSO : Opt (Stream A) → WrapSO A
+
+             def ok : run Nat := 0
+             """},
+            {"nit2_wrappo_match", "c:unsupported: run go: Opt of polymorphic payload",
+             """
+             data WrapPO (A : Type) : Type where
+               mkWPO : Opt (A × U32) → WrapPO A
+
+             def go : run Π (w : WrapPO U32) → U32 :=
+               λ (w : WrapPO U32) →
+                 match w motive (λ _ → U32)
+                   | mkWPO o =>
+                     match o motive (λ _ → U32)
+                       | wsome _ => toU32 1
+                       | wnone => toU32 0
+             """},
+            {"nit2_wrapso_unpack", "c:unsupported: type WrapSO: Opt of polymorphic payload",
+             """
+             data WrapSO (A : Type) : Type where
+               mkWSO : Opt (Stream A) → WrapSO A
+
+             def go : run Π (w : WrapSO U32) → U32 :=
+               λ (w : WrapSO U32) →
+                 match w motive (λ _ → U32)
+                   | mkWSO _o => toU32 0
+             """},
+            {"nit2_poly_opt_pair_id", "c:unsupported: run idPO: Opt of polymorphic payload",
+             """
+             def idPO : run Π (-A : Type) → Π (o : Opt (A × U32)) → Opt (A × U32) :=
+               λ (-A : Type) → λ (o : Opt (A × U32)) → o
+             """},
+            {"nit2_poly_opt_stream_id", "c:unsupported: run idSO: Opt of polymorphic payload",
+             """
+             def idSO : run Π (-A : Type) → Π (o : Opt (Stream A)) → Opt (Stream A) :=
+               λ (-A : Type) → λ (o : Opt (Stream A)) → o
+             """},
+            {"nit2_wrappo_cross_concrete", "c:unsupported: run go: mismatched Opt layout",
+             """
+             data WrapPO (A : Type) : Type where
+               mkWPO : Opt (A × U32) → WrapPO A
+
+             def go : run Π (w : WrapPO U32) → Opt (U32 × U32) :=
+               λ (w : WrapPO U32) →
+                 match w motive (λ _ → Opt (U32 × U32))
+                   | mkWPO o => o
+             """},
+            {"nit2_wrapso_cross_concrete", "c:unsupported: run go: mismatched Opt layout",
+             """
+             data WrapSO (A : Type) : Type where
+               mkWSO : Opt (Stream A) → WrapSO A
+
+             def go : run Π (w : WrapSO U32) → Opt (Stream U32) :=
+               λ (w : WrapSO U32) →
+                 match w motive (λ _ → Opt (Stream U32))
+                   | mkWSO o => o
+             """}
+          ] do
+        p = write_muro!(dir, "#{name}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false, c_prefix: "p_")
+      end
+
+      # Muro.IR.Check negative tests: withBuf still refuses polymorphic {:opt, :opaque} variables
+      # and buffer escapes even when hidden in a second arm after wnone.
+      poly_opt_var = [
+        %{
+          name: "bad_poly_opt_var",
+          export: true,
+          params: [{"o", {:opt, :opaque}, :affine}],
+          ret: {:opt, :opaque},
+          body:
+            {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []},
+             {:wrd, :u32, {:lit, :u32, 0}, []}, "b", :affine, {:var, "o"}}
+        }
+      ]
+
+      assert {:error, errs} = IRCheck.check(poly_opt_var)
+
+      assert Enum.any?(
+               errs,
+               &String.contains?(&1, "withBuf result layout {:opt, :opaque} is not Data")
+             )
+
+      poly_opt_arm2 = [
+        %{
+          name: "bad_poly_opt_arm2",
+          export: true,
+          params: [{"flg", :wbool, :reuse}, {"o", {:opt, :opaque}, :affine}],
+          ret: {:opt, :opaque},
+          body:
+            {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []},
+             {:wrd, :u32, {:lit, :u32, 0}, []}, "b", :affine,
+             {:match, {:var, "flg"},
+              [
+                {:arm, "wtrue", [], {:wrd, :u8, :none, []}},
+                {:arm, "wfalse", [], {:var, "o"}}
+              ]}}
+        }
+      ]
+
+      assert {:error, errs} = IRCheck.check(poly_opt_arm2)
+
+      assert Enum.any?(
+               errs,
+               &String.contains?(&1, "withBuf result layout {:opt, :opaque} is not Data")
+             )
+
+      buf_escape_arm2 = [
+        %{
+          name: "bad_buf_arm2",
+          export: true,
+          params: [{"flg", :wbool, :reuse}],
+          ret: {:opt, :u32},
+          body:
+            {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []},
+             {:wrd, :u32, {:lit, :u32, 0}, []}, "b", :affine,
+             {:match, {:var, "flg"},
+              [
+                {:arm, "wtrue", [], {:wrd, :u8, :none, []}},
+                {:arm, "wfalse", [], {:var, "b"}}
+              ]}}
+        }
+      ]
+
+      assert {:error, errs} = IRCheck.check(buf_escape_arm2)
+      assert Enum.any?(errs, &String.contains?(&1, "withBuf result contains a buffer"))
+    end
   end
 end

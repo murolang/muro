@@ -716,19 +716,7 @@ defmodule Muro.IR.Check do
         do: path_grade_errors(fun.name, bname, bgrade, bpaths),
         else: []
 
-    ret_lay = infer(body, env1, ctx)
-
-    ret_err =
-      cond do
-        contains_buf_lay?(ret_lay, ctx) ->
-          ["#{fun.name}: withBuf result contains a buffer"]
-
-        ret_lay not in [:unknown, :opaque] and not data_lay?(ret_lay, ctx) ->
-          ["#{fun.name}: withBuf result layout #{inspect(ret_lay)} is not Data"]
-
-        true ->
-          []
-      end
+    ret_err = check_withbuf_ret(body, env1, fun, ctx)
 
     {seq(lpaths, Enum.map(bpaths, &drop_binder(&1, bname))),
      head_err ++ lerr ++ arg_err ++ berr ++ gerr ++ ret_err}
@@ -1600,14 +1588,18 @@ defmodule Muro.IR.Check do
   defp infer({:data, name, _}, _env, _ctx), do: {:data, name}
 
   defp infer({:match, s, arms}, env, ctx) when is_list(arms) and arms != [] do
-    infer_arm(hd(arms), infer(s, env, ctx), env, ctx)
+    scrut_lay = infer(s, env, ctx)
+    arms |> Enum.map(&infer_arm(&1, scrut_lay, env, ctx)) |> join_lays()
   end
 
-  defp infer({:match, s, _lay, arms}, env, ctx) when is_list(arms) and arms != [] do
-    infer_arm(hd(arms), infer(s, env, ctx), env, ctx)
+  defp infer({:match, s, lay, arms}, env, ctx) when is_list(arms) and arms != [] do
+    scrut_lay = join_lay(infer(s, env, ctx), lay)
+    arms |> Enum.map(&infer_arm(&1, scrut_lay, env, ctx)) |> join_lays()
   end
 
-  defp infer({:bfold, _, _, z, _}, env, ctx), do: infer(z, env, ctx)
+  defp infer({:bfold, step, _, z, _}, env, ctx),
+    do: join_lay(call_ret(ctx, step), infer(z, env, ctx))
+
   defp infer({:loop, _, _, _, {_, lay, _}, _, _, _, _}, _env, _ctx), do: lay
   defp infer({:inout, name, _}, _env, ctx), do: call_ret(ctx, name)
 
@@ -1738,6 +1730,93 @@ defmodule Muro.IR.Check do
 
     infer(tm, env1, ctx)
   end
+
+  defp check_withbuf_ret({:let, x, lay, _g, _v, b}, env, fun, ctx) when is_binary(x) do
+    check_withbuf_ret(b, Map.put(env, x, %{grade: :reuse, lay: lay}), fun, ctx)
+  end
+
+  defp check_withbuf_ret({:letp, a, b, e, body}, env, fun, ctx) do
+    {alay, blay} =
+      case infer(e, env, ctx) do
+        {:pair, x, y} -> {x, y}
+        _ -> {:unknown, :unknown}
+      end
+
+    env1 =
+      env
+      |> Map.put(a, %{grade: :reuse, lay: alay})
+      |> Map.put(b, %{grade: :reuse, lay: blay})
+
+    check_withbuf_ret(body, env1, fun, ctx)
+  end
+
+  defp check_withbuf_ret({:match, s, arms}, env, fun, ctx) when is_list(arms) and arms != [] do
+    check_withbuf_arms(arms, infer(s, env, ctx), env, fun, ctx)
+  end
+
+  defp check_withbuf_ret({:match, s, lay, arms}, env, fun, ctx)
+       when is_list(arms) and arms != [] do
+    check_withbuf_arms(arms, join_lay(infer(s, env, ctx), lay), env, fun, ctx)
+  end
+
+  defp check_withbuf_ret({:with_buf, elem, _len, _init, bname, bgrade, body}, env, fun, ctx)
+       when is_binary(bname) do
+    check_withbuf_ret(body, Map.put(env, bname, %{grade: bgrade, lay: {:buf, elem}}), fun, ctx)
+  end
+
+  defp check_withbuf_ret({:wrd, _, :none, _}, _env, _fun, _ctx), do: []
+
+  defp check_withbuf_ret(tm, env, fun, ctx) do
+    ret_lay = infer(tm, env, ctx)
+
+    cond do
+      contains_buf_lay?(ret_lay, ctx) ->
+        ["#{fun.name}: withBuf result contains a buffer"]
+
+      ret_lay not in [:unknown, :opaque] and not data_lay?(ret_lay, ctx) ->
+        ["#{fun.name}: withBuf result layout #{inspect(ret_lay)} is not Data"]
+
+      true ->
+        []
+    end
+  end
+
+  defp check_withbuf_arms(arms, scrut_lay, env, fun, ctx) do
+    Enum.flat_map(arms, fn {:arm, tag, names, tm} ->
+      lays = arm_field_lays(scrut_lay, tag, names, ctx)
+
+      env1 =
+        Enum.zip(names, lays)
+        |> Enum.reduce(env, fn {n, lay}, env ->
+          Map.put(env, n, %{grade: :reuse, lay: lay})
+        end)
+
+      check_withbuf_ret(tm, env1, fun, ctx)
+    end)
+  end
+
+  defp join_lays([]), do: :unknown
+  defp join_lays(lays), do: Enum.reduce(lays, &join_lay/2)
+
+  defp join_lay(:unknown, b), do: b
+  defp join_lay(a, :unknown), do: a
+  defp join_lay(:opaque, b), do: b
+  defp join_lay(a, :opaque), do: a
+  defp join_lay({:opt, a}, {:opt, b}), do: {:opt, join_lay(a, b)}
+
+  defp join_lay({:pair, a1, b1}, {:pair, a2, b2}),
+    do: {:pair, join_lay(a1, a2), join_lay(b1, b2)}
+
+  defp join_lay({:stream, a}, {:stream, b}), do: {:stream, join_lay(a, b)}
+  defp join_lay({:fn, a1, b1}, {:fn, a2, b2}), do: {:fn, join_lay(a1, a2), join_lay(b1, b2)}
+  defp join_lay({:data, n}, {:data, n, args}) when is_list(args), do: {:data, n, args}
+  defp join_lay({:data, n, args}, {:data, n}) when is_list(args), do: {:data, n, args}
+
+  defp join_lay({:data, n, as}, {:data, n, bs})
+       when is_list(as) and is_list(bs) and length(as) == length(bs),
+       do: {:data, n, Enum.zip_with(as, bs, &join_lay/2)}
+
+  defp join_lay(a, _b), do: a
 
   defp call_ret(ctx, name) do
     case Map.fetch(ctx.by_name, name) do

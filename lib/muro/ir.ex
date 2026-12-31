@@ -1673,18 +1673,20 @@ defmodule Muro.IR do
     end
   end
 
-  defp elab_form(st, {tag, _ty, z, f, s}, ctx, k) when tag in [:bfold, :afold] do
+  defp elab_form(st, {tag, ty, z, f, s}, ctx, k) when tag in [:bfold, :afold] do
     case peel_fold(f) do
       {:ok, bname, bq, rname, rq, aname, aq, body} ->
         with {:ok, ez} <- elab(st, z, ctx, k),
-             {:ok, es} <- elab(st, s, ctx, ez.k) do
+             {:ok, es} <- elab(st, s, ctx, ez.k),
+             {:ok, tlay} <- layout_of(st_for_ctx(st, ctx), ty) do
+          alay = bind_layout(tlay, ez.lay)
           caps = fold_captures(body, [bname, rname, aname], ctx)
           id = es.k
 
           body_ctx = [
             {:live, bname, :u8},
             {:live, rname, :slice},
-            {:live, aname, ez.lay} | ctx
+            {:live, aname, alay} | ctx
           ]
 
           with {:ok, be} <- elab(st, body, body_ctx, id + 1) do
@@ -1698,15 +1700,15 @@ defmodule Muro.IR do
                   [
                     {bname, :u8, live_grade(bq)},
                     {rname, :slice, live_grade(rq)},
-                    {aname, ez.lay, live_grade(aq)}
+                    {aname, alay, live_grade(aq)}
                   ],
-              ret: ez.lay,
+              ret: alay,
               body: be.tm
             }
 
             ok(
               {:bfold, "step#{id}", cap_terms(caps), ez.tm, es.tm},
-              ez.lay,
+              alay,
               ez.steps ++ es.steps ++ be.steps ++ [step],
               be.k
             )

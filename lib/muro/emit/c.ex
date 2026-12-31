@@ -2004,8 +2004,23 @@ defmodule Muro.Emit.C do
   defp slot_word(want, ex), do: "(#{want})(#{ex})"
 
   defp fitted_lay(lay, ty, st) do
-    if String.trim(ty) == g("slot"), do: :slot, else: adapted_lay(lay, ty, st)
+    want = String.trim(ty)
+
+    cond do
+      want == g("slot") ->
+        :slot
+
+      opt_placeholder_lay?(lay) and opt_ctype?(want) and want != opt_name(:opaque) ->
+        {:opt_none, want}
+
+      true ->
+        adapted_lay(lay, ty, st)
+    end
   end
+
+  defp opt_placeholder_lay?({:opt, :opaque}), do: true
+  defp opt_placeholder_lay?({:opt, inner}), do: opt_placeholder_lay?(inner)
+  defp opt_placeholder_lay?(_), do: false
 
   defp adapted_lay(lay, ty, st) do
     want = String.trim(ty)
@@ -2772,7 +2787,10 @@ defmodule Muro.Emit.C do
 
   defp lay_of({:call, name, _}, _env, st), do: call_lay(st, name)
   defp lay_of({:inout, name, _}, _env, st), do: call_lay(st, name)
-  defp lay_of({:bfold, _, _, z, _}, env, st), do: lay_of(z, env, st)
+
+  defp lay_of({:bfold, step, _, z, _}, env, st),
+    do: join_lay(fold_ret(st, step), lay_of(z, env, st))
+
   defp lay_of({:loop, _, _, _, {_, alay, _}, _, _, _, _}, _env, _st), do: alay
   defp lay_of({:gfold2, _}, _env, _st), do: {:data, "Vec"}
   defp lay_of({:con, d, _, _}, _env, _st), do: {:data, d}
@@ -2847,7 +2865,7 @@ defmodule Muro.Emit.C do
 
   defp lay_of({:match, scrut, arms}, env, st) do
     case match_kind(lay_of(scrut, env, st), arms, st.book) do
-      :nat -> arm_result(arms, env, st)
+      :nat -> nat_result(arms, env, st)
       :atom -> arm_result(arms, env, st)
       :wbool -> arm_result(arms, env, st)
       {:opt, pay} -> opt_result(pay, arms, env, st)
@@ -2869,25 +2887,72 @@ defmodule Muro.Emit.C do
   defp wrd_lay(k, op) when op in [:cadd, :csub, :cmul, :div, :rem], do: {:opt, k}
   defp wrd_lay(_, _), do: :opaque
 
-  defp arm_result([{:arm, _, _, body} | _], env, st), do: lay_of(body, env, st)
-  defp arm_result(_, _env, _st), do: :opaque
-
-  defp opt_result(pay, [{:arm, "wsome", [y], body} | _], env, st) do
-    lay_of(body, [{y, "", pay} | env], st)
+  defp arm_result(arms, env, st) when is_list(arms) do
+    arms
+    |> Enum.map(fn {:arm, _, _, body} -> lay_of(body, env, st) end)
+    |> join_lays()
   end
 
-  defp opt_result(_pay, arms, env, st), do: arm_result(arms, env, st)
+  defp arm_result(_, _env, _st), do: :opaque
 
-  defp data_result(dname, [{:arm, cname, binders, body} | _], env, st) do
-    env1 =
-      binders
-      |> Enum.zip(field_lays(st.book, dname, cname))
-      |> Enum.reduce(env, fn {name, lay}, env -> [{name, "", lay} | env] end)
+  defp nat_result(arms, env, st) when is_list(arms) do
+    arms
+    |> Enum.map(fn
+      {:arm, "suc", [y], body} -> lay_of(body, [{y, "", :nat} | env], st)
+      {:arm, _, _, body} -> lay_of(body, env, st)
+    end)
+    |> join_lays()
+  end
 
-    lay_of(body, env1, st)
+  defp nat_result(_, _env, _st), do: :opaque
+
+  defp opt_result(pay, arms, env, st) when is_list(arms) do
+    arms
+    |> Enum.map(fn
+      {:arm, "wsome", [y], body} -> lay_of(body, [{y, "", pay} | env], st)
+      {:arm, _, _, body} -> lay_of(body, env, st)
+    end)
+    |> join_lays()
+  end
+
+  defp opt_result(_pay, _, _env, _st), do: :opaque
+
+  defp data_result(dname, arms, env, st) when is_list(arms) do
+    arms
+    |> Enum.map(fn {:arm, cname, binders, body} ->
+      env1 =
+        binders
+        |> Enum.zip(field_lays(st.book, dname, cname))
+        |> Enum.reduce(env, fn {name, lay}, env -> [{name, "", lay} | env] end)
+
+      lay_of(body, env1, st)
+    end)
+    |> join_lays()
   end
 
   defp data_result(_dname, _, _env, _st), do: :opaque
+
+  defp join_lays([]), do: :opaque
+  defp join_lays(lays), do: Enum.reduce(lays, &join_lay/2)
+
+  defp join_lay(:opaque, b), do: b
+  defp join_lay(a, :opaque), do: a
+  defp join_lay(:slot, b), do: b
+  defp join_lay(a, :slot), do: a
+  defp join_lay({:opt, a}, {:opt, b}), do: {:opt, join_lay(a, b)}
+
+  defp join_lay({:pair, a1, b1}, {:pair, a2, b2}),
+    do: {:pair, join_lay(a1, a2), join_lay(b1, b2)}
+
+  defp join_lay({:stream, a}, {:stream, b}), do: {:stream, join_lay(a, b)}
+  defp join_lay({:data, n}, {:data, n, args}) when is_list(args), do: {:data, n, args}
+  defp join_lay({:data, n, args}, {:data, n}) when is_list(args), do: {:data, n, args}
+
+  defp join_lay({:data, n, as}, {:data, n, bs})
+       when is_list(as) and is_list(bs) and length(as) == length(bs),
+       do: {:data, n, Enum.zip_with(as, bs, &join_lay/2)}
+
+  defp join_lay(a, _b), do: a
 
   defp field_lays(book, dname, cname) do
     data = find_data(book, dname)
@@ -3397,9 +3462,14 @@ defmodule Muro.Emit.C do
     end
   end
 
-  defp opaque_opt_payload?({:opt, p}) when p in [:opaque, :slot], do: true
-  defp opaque_opt_payload?({:opt, inner}), do: opaque_opt_payload?(inner)
+  defp opaque_opt_payload?({:opt, p}), do: opaque_lay?(p)
   defp opaque_opt_payload?(_), do: false
+
+  defp opaque_lay?(p) when p in [:opaque, :slot], do: true
+  defp opaque_lay?({:opt, p}), do: opaque_lay?(p)
+  defp opaque_lay?({:pair, a, b}), do: opaque_lay?(a) or opaque_lay?(b)
+  defp opaque_lay?({:stream, a}), do: opaque_lay?(a)
+  defp opaque_lay?(_), do: false
 
   defp opaque_opt_fault(funs, book, emit_payloads) do
     if Enum.any?(emit_payloads, &opaque_opt_payload?/1) do
@@ -3668,6 +3738,7 @@ defmodule Muro.Emit.C do
   defp ctype(:bytes, _book, _prefix), do: g("slice") <> " "
   defp ctype(:string, _book, _prefix), do: str_ty()
   defp ctype({:opt, pay}, _book, _prefix), do: opt_name(pay) <> " "
+  defp ctype({:opt_none, ty}, _book, _prefix) when is_binary(ty), do: ty <> " "
   defp ctype({:word, {:ty, :u8}, []}, book, prefix), do: ctype(:u8, book, prefix)
   defp ctype({:word, {:ty, :u32}, []}, book, prefix), do: ctype(:u32, book, prefix)
   defp ctype({:word, {:ty, :u64}, []}, book, prefix), do: ctype(:u64, book, prefix)

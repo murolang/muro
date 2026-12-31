@@ -465,7 +465,7 @@ All refusal messages follow Muro's existing conventions (`line:col` prefixes in 
 | C | a `Buf`, or an unboxed struct whose field holds a `Buf`, stored in or read from a polymorphic `muro__slot` (including nested wrappers) | `c:unboxed: run <name>: buffer in a polymorphic slot` |
 | C | an unboxed struct with no buffer stored in or read from a polymorphic `muro__slot` | `c:unboxed: run <name>: unboxed value in a polymorphic slot` (or `c:unsupported: run <name>` when elaborating) |
 | Rust, Rattle, Zig, JavaScript (render and outline) | Any buffer term in v1 (including through `spec` aliases), before that backend lowers the book | `c:unsupported: run <name>: Buf` |
-| Go (render and `Go.Pure.outline`), Python, Lean, V, COBOL, Elixir (render, outline, and `mix muro.run`) | Any buffer term in v1 (including through `spec` aliases) | `<backend>: unsupported Buf in <name>` |
+| Go (render and `Go.Pure.outline`), Python, Lean, V, COBOL, Verilog (with `--explain` listing `verilog:scope: run <name>: ...` for exported runs), Elixir (render, outline, and `mix muro.run`) | Any buffer term in v1 (including through `spec` aliases) | `<backend>: unsupported Buf in <name>` |
 | `Muro.Emit.Asm` | Any run touching `Buf` in v1 | `asm:scope: run <name>: Buf` |
 | `Muro.Emit.Haskell` | Any run touching `Buf` in v1 (under `Safe`) | `haskell: unsupported Buf in <name>` |
 | `Muro.Emit.Bend` | Any run touching `Buf` in v1 | `bend: unsupported Buf in <name>` |
