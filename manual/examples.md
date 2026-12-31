@@ -873,9 +873,15 @@ The method and the path of one request line, as `Slice` views. `method` is the p
 
 See [Machine numbers](machine.md).
 
+## path_quot_tower.muro
+
+Imports `std:list.muro` and `std:path.muro`. Factors two concrete first-order `run` implementations — an unsorted pending work queue with adjacent-swap reordering (`runWorkQueue : Nat → List Nat → List Nat`) and a compacted load accumulator (`runAcc : Nat → Nat → Nat`) — through one shared walled set-quotient specification `LoadQuot := Quot (List Nat) SameLoad` with untruncated observable `qLoad : LoadQuot → Nat` (via `natIsSet`). Proves functoriality, action-lifting, and iterated commutation (`qStep-id-law`, `qStep-comp-law`, `qActionStep-beta`, `qStep-iter-comm`) plus cross-implementation agreement (`workQueue-acc-quot-agree`, `workQueue-acc-load-agree`), and passes the erased proof across the wall into `migratedTotalLoad`, emitting cleanly with zero proof residue.
+
+See [Library](library.md#pathmuro) and [Proofs](proofs.md).
+
 ## real_hybrid.muro
 
-Imports `std:real-comp.muro` and `std:real-class.muro`. `twoReal` is `2`, `rootTwo` is `sqrt twoReal` with an erased constructive `Nonneg` witness, `rootTwoPlusOne` is `add rootTwo oneR`, `bracketRootTwo` calls `compare` at precision `1/32` to bracket `rootTwo` in `(45/32, 46/32)` as `(lt, gt)`, and `verifiedSumSample` consumes an erased constructive `QReal` path equation `{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` across the wall and evaluates `approxAt (add x y) n`. Constructive `evidence` checks `rootTwo-at-2` (`45/32`), `bracketRootTwo-eq`, and `two-plus-one-qreal` with zero axioms. Classical `evidence` proves `rootTwoPlusOne-agree`, `double-rootTwo-agree`, `qreal-neg-rootTwo-agree` (lifting negation agreement to `QReal` via `embedQReal`), and `classical-irrational-power`. Emit writes only the computable `run` definitions and omits `CReal`, `LEM`, `embed`, and `QReal`.
+Imports `std:real-comp.muro` and `std:real-class.muro`. `twoReal` is `2`, `rootTwo` is `sqrt twoReal` with an erased constructive `Nonneg` witness, `rootTwoPlusOne` is `add rootTwo oneR`, `bracketRootTwo` calls `compare` at precision `1/32` to bracket `rootTwo` in `(5/4, 3/2)` as `(lt, gt)`, and `verifiedSumSample` consumes an erased constructive `QReal` path equation `{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` across the wall and evaluates `approxAt (add x y) k`. Constructive `evidence` checks `rootTwo-at-2` (`45/32`), `bracketRootTwo-eq`, and `two-plus-one-qreal` with zero axioms. Classical `evidence` proves `twoPlusOne-agree`, `double-oneR-agree` (using `embed_ofDyadic_one`), `qreal-neg-rootTwo-agree` (lifting negation agreement to `QReal` via `embedQReal`), and `classical-irrational-power`. Emit writes only the computable `run` definitions and omits `CReal`, `LEM`, `embed`, and `QReal`.
 
 See [Reals](reals.md#the-bridge) and [Library](library.md#real-compmuro).
 

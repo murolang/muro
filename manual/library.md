@@ -30,7 +30,7 @@ These books are not the prelude. The prelude stays `pred`, `plus`, `inj-suc`, `p
 
 Agda does not model `import` or file loading. What it checks is the book after the imports have been joined. See [Limits](limits.md).
 
-A `run` in this library, other than `std:gpu.muro`, `std:kernel.muro`, `std:real-comp.muro`, and `std:real-class.muro`, is first-order. A function argument or a constructor storing a function is outside the closed run image that C, Rust, Zig, and assembly emit. `std:gpu.muro` and `std:kernel.muro` pass functions to combinators emitted by WGSL, and `Real` in `std:real-comp.muro` stores its approximation sequence and Cauchy modulus as functions emitted by Elixir, Python, JavaScript, Go, Lean, and Haskell.
+A `run` in this library, other than `std:gpu.muro`, `std:kernel.muro`, `std:real-comp.muro`, and `std:real-class.muro`, is first-order. A function argument or a constructor storing a function is outside the closed run image that C, Rust, Zig, Go, V, and assembly emit. `std:gpu.muro` and `std:kernel.muro` pass functions to combinators emitted by WGSL, and `Real` in `std:real-comp.muro` stores its approximation sequence and Cauchy modulus as functions emitted by Elixir, Python, JavaScript, Lean, and Haskell.
 
 ## bool.muro
 
@@ -218,7 +218,7 @@ Check on disk with `mix muro.check lib/muro/std/real-comp.muro`. Import it with 
 
 Classical Dedekind/Cauchy-complete reals `CReal` in `evidence` and `spec`, the classical irrational-power theorem, and the erased bridge from computable `Real` and `QReal` into `CReal`. It imports `classical.muro` and `real-comp.muro`.
 
-`CReal`, `czero`, `cone`, `cadd`, `cmul`, `cneg`, `cinv`, `cle`, the ordered-field laws, elimination-form least-upper-bound completeness (`lub`, `lub_upper`, `lub_least`), `cpow` (`cpow_two`, `cpow_mul`), `RatProp` (`rat_to`, `rat_from`), and the bridge axioms (`embed`, `embed_ofDyadic_zero`, `embed_ofDyadic_one`, `add-agree`, `mul-agree`, `neg-agree`, `embed_eqReal`, `cRealHasPropPaths`) are `evidence` axioms. `csqrt2` is defined via `lub`, `no_sqrt2_nat` and `csqrt2_irrational` prove the irrationality of `csqrt2` without postulating it, `irrational_power` proves `IrrationalPower` via `LEM`, and `cRealIsSet`, `sub-agree`, `double-agree`, and `embedQReal` (`embedQReal-beta`, `embedQReal-neg`) are derived in `evidence`. Every `run` that reaches any of these axioms is refused by the wall.
+`CReal`, `czero`, `cone`, `cadd`, `cmul`, `cneg`, `cinv`, `cle`, the ordered-field laws, elimination-form least-upper-bound completeness (`lub`, `lub_upper`, `lub_least`), `csqrt2_sq`, `cpow` (`cpow_two`, `cpow_mul`), `RatProp` (`rat_to`, `rat_from`), and the bridge axioms (`embed`, `embed_ofDyadic_zero`, `embed_ofDyadic_one`, `add-agree`, `mul-agree`, `neg-agree`, `embed_eqReal`, `cRealHasPropPaths`) are `evidence` axioms. `csqrt2` is defined via `lub` (with `sqrt2_bnd`, `csqrt2_nonneg`, `cint_sq_abs`, and `cnat_times_two_sq` proved from the ordered-field and `lub` axioms), `no_sqrt2_nat` and `csqrt2_irrational` prove the irrationality of `csqrt2` without postulating it, `irrational_power` proves `IrrationalPower` via `LEM`, and `cRealIsSet`, `sub-agree`, `double-agree`, and `embedQReal` (`embedQReal-beta`, `embedQReal-neg`) are derived in `evidence`. Every `run` that reaches any of these axioms is refused by the wall.
 
 Check on disk with `mix muro.check lib/muro/std/real-class.muro`. Import it with `import "std:real-class.muro"`. See [Reals](reals.md#classical-layer).
 

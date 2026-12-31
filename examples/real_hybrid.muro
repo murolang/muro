@@ -54,13 +54,27 @@ def two-plus-one-qreal : evidence
 
 -- Classical evidence across the erased bridge (depends on classical axioms;
 -- never reached by any run).
-def rootTwoPlusOne-agree : evidence
-    EqCReal (embed rootTwoPlusOne) (cadd (embed rootTwo) (embed oneR)) :=
-  add-agree rootTwo oneR
+def twoPlusOne-agree : evidence
+    EqCReal (embed (add twoReal oneR)) (cadd (embed twoReal) (embed oneR)) :=
+  add-agree twoReal oneR
+    (ofDyadic-cauchy (dyadPos 2 0))
+    (ofDyadic-cauchy dOne)
 
-def double-rootTwo-agree : evidence
-    EqCReal (embed (doubleReal rootTwo)) (cadd (embed rootTwo) (embed rootTwo)) :=
-  double-agree rootTwo
+def double-oneR-agree : evidence
+    EqCReal (embed (doubleReal oneR)) ctwo :=
+  eq-trans CReal
+    (embed (doubleReal oneR))
+    (cadd (embed oneR) (embed oneR))
+    ctwo
+    (double-agree oneR (ofDyadic-cauchy dOne))
+    (eq-trans CReal
+      (cadd (embed oneR) (embed oneR))
+      (cadd cone (embed oneR))
+      ctwo
+      (cong CReal CReal (λ (z : CReal) → cadd z (embed oneR))
+        (embed oneR) cone embed_ofDyadic_one)
+      (cong CReal CReal (λ (z : CReal) → cadd cone z)
+        (embed oneR) cone embed_ofDyadic_one))
 
 def qreal-neg-rootTwo-agree : evidence
     {embedQReal (qrNeg (qcls rootTwo)) ≡ cneg (embed rootTwo) : (_ : I) → CReal} :=

@@ -155,8 +155,8 @@ defmodule Muro.RealsTest do
   test "examples/real_hybrid.muro checks, reports classical evidence, and emits clean runs" do
     assert Muro.check_file("examples/real_hybrid.muro") == :ok
     lines = Muro.Check.axiom_lines()
-    assert Enum.any?(lines, &String.starts_with?(&1, "rootTwoPlusOne-agree: depends on "))
-    assert Enum.any?(lines, &String.starts_with?(&1, "double-rootTwo-agree: depends on "))
+    assert Enum.any?(lines, &String.starts_with?(&1, "twoPlusOne-agree: depends on "))
+    assert Enum.any?(lines, &String.starts_with?(&1, "double-oneR-agree: depends on "))
     assert Enum.any?(lines, &String.starts_with?(&1, "qreal-neg-rootTwo-agree: depends on "))
     assert Enum.any?(lines, &String.starts_with?(&1, "classical-irrational-power: depends on "))
 
@@ -169,6 +169,22 @@ defmodule Muro.RealsTest do
     [{mod, _}] = Code.compile_string(src)
     assert apply(mod, :twoPlusOneAt2, []) == {:dyadic, {:mkInt, 3, 0}, 0}
     assert apply(mod, :bracketRootTwo, []) == {:lt, :gt}
+
+    dir = tmp()
+    tmp_path = Path.join(dir, "real_hybrid.muro")
+    File.cp!("examples/real_hybrid.muro", tmp_path)
+
+    for {backend, res} <- [
+          {:python, Muro.emit_python(tmp_path)},
+          {:js, Muro.emit_js(tmp_path)},
+          {:lean, Muro.emit_lean(tmp_path)},
+          {:haskell, Muro.emit_haskell(tmp_path)}
+        ] do
+      assert {:ok, [_ | _]} = res, "#{backend} failed on real_hybrid.muro: #{inspect(res)}"
+    end
+
+    assert {:error, go_err} = Muro.emit_go(tmp_path)
+    assert go_err =~ "go: lambda"
   end
 
   test "existing interval and projection reals examples continue to check unchanged" do

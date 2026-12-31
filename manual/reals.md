@@ -67,7 +67,7 @@ def EqReal : spec Π (x : Real) → Π (y : Real) → Type
 def sqrt : run Π (x : Real) → Π (- nn : Nonneg x) → Real
 ```
 
-`QReal := Quot Real EqReal` is the walled set-quotient of computable reals. `qrOfDyadic`, `qrFromQDyad`, `qrNeg`, and `qrAdd` (lifted via `regAdd` and `quotMap2`) come with zero-axiom cubical path theorems `qrReg-eq`, `qrNeg-invol`, `qrAdd-comm`, `qrAdd-neg-l`, `qrAdd-agree` (`{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` on Cauchy reals), and `qrAdd-cong-cls`. Because `Real` stores closures, Elixir, Python, JavaScript, Go, Lean, and Haskell emit it; first-order backends (`c`, `rust`, `zig`, `asm`) refuse higher-order runs ([Library](library.md)).
+`QReal := Quot Real EqReal` is the walled set-quotient of computable reals. `qrOfDyadic`, `qrFromQDyad`, `qrNeg`, and `qrAdd` (lifted via `regAdd` and `quotMap2`) come with zero-axiom cubical path theorems `qrReg-eq`, `qrNeg-invol`, `qrAdd-comm`, `qrAdd-neg-l`, `qrAdd-agree` (`{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` on Cauchy reals), and `qrAdd-cong-cls`. Because `Real` stores closures, Elixir, Python, JavaScript, Lean, and Haskell emit it; first-order backends (`c`, `rust`, `zig`, `go`, `v`, `asm`) refuse higher-order runs ([Library](library.md)).
 
 ## Classical layer
 
@@ -115,7 +115,7 @@ axiom add-agree : evidence
 
 alongside `embed_ofDyadic_zero`, `embed_ofDyadic_one`, `mul-agree`, `neg-agree`, `embed_eqReal`, and `cRealHasPropPaths`, from which `cRealIsSet`, `sub-agree`, `double-agree`, and the walled quotient lift `embedQReal : evidence Π (q : QReal) → CReal` (`embedQReal-beta` by `refl`, `embedQReal-neg` via `quotIndPath`) are derived.
 
-The direction of the cut is strictly one-way. `add`, `mul`, `neg`, `sub`, `compare`, and `sqrt` are `run` definitions in `std:real-comp.muro` and do not mention `CReal`. The agreement theorems live in `std:real-class.muro` as `evidence` about those `run`s through `embed` and are erased on emit. `examples/real_hybrid.muro` imports both books: it computes `rootTwo` (`sqrt` of `2`), `rootTwoPlusOne`, `bracketRootTwo` (`compare` at `1/32` returning `(lt, gt)` for `(45/32, 46/32)`), and `verifiedSumSample` (consuming an erased constructive `QReal` path equation across the wall), while pairing them with erased classical bridge theorems (`rootTwoPlusOne-agree`, `double-rootTwo-agree`, `qreal-neg-rootTwo-agree`, and `classical-irrational-power`).
+The direction of the cut is strictly one-way. `add`, `mul`, `neg`, `sub`, `compare`, and `sqrt` are `run` definitions in `std:real-comp.muro` and do not mention `CReal`. The agreement theorems live in `std:real-class.muro` as `evidence` about those `run`s through `embed` and are erased on emit. `examples/real_hybrid.muro` imports both books: it computes `rootTwo` (`sqrt` of `2`), `rootTwoPlusOne`, `bracketRootTwo` (`compare` at `1/32` returning `(lt, gt)` for `(5/4, 3/2)`), and `verifiedSumSample` (consuming an erased constructive `QReal` path equation across the wall), while pairing them with erased classical bridge theorems (`twoPlusOne-agree`, `double-oneR-agree`, `qreal-neg-rootTwo-agree`, and `classical-irrational-power`).
 
 ## Agda
 

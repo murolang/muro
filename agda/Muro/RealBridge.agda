@@ -22,7 +22,7 @@
 --      double-agree with zero postulates.
 ------------------------------------------------------------------------
 
-{-# OPTIONS --safe #-}
+{-# OPTIONS --safe --without-K #-}
 module Muro.RealBridge where
 
 open import Data.Empty using (⊥)
@@ -202,21 +202,23 @@ LEM = ∀ (P : Set) → P ⊎ ¬ P
 
 record ClassicalReals : Set₁ where
   field
-    CReal        : Set
-    czero        : CReal
-    cone         : CReal
-    cadd         : CReal → CReal → CReal
-    cmul         : CReal → CReal → CReal
-    cneg         : CReal → CReal
-    cpow         : CReal → CReal → CReal
-    Rational     : CReal → Set
+    CReal         : Set
+    czero         : CReal
+    cone          : CReal
+    cadd          : CReal → CReal → CReal
+    cmul          : CReal → CReal → CReal
+    cneg          : CReal → CReal
+    cle           : CReal → CReal → Set
+    cpow          : CReal → CReal → CReal
+    Rational      : CReal → Set
 
-    ctwo-rat     : Rational (cadd cone cone)
-    csqrt2       : CReal
-    csqrt2-sq    : cmul csqrt2 csqrt2 ≡ cadd cone cone
-    csqrt2-irrat : ¬ Rational csqrt2
-    cpow-two     : ∀ a → cpow a (cadd cone cone) ≡ cmul a a
-    cpow-mul     : ∀ a b c → ¬ Rational a → cpow (cpow a b) c ≡ cpow a (cmul b c)
+    ctwo-rat      : Rational (cadd cone cone)
+    csqrt2        : CReal
+    csqrt2-nonneg : cle czero csqrt2
+    csqrt2-sq     : cmul csqrt2 csqrt2 ≡ cadd cone cone
+    csqrt2-irrat  : ¬ Rational csqrt2
+    cpow-two      : ∀ a → cpow a (cadd cone cone) ≡ cmul a a
+    cpow-mul      : ∀ a b c → cle czero a → cpow (cpow a b) c ≡ cpow a (cmul b c)
 
   Irrational : CReal → Set
   Irrational x = ¬ Rational x
@@ -236,7 +238,7 @@ irrational-power C lem Q k = go (lem (Rational (cpow csqrt2 csqrt2)))
 
     tower-eq : cpow (cpow csqrt2 csqrt2) csqrt2 ≡ cadd cone cone
     tower-eq =
-      trans (cpow-mul csqrt2 csqrt2 csqrt2 csqrt2-irrat)
+      trans (cpow-mul csqrt2 csqrt2 csqrt2 csqrt2-nonneg)
         (trans (cong (cpow csqrt2) csqrt2-sq)
           (trans (cpow-two csqrt2) csqrt2-sq))
 
@@ -255,6 +257,8 @@ record Bridge (C : ClassicalReals) : Set where
   open ClassicalReals C
   field
     embed        : CompReal → CReal
+    embed-zero   : embed (ofRat 0ℚ) ≡ czero
+    embed-one    : embed (ofRat 1ℚ) ≡ cone
     add-agree    : ∀ x y → Cauchy x → Cauchy y →
                    embed (add x y) ≡ cadd (embed x) (embed y)
     mul-op       : CompReal → CompReal → CompReal
