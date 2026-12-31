@@ -2450,6 +2450,42 @@ defmodule Muro.EmitWgslTest do
     end
   end
 
+  test "structured WGSL handles self-named parameters and pattern binders without false self-recursion" do
+    src = """
+    import "std:gpu.muro"
+
+    data GradedBox : Type where
+      mkGradedBox : Π (-ghost : String) → Π (val : U32) → GradedBox
+
+    def bump : run Π (-ghost : String) → Π (bump : U32) → U32 :=
+      λ (-ghost : String) → λ (bump : U32) →
+        addi bump (toU32 1)
+
+    def pick : run Π (b : GradedBox) → U32 :=
+      λ (b : GradedBox) →
+        match b motive (λ _ → U32)
+          | mkGradedBox g pick => bump g pick
+
+    def mapGraded : run Π (-n : Nat) → Π (xs : Vec GradedBox n) → Vec U32 n :=
+      λ (-n : Nat) → λ (xs : Vec GradedBox n) →
+        gmap GradedBox U32 n pick xs
+    """
+
+    assert {:ok, wgsl} = emit_src(src)
+    assert wgsl =~ "// kernel mapGraded\n", wgsl
+    refute wgsl =~ "// refused mapGraded:", wgsl
+    assert wgsl =~ "struct MuroD_GradedBox"
+    assert wgsl =~ "f0: u32,"
+    refute wgsl =~ "f1:"
+    assert wgsl =~ "fn muro_f_bump(p0_bump: u32) -> u32"
+    assert wgsl =~ "fn muro_f_pick(p0_b: MuroD_GradedBox) -> u32"
+
+    out = tmp("graded_shadow_wgsl")
+    assert {:ok, _paths} = emit_src(src, out)
+    lib_rs = File.read!(Path.join(out, "src/lib.rs"))
+    assert lib_rs =~ "pub const WORDS: usize = 1;"
+  end
+
   defp kernel_reason(kernels, name) do
     Enum.find(kernels, &(&1.name == name)).reason
   end

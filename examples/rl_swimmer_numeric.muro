@@ -30,6 +30,7 @@
 -- Formally proved theorems (checked evidence, zero axioms, postulates, or holes):
 --   - step-box-sound: sound 5D interval over-approximation of stepExact on safe-box.
 --   - reward-box-lo-sound: sound lower bound on stepRewardExact on safe-box.
+--   - reward-box-hi-sound: sound upper bound on stepRewardExact on safe-box.
 --   - step-x-advance-exact: world x advances by stepVxExact each step.
 --   - vx-offset-ge-reward: shifted forward velocity vxOffset >= stepRewardExact,
 --     so any formally proved lower bound on cumulative reward also bounds
@@ -564,6 +565,48 @@ def reward-box-lo : run Π (+ b : Box) → Π (+ a : Action) → Nat :=
                                   sw-with-iv Nat (iv (sw-max lo3 1020576) (sw-min hi3 1076576)) (λ (+ dq2 : Iv) →
                                   sw-with-iv Nat (iv (sw-max lo4 1048371) (sw-min hi4 1048781)) (λ (+ tb : Iv) →
                                     sw-reward-clamped q1 q2 dq1 dq2 tb a)))))))))
+
+def sw-reward-hi-clamped : run internal
+    Π (+ q1 : Iv) → Π (+ q2 : Iv) → Π (+ dq1 : Iv) → Π (+ dq2 : Iv) →
+    Π (+ tb : Iv) → Π (+ a : Action) → Nat :=
+  λ (+ q1 : Iv) → λ (+ q2 : Iv) → λ (+ dq1 : Iv) → λ (+ dq2 : Iv) →
+  λ (+ tb : Iv) → λ (+ a : Action) →
+    match a motive (λ _ → Nat)
+      | mkAct u1 u2 =>
+          sw-with-iv Nat (iv-next-dq-s q1 (iv-joint-drive-s dq1 u1)) (λ (+ dq1n : Iv) →
+          sw-with-iv Nat (iv-next-dq-s q2 (iv-joint-drive-s dq2 u2)) (λ (+ dq2n : Iv) →
+          sw-with-iv Nat (iv-add-s tb (iv-scale-s (iv-sub-s q1 q2) 531)) (λ (+ th : Iv) →
+          sw-with-iv Nat (iv-add-s (iv-scale-s (iv-sub-s (iv-mul-s q1 dq1n) (iv-mul-s q2 dq2n)) 303)
+                                   (iv-scale-s (iv-sub-s (iv-mul-s q1 dq2n) (iv-mul-s q2 dq1n)) 152)) (λ (+ vpar : Iv) →
+          sw-with-iv Nat (iv-scale-s (iv-add-s dq1n dq2n) 341) (λ (+ vperp : Iv) →
+          sw-with-iv Nat (iv-sub-s (iv-mul-s vpar (iv-cos-s th)) (iv-mul-s vperp (iv-sin-s th))) (λ (+ vx : Iv) →
+          sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+          sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) →
+            minus vxh off))))))))
+
+def reward-box-hi : run Π (+ b : Box) → Π (+ a : Action) → Nat :=
+  λ (+ b : Box) → λ (+ a : Action) →
+    match b motive (λ _ → Nat)
+      | bnil => 131072
+      | bcons lo0 hi0 r0 =>
+          (match r0 motive (λ _ → Nat)
+            | bnil => 131072
+            | bcons lo1 hi1 r1 =>
+                (match r1 motive (λ _ → Nat)
+                  | bnil => 131072
+                  | bcons lo2 hi2 r2 =>
+                      (match r2 motive (λ _ → Nat)
+                        | bnil => 131072
+                        | bcons lo3 hi3 r3 =>
+                            (match r3 motive (λ _ → Nat)
+                              | bnil => 131072
+                              | bcons lo4 hi4 _ =>
+                                  sw-with-iv Nat (iv (sw-max lo0 1044480) (sw-min hi0 1052672)) (λ (+ q1 : Iv) →
+                                  sw-with-iv Nat (iv (sw-max lo1 1044480) (sw-min hi1 1052672)) (λ (+ q2 : Iv) →
+                                  sw-with-iv Nat (iv (sw-max lo2 1020576) (sw-min hi2 1076576)) (λ (+ dq1 : Iv) →
+                                  sw-with-iv Nat (iv (sw-max lo3 1020576) (sw-min hi3 1076576)) (λ (+ dq2 : Iv) →
+                                  sw-with-iv Nat (iv (sw-max lo4 1048371) (sw-min hi4 1048781)) (λ (+ tb : Iv) →
+                                    sw-reward-hi-clamped q1 q2 dq1 dq2 tb a)))))))))
 
 -- ---------------------------------------------------------------------------
 -- 3. Arithmetic and Parametric Bias-Algebra Lemmas (Generalized Over B : Nat)
@@ -4104,6 +4147,550 @@ def reward-box-lo-sound : evidence
                                             (sw-with-iv-prop Nat (λ (r : Nat) → Le r (stepRewardExact s a)) (iv (sw-max lo4 1048371) (sw-min hi4 1048781))
                                               (λ (+ tb : Iv) → sw-reward-clamped (iv (sw-max lo0 1044480) (sw-min hi0 1052672)) (iv (sw-max lo1 1044480) (sw-min hi1 1052672)) (iv (sw-max lo2 1020576) (sw-min hi2 1076576)) (iv (sw-max lo3 1020576) (sw-min hi3 1076576)) tb a)
                                               (sw-reward-clamped-sound (iv (sw-max lo0 1044480) (sw-min hi0 1052672)) (iv (sw-max lo1 1044480) (sw-min hi1 1052672)) (iv (sw-max lo2 1020576) (sw-min hi2 1076576)) (iv (sw-max lo3 1020576) (sw-min hi3 1076576)) (iv (sw-max lo4 1048371) (sw-min hi4 1048781)) s a
+                                                (sw-max-le lo0 1044480 (sVal (esQ1 s)) hlo0 hsLo0, sw-le-min (sVal (esQ1 s)) hi0 1052672 hhi0 hsHi0)
+                                                (sw-max-le lo1 1044480 (sVal (esQ2 s)) hlo1 hsLo1, sw-le-min (sVal (esQ2 s)) hi1 1052672 hhi1 hsHi1)
+                                                (sw-max-le lo2 1020576 (sVal (esDq1 s)) hlo2 hsLo2, sw-le-min (sVal (esDq1 s)) hi2 1076576 hhi2 hsHi2)
+                                                (sw-max-le lo3 1020576 (sVal (esDq2 s)) hlo3 hsLo3, sw-le-min (sVal (esDq2 s)) hi3 1076576 hhi3 hsHi3)
+                                                (sw-max-le lo4 1048371 (sVal (esThBar s)) hlo4 hsLo4, sw-le-min (sVal (esThBar s)) hi4 1048781 hhi4 hsHi4)
+                                                (sMag-le-of-sVal-strict (esQ1 s) 4096 tt hsLo0 hsHi0)
+                                                (sMag-le-of-sVal-strict (esQ2 s) 4096 tt hsLo1 hsHi1)
+                                                (sMag-le-of-sVal-strict (esDq1 s) 28000 tt hsLo2 hsHi2)
+                                                (sMag-le-of-sVal-strict (esDq2 s) 28000 tt hsLo3 hsHi3)
+                                                (sMag-le-of-sVal-strict (esThBar s) 205 tt hsLo4 hsHi4))))))
+
+def sw-reward-hi-clamped-eq-iv : evidence
+    Π (+ iq1 : Iv) → Π (+ iq2 : Iv) → Π (+ idq1 : Iv) → Π (+ idq2 : Iv) → Π (+ itb : Iv) →
+    Π (+ u1 : JointTorque) → Π (+ u2 : JointTorque) →
+    {sw-reward-hi-clamped iq1 iq2 idq1 idq2 itb (mkAct u1 u2)
+     ≡ minus (ivHi (iv-sub
+         (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))
+                                           (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                         (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))
+                                           (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                 (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+         (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1))
+                                   (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                 (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))))
+         (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat} :=
+  λ (+ iq1 : Iv) → λ (+ iq2 : Iv) → λ (+ idq1 : Iv) → λ (+ idq2 : Iv) → λ (+ itb : Iv) →
+  λ (+ u1 : JointTorque) → λ (+ u2 : JointTorque) →
+    (λ (ed1 : {iv-next-dq-s iq1 (iv-joint-drive-s idq1 u1) ≡ iv-next-dq iq1 (iv-joint-drive idq1 u1) : Iv}) →
+     λ (ed2 : {iv-next-dq-s iq2 (iv-joint-drive-s idq2 u2) ≡ iv-next-dq iq2 (iv-joint-drive idq2 u2) : Iv}) →
+     λ (eth : {iv-add-s itb (iv-scale-s (iv-sub-s iq1 iq2) 531) ≡ iv-add itb (iv-scale (iv-sub iq1 iq2) 531) : Iv}) →
+     λ (evp : Π (+ d1 : Iv) → Π (+ d2 : Iv) →
+          {iv-add-s (iv-scale-s (iv-sub-s (iv-mul-s iq1 d1) (iv-mul-s iq2 d2)) 303)
+                    (iv-scale-s (iv-sub-s (iv-mul-s iq1 d2) (iv-mul-s iq2 d1)) 152)
+           ≡ iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303)
+                    (iv-scale (iv-sub (iv-mul iq1 d2) (iv-mul iq2 d1)) 152) : Iv}) →
+     λ (evn : Π (+ d1 : Iv) → Π (+ d2 : Iv) →
+          {iv-scale-s (iv-add-s d1 d2) 341 ≡ iv-scale (iv-add d1 d2) 341 : Iv}) →
+     λ (evx : Π (+ vp : Iv) → Π (+ vn : Iv) → Π (+ th : Iv) →
+          {iv-sub-s (iv-mul-s vp (iv-cos-s th)) (iv-mul-s vn (iv-sin-s th))
+           ≡ iv-sub (iv-mul vp (iv-cos th)) (iv-mul vn (iv-sin th)) : Iv}) →
+       rewrite ed1 motive (λ z →
+         {sw-with-iv Nat z (λ (+ dq1n : Iv) →
+          sw-with-iv Nat (iv-next-dq-s iq2 (iv-joint-drive-s idq2 u2)) (λ (+ dq2n : Iv) →
+          sw-with-iv Nat (iv-add-s itb (iv-scale-s (iv-sub-s iq1 iq2) 531)) (λ (+ th : Iv) →
+          sw-with-iv Nat (iv-add-s (iv-scale-s (iv-sub-s (iv-mul-s iq1 dq1n) (iv-mul-s iq2 dq2n)) 303)
+                                   (iv-scale-s (iv-sub-s (iv-mul-s iq1 dq2n) (iv-mul-s iq2 dq1n)) 152)) (λ (+ vpar : Iv) →
+          sw-with-iv Nat (iv-scale-s (iv-add-s dq1n dq2n) 341) (λ (+ vperp : Iv) →
+          sw-with-iv Nat (iv-sub-s (iv-mul-s vpar (iv-cos-s th)) (iv-mul-s vperp (iv-sin-s th))) (λ (+ vx : Iv) →
+          sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+          sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off))))))))
+          ≡ minus (ivHi (iv-sub
+              (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                              (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                      (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+              (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                      (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat}) in
+       sw-with-iv-prop Nat (λ (r : Nat) → {r ≡ minus (ivHi (iv-sub
+         (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                         (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                 (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+         (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                 (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat})
+         (iv-next-dq iq1 (iv-joint-drive idq1 u1))
+         (λ (+ dq1n : Iv) →
+          sw-with-iv Nat (iv-next-dq-s iq2 (iv-joint-drive-s idq2 u2)) (λ (+ dq2n : Iv) →
+          sw-with-iv Nat (iv-add-s itb (iv-scale-s (iv-sub-s iq1 iq2) 531)) (λ (+ th : Iv) →
+          sw-with-iv Nat (iv-add-s (iv-scale-s (iv-sub-s (iv-mul-s iq1 dq1n) (iv-mul-s iq2 dq2n)) 303)
+                                   (iv-scale-s (iv-sub-s (iv-mul-s iq1 dq2n) (iv-mul-s iq2 dq1n)) 152)) (λ (+ vpar : Iv) →
+          sw-with-iv Nat (iv-scale-s (iv-add-s dq1n dq2n) 341) (λ (+ vperp : Iv) →
+          sw-with-iv Nat (iv-sub-s (iv-mul-s vpar (iv-cos-s th)) (iv-mul-s vperp (iv-sin-s th))) (λ (+ vx : Iv) →
+          sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+          sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off))))))))
+         (rewrite ed2 motive (λ z →
+            {sw-with-iv Nat z (λ (+ dq2n : Iv) →
+             sw-with-iv Nat (iv-add-s itb (iv-scale-s (iv-sub-s iq1 iq2) 531)) (λ (+ th : Iv) →
+             sw-with-iv Nat (iv-add-s (iv-scale-s (iv-sub-s (iv-mul-s iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul-s iq2 dq2n)) 303)
+                                      (iv-scale-s (iv-sub-s (iv-mul-s iq1 dq2n) (iv-mul-s iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152)) (λ (+ vpar : Iv) →
+             sw-with-iv Nat (iv-scale-s (iv-add-s (iv-next-dq iq1 (iv-joint-drive idq1 u1)) dq2n) 341) (λ (+ vperp : Iv) →
+             sw-with-iv Nat (iv-sub-s (iv-mul-s vpar (iv-cos-s th)) (iv-mul-s vperp (iv-sin-s th))) (λ (+ vx : Iv) →
+             sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+             sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off)))))))
+             ≡ minus (ivHi (iv-sub
+                 (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                 (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                         (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                 (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                         (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat}) in
+          sw-with-iv-prop Nat (λ (r : Nat) → {r ≡ minus (ivHi (iv-sub
+            (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                            (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                    (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+            (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                    (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat})
+            (iv-next-dq iq2 (iv-joint-drive idq2 u2))
+            (λ (+ dq2n : Iv) →
+             sw-with-iv Nat (iv-add-s itb (iv-scale-s (iv-sub-s iq1 iq2) 531)) (λ (+ th : Iv) →
+             sw-with-iv Nat (iv-add-s (iv-scale-s (iv-sub-s (iv-mul-s iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul-s iq2 dq2n)) 303)
+                                      (iv-scale-s (iv-sub-s (iv-mul-s iq1 dq2n) (iv-mul-s iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152)) (λ (+ vpar : Iv) →
+             sw-with-iv Nat (iv-scale-s (iv-add-s (iv-next-dq iq1 (iv-joint-drive idq1 u1)) dq2n) 341) (λ (+ vperp : Iv) →
+             sw-with-iv Nat (iv-sub-s (iv-mul-s vpar (iv-cos-s th)) (iv-mul-s vperp (iv-sin-s th))) (λ (+ vx : Iv) →
+             sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+             sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off)))))))
+            (rewrite eth motive (λ z →
+               {sw-with-iv Nat z (λ (+ th : Iv) →
+                sw-with-iv Nat (iv-add-s (iv-scale-s (iv-sub-s (iv-mul-s iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul-s iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                         (iv-scale-s (iv-sub-s (iv-mul-s iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul-s iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152)) (λ (+ vpar : Iv) →
+                sw-with-iv Nat (iv-scale-s (iv-add-s (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341) (λ (+ vperp : Iv) →
+                sw-with-iv Nat (iv-sub-s (iv-mul-s vpar (iv-cos-s th)) (iv-mul-s vperp (iv-sin-s th))) (λ (+ vx : Iv) →
+                sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+                sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off))))))
+                ≡ minus (ivHi (iv-sub
+                    (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                    (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                            (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                    (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                            (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat}) in
+             sw-with-iv-prop Nat (λ (r : Nat) → {r ≡ minus (ivHi (iv-sub
+               (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                               (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                       (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+               (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                       (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat})
+               (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))
+               (λ (+ th : Iv) →
+                sw-with-iv Nat (iv-add-s (iv-scale-s (iv-sub-s (iv-mul-s iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul-s iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                         (iv-scale-s (iv-sub-s (iv-mul-s iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul-s iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152)) (λ (+ vpar : Iv) →
+                sw-with-iv Nat (iv-scale-s (iv-add-s (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341) (λ (+ vperp : Iv) →
+                sw-with-iv Nat (iv-sub-s (iv-mul-s vpar (iv-cos-s th)) (iv-mul-s vperp (iv-sin-s th))) (λ (+ vx : Iv) →
+                sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+                sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off))))))
+               (rewrite (evp (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) motive (λ z →
+                  {sw-with-iv Nat z (λ (+ vpar : Iv) →
+                   sw-with-iv Nat (iv-scale-s (iv-add-s (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341) (λ (+ vperp : Iv) →
+                   sw-with-iv Nat (iv-sub-s (iv-mul-s vpar (iv-cos-s (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                                            (iv-mul-s vperp (iv-sin-s (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))) (λ (+ vx : Iv) →
+                   sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+                   sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off)))))
+                   ≡ minus (ivHi (iv-sub
+                       (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                       (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                               (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                       (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                               (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat}) in
+                sw-with-iv-prop Nat (λ (r : Nat) → {r ≡ minus (ivHi (iv-sub
+                  (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                  (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                          (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                  (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                          (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat})
+                  (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                          (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                  (λ (+ vpar : Iv) →
+                   sw-with-iv Nat (iv-scale-s (iv-add-s (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341) (λ (+ vperp : Iv) →
+                   sw-with-iv Nat (iv-sub-s (iv-mul-s vpar (iv-cos-s (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                                            (iv-mul-s vperp (iv-sin-s (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))) (λ (+ vx : Iv) →
+                   sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+                   sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off)))))
+                  (rewrite (evn (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) motive (λ z →
+                     {sw-with-iv Nat z (λ (+ vperp : Iv) →
+                      sw-with-iv Nat (iv-sub-s (iv-mul-s (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                                                 (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                                         (iv-cos-s (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                                               (iv-mul-s vperp (iv-sin-s (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))) (λ (+ vx : Iv) →
+                      sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+                      sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off))))
+                      ≡ minus (ivHi (iv-sub
+                          (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                          (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                  (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                          (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                  (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat}) in
+                   sw-with-iv-prop Nat (λ (r : Nat) → {r ≡ minus (ivHi (iv-sub
+                     (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                     (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                             (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                     (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                             (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat})
+                     (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                     (λ (+ vperp : Iv) →
+                      sw-with-iv Nat (iv-sub-s (iv-mul-s (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                                                 (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                                         (iv-cos-s (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                                               (iv-mul-s vperp (iv-sin-s (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))) (λ (+ vx : Iv) →
+                      sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+                      sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off))))
+                     (rewrite (evx
+                                (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                        (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))
+                        motive (λ z →
+                          {sw-with-iv Nat z (λ (+ vx : Iv) →
+                           sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+                           sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off)))
+                           ≡ minus (ivHi (iv-sub
+                               (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                               (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                       (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                               (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                       (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat}) in
+                      sw-with-iv-prop Nat (λ (r : Nat) → {r ≡ minus (ivHi (iv-sub
+                        (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                        (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                        (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat})
+                        (iv-sub (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                                (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                        (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                                (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                        (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))
+                        (λ (+ vx : Iv) →
+                          sw-with-nat Nat (ivHi vx) (λ (+ vxh : Nat) →
+                          sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off)))
+                        (sw-with-nat-prop Nat (λ (r : Nat) → {r ≡ minus (ivHi (iv-sub
+                          (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                          (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                  (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                          (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                  (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat})
+                          (ivHi (iv-sub
+                            (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                            (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                    (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                            (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                    (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))))
+                          (λ (+ vxh : Nat) → sw-with-nat Nat (sw-ctrl-offset (mkAct u1 u2)) (λ (+ off : Nat) → minus vxh off))
+                          (sw-with-nat-prop Nat (λ (r : Nat) → {r ≡ minus (ivHi (iv-sub
+                            (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                            (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                    (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                            (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                    (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat})
+                            (sw-ctrl-offset (mkAct u1 u2))
+                            (λ (+ off : Nat) → minus (ivHi (iv-sub
+                              (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                              (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                      (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                              (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                      (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) off)
+                            (rewrite (sw-ctrl-offset-eq u1 u2)
+                               motive (λ z → {minus (ivHi (iv-sub
+                                 (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                                 (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                         (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                                 (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                         (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) z
+                                 ≡ minus (ivHi (iv-sub
+                                   (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1))) (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                                   (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2))) (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                                           (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                                   (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                                           (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat}) in
+                             refl)))))))))
+    (rewrite (iv-next-dq-s-eq iq1 (iv-joint-drive-s idq1 u1))
+       motive (λ z → {z ≡ iv-next-dq iq1 (iv-joint-drive idq1 u1) : Iv}) in
+     cong Iv Iv (λ (v : Iv) → iv-next-dq iq1 v) (iv-joint-drive-s idq1 u1) (iv-joint-drive idq1 u1) (iv-joint-drive-s-eq idq1 u1))
+    (rewrite (iv-next-dq-s-eq iq2 (iv-joint-drive-s idq2 u2))
+       motive (λ z → {z ≡ iv-next-dq iq2 (iv-joint-drive idq2 u2) : Iv}) in
+     cong Iv Iv (λ (v : Iv) → iv-next-dq iq2 v) (iv-joint-drive-s idq2 u2) (iv-joint-drive idq2 u2) (iv-joint-drive-s-eq idq2 u2))
+    (rewrite (iv-add-s-eq itb (iv-scale-s (iv-sub-s iq1 iq2) 531))
+       motive (λ z → {z ≡ iv-add itb (iv-scale (iv-sub iq1 iq2) 531) : Iv}) in
+     rewrite (iv-scale-s-eq (iv-sub-s iq1 iq2) 531)
+       motive (λ z → {iv-add itb z ≡ iv-add itb (iv-scale (iv-sub iq1 iq2) 531) : Iv}) in
+     cong Iv Iv (λ (v : Iv) → iv-add itb (iv-scale v 531)) (iv-sub-s iq1 iq2) (iv-sub iq1 iq2) (iv-sub-s-eq iq1 iq2))
+    (λ (+ d1 : Iv) → λ (+ d2 : Iv) →
+       rewrite (iv-add-s-eq (iv-scale-s (iv-sub-s (iv-mul-s iq1 d1) (iv-mul-s iq2 d2)) 303)
+                            (iv-scale-s (iv-sub-s (iv-mul-s iq1 d2) (iv-mul-s iq2 d1)) 152))
+         motive (λ z → {z ≡ iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303)
+                                   (iv-scale (iv-sub (iv-mul iq1 d2) (iv-mul iq2 d1)) 152) : Iv}) in
+       rewrite (iv-scale-s-eq (iv-sub-s (iv-mul-s iq1 d1) (iv-mul-s iq2 d2)) 303)
+         motive (λ z → {iv-add z (iv-scale-s (iv-sub-s (iv-mul-s iq1 d2) (iv-mul-s iq2 d1)) 152)
+                        ≡ iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303)
+                                 (iv-scale (iv-sub (iv-mul iq1 d2) (iv-mul iq2 d1)) 152) : Iv}) in
+       rewrite (iv-scale-s-eq (iv-sub-s (iv-mul-s iq1 d2) (iv-mul-s iq2 d1)) 152)
+         motive (λ z → {iv-add (iv-scale (iv-sub-s (iv-mul-s iq1 d1) (iv-mul-s iq2 d2)) 303) z
+                        ≡ iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303)
+                                 (iv-scale (iv-sub (iv-mul iq1 d2) (iv-mul iq2 d1)) 152) : Iv}) in
+       rewrite (iv-sub-s-eq (iv-mul-s iq1 d1) (iv-mul-s iq2 d2))
+         motive (λ z → {iv-add (iv-scale z 303) (iv-scale (iv-sub-s (iv-mul-s iq1 d2) (iv-mul-s iq2 d1)) 152)
+                        ≡ iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303)
+                                 (iv-scale (iv-sub (iv-mul iq1 d2) (iv-mul iq2 d1)) 152) : Iv}) in
+       rewrite (iv-sub-s-eq (iv-mul-s iq1 d2) (iv-mul-s iq2 d1))
+         motive (λ z → {iv-add (iv-scale (iv-sub (iv-mul-s iq1 d1) (iv-mul-s iq2 d2)) 303) (iv-scale z 152)
+                        ≡ iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303)
+                                 (iv-scale (iv-sub (iv-mul iq1 d2) (iv-mul iq2 d1)) 152) : Iv}) in
+       rewrite (iv-mul-s-eq iq1 d1)
+         motive (λ z → {iv-add (iv-scale (iv-sub z (iv-mul-s iq2 d2)) 303) (iv-scale (iv-sub (iv-mul-s iq1 d2) (iv-mul-s iq2 d1)) 152)
+                        ≡ iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303)
+                                 (iv-scale (iv-sub (iv-mul iq1 d2) (iv-mul iq2 d1)) 152) : Iv}) in
+       rewrite (iv-mul-s-eq iq2 d2)
+         motive (λ z → {iv-add (iv-scale (iv-sub (iv-mul iq1 d1) z) 303) (iv-scale (iv-sub (iv-mul-s iq1 d2) (iv-mul-s iq2 d1)) 152)
+                        ≡ iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303)
+                                 (iv-scale (iv-sub (iv-mul iq1 d2) (iv-mul iq2 d1)) 152) : Iv}) in
+       rewrite (iv-mul-s-eq iq1 d2)
+         motive (λ z → {iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303) (iv-scale (iv-sub z (iv-mul-s iq2 d1)) 152)
+                        ≡ iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303)
+                                 (iv-scale (iv-sub (iv-mul iq1 d2) (iv-mul iq2 d1)) 152) : Iv}) in
+       cong Iv Iv (λ (v : Iv) → iv-add (iv-scale (iv-sub (iv-mul iq1 d1) (iv-mul iq2 d2)) 303) (iv-scale (iv-sub (iv-mul iq1 d2) v) 152))
+         (iv-mul-s iq2 d1) (iv-mul iq2 d1) (iv-mul-s-eq iq2 d1))
+    (λ (+ d1 : Iv) → λ (+ d2 : Iv) →
+       rewrite (iv-scale-s-eq (iv-add-s d1 d2) 341)
+         motive (λ z → {z ≡ iv-scale (iv-add d1 d2) 341 : Iv}) in
+       cong Iv Iv (λ (v : Iv) → iv-scale v 341) (iv-add-s d1 d2) (iv-add d1 d2) (iv-add-s-eq d1 d2))
+    (λ (+ vp : Iv) → λ (+ vn : Iv) → λ (+ th : Iv) →
+       rewrite (iv-sub-s-eq (iv-mul-s vp (iv-cos-s th)) (iv-mul-s vn (iv-sin-s th)))
+         motive (λ z → {z ≡ iv-sub (iv-mul vp (iv-cos th)) (iv-mul vn (iv-sin th)) : Iv}) in
+       rewrite (iv-mul-s-eq vp (iv-cos-s th))
+         motive (λ z → {iv-sub z (iv-mul-s vn (iv-sin-s th)) ≡ iv-sub (iv-mul vp (iv-cos th)) (iv-mul vn (iv-sin th)) : Iv}) in
+       rewrite (iv-mul-s-eq vn (iv-sin-s th))
+         motive (λ z → {iv-sub (iv-mul vp (iv-cos-s th)) z ≡ iv-sub (iv-mul vp (iv-cos th)) (iv-mul vn (iv-sin th)) : Iv}) in
+       rewrite (iv-cos-s-eq th)
+         motive (λ z → {iv-sub (iv-mul vp z) (iv-mul vn (iv-sin-s th)) ≡ iv-sub (iv-mul vp (iv-cos th)) (iv-mul vn (iv-sin th)) : Iv}) in
+       cong Iv Iv (λ (v : Iv) → iv-sub (iv-mul vp (iv-cos th)) (iv-mul vn v)) (iv-sin-s th) (iv-sin th) (iv-sin-s-eq th))
+
+def sw-reward-hi-clamped-sound : evidence
+    Π (+ iq1 : Iv) → Π (+ iq2 : Iv) → Π (+ idq1 : Iv) → Π (+ idq2 : Iv) → Π (+ itb : Iv) →
+    Π (+ s : State) → Π (+ a : Action) →
+    Π (_ : InIv iq1 (esQ1 s)) → Π (_ : InIv iq2 (esQ2 s)) →
+    Π (_ : InIv idq1 (esDq1 s)) → Π (_ : InIv idq2 (esDq2 s)) →
+    Π (_ : InIv itb (esThBar s)) →
+    Π (_ : Le (sMag (esQ1 s)) 4096) → Π (_ : Le (sMag (esQ2 s)) 4096) →
+    Π (_ : Le (sMag (esDq1 s)) 28000) → Π (_ : Le (sMag (esDq2 s)) 28000) →
+    Π (_ : Le (sMag (esThBar s)) 205) →
+    Le (stepRewardExact s a) (sw-reward-hi-clamped iq1 iq2 idq1 idq2 itb a) :=
+  λ (+ iq1 : Iv) → λ (+ iq2 : Iv) → λ (+ idq1 : Iv) → λ (+ idq2 : Iv) → λ (+ itb : Iv) →
+  λ (+ s : State) → λ (+ a : Action) →
+    match s motive (λ (st0 : ExactState) →
+      Π (_ : InIv iq1 (esQ1 st0)) → Π (_ : InIv iq2 (esQ2 st0)) →
+      Π (_ : InIv idq1 (esDq1 st0)) → Π (_ : InIv idq2 (esDq2 st0)) →
+      Π (_ : InIv itb (esThBar st0)) →
+      Π (_ : Le (sMag (esQ1 st0)) 4096) → Π (_ : Le (sMag (esQ2 st0)) 4096) →
+      Π (_ : Le (sMag (esDq1 st0)) 28000) → Π (_ : Le (sMag (esDq2 st0)) 28000) →
+      Π (_ : Le (sMag (esThBar st0)) 205) →
+      Le (stepRewardExact st0 a) (sw-reward-hi-clamped iq1 iq2 idq1 idq2 itb a))
+      | exactState x y tb q1 q2 dq1 dq2 st =>
+          (match a motive (λ (act : Action) →
+             Π (_ : InIv iq1 q1) → Π (_ : InIv iq2 q2) →
+             Π (_ : InIv idq1 dq1) → Π (_ : InIv idq2 dq2) →
+             Π (_ : InIv itb tb) →
+             Π (_ : Le (sMag q1) 4096) → Π (_ : Le (sMag q2) 4096) →
+             Π (_ : Le (sMag dq1) 28000) → Π (_ : Le (sMag dq2) 28000) →
+             Π (_ : Le (sMag tb) 205) →
+             Le (stepRewardExact (exactState x y tb q1 q2 dq1 dq2 st) act) (sw-reward-hi-clamped iq1 iq2 idq1 idq2 itb act))
+            | mkAct u1 u2 =>
+                λ (hq1 : InIv iq1 q1) → λ (hq2 : InIv iq2 q2) →
+                λ (hdq1 : InIv idq1 dq1) → λ (hdq2 : InIv idq2 dq2) →
+                λ (htb : InIv itb tb) →
+                λ (hmq1 : Le (sMag q1) 4096) → λ (hmq2 : Le (sMag q2) 4096) →
+                λ (hmdq1 : Le (sMag dq1) 28000) → λ (hmdq2 : Le (sMag dq2) 28000) →
+                λ (hmtb : Le (sMag tb) 205) →
+                  (λ (+ vx : SInt) → λ (+ ivx : Iv) →
+                   λ (hivx : InIv ivx vx) → λ (hmvx : Le (sMag vx) 65536) →
+                   λ (heq : {sw-reward-hi-clamped iq1 iq2 idq1 idq2 itb (mkAct u1 u2)
+                             ≡ minus (ivHi ivx) (plus 983040 (actCtrlCost (mkAct u1 u2))) : Nat}) →
+                   λ (hrew : {stepRewardExact (exactState x y tb q1 q2 dq1 dq2 st) (mkAct u1 u2)
+                              ≡ rewardFromVxExact vx (actCtrlCost (mkAct u1 u2)) : Nat}) →
+                     let (_, hivxHi) = hivx in
+                     rewrite heq motive (λ z → Le (stepRewardExact (exactState x y tb q1 q2 dq1 dq2 st) (mkAct u1 u2)) z) in
+                     rewrite hrew motive (λ z → Le z (minus (ivHi ivx) (plus 983040 (actCtrlCost (mkAct u1 u2))))) in
+                     rewrite (rewardFromVxExact-eq-minus-sVal vx (actCtrlCost (mkAct u1 u2)) hmvx)
+                       motive (λ z → Le z (minus (ivHi ivx) (plus 983040 (actCtrlCost (mkAct u1 u2))))) in
+                     minus-mono-left (plus 983040 (actCtrlCost (mkAct u1 u2))) (sVal vx) (ivHi ivx) hivxHi)
+                  (vxFromBodyExact (bodyThetaExact tb q1 q2)
+                    (vparExact q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                    (vperpExact (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2)))
+                  (iv-sub
+                    (iv-mul (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))
+                                                      (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                                    (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))
+                                                      (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                            (iv-cos (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))))
+                    (iv-mul (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                            (iv-sin (iv-add itb (iv-scale (iv-sub iq1 iq2) 531)))))
+                  (iv-vx-sound
+                    (iv-add itb (iv-scale (iv-sub iq1 iq2) 531))
+                    (iv-add (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))
+                                              (iv-mul iq2 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))) 303)
+                            (iv-scale (iv-sub (iv-mul iq1 (iv-next-dq iq2 (iv-joint-drive idq2 u2)))
+                                              (iv-mul iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)))) 152))
+                    (iv-scale (iv-add (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))) 341)
+                    (bodyThetaExact tb q1 q2)
+                    (vparExact q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                    (vperpExact (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                    (iv-body-theta-sound itb iq1 iq2 tb q1 q2 htb hq1 hq2 hmtb hmq1 hmq2)
+                    (iv-vpar-sound iq1 iq2 (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))
+                      q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2)
+                      hq1 hq2
+                      (iv-next-dq-sound iq1 (iv-joint-drive idq1 u1) q1 dq1 u1 hq1 (iv-joint-drive-sound idq1 dq1 u1 hdq1 hmdq1) hmq1 hmdq1)
+                      (iv-next-dq-sound iq2 (iv-joint-drive idq2 u2) q2 dq2 u2 hq2 (iv-joint-drive-sound idq2 dq2 u2 hdq2 hmdq2) hmq2 hmdq2)
+                      hmq1 hmq2 (next-dq-mag q1 dq1 u1 hmq1 hmdq1) (next-dq-mag q2 dq2 u2 hmq2 hmdq2))
+                    (iv-vperp-sound (iv-next-dq iq1 (iv-joint-drive idq1 u1)) (iv-next-dq iq2 (iv-joint-drive idq2 u2))
+                      (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2)
+                      (iv-next-dq-sound iq1 (iv-joint-drive idq1 u1) q1 dq1 u1 hq1 (iv-joint-drive-sound idq1 dq1 u1 hdq1 hmdq1) hmq1 hmdq1)
+                      (iv-next-dq-sound iq2 (iv-joint-drive idq2 u2) q2 dq2 u2 hq2 (iv-joint-drive-sound idq2 dq2 u2 hdq2 hmdq2) hmq2 hmdq2)
+                      (next-dq-mag q1 dq1 u1 hmq1 hmdq1) (next-dq-mag q2 dq2 u2 hmq2 hmdq2))
+                    (body-theta-mag tb q1 q2 hmtb hmq1 hmq2)
+                    (vpar-mag q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2) hmq1 hmq2 (next-dq-mag q1 dq1 u1 hmq1 hmdq1) (next-dq-mag q2 dq2 u2 hmq2 hmdq2))
+                    (vperp-mag (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2) (next-dq-mag q1 dq1 u1 hmq1 hmdq1) (next-dq-mag q2 dq2 u2 hmq2 hmdq2)))
+                  (vx-mag-bound (bodyThetaExact tb q1 q2)
+                    (vparExact q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                    (vperpExact (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                    (body-theta-mag tb q1 q2 hmtb hmq1 hmq2)
+                    (vpar-mag q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2) hmq1 hmq2 (next-dq-mag q1 dq1 u1 hmq1 hmdq1) (next-dq-mag q2 dq2 u2 hmq2 hmdq2))
+                    (vperp-mag (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2) (next-dq-mag q1 dq1 u1 hmq1 hmdq1) (next-dq-mag q2 dq2 u2 hmq2 hmdq2)))
+                  (sw-reward-hi-clamped-eq-iv iq1 iq2 idq1 idq2 itb u1 u2)
+                  refl)
+
+def sw-reward-on-safe-le-max : evidence
+    Π (+ s : State) → Π (+ a : Action) → Π (_ : InBox safe-box s) →
+    Le (snd (step s a)) 131072 :=
+  λ (+ s : State) → λ (+ a : Action) →
+    match s motive (λ (st0 : ExactState) → Π (_ : InBox safe-box st0) → Le (stepRewardExact st0 a) 131072)
+      | exactState x y tb q1 q2 dq1 dq2 st =>
+          (match a motive (λ (act : Action) →
+             Π (_ : InBox safe-box (exactState x y tb q1 q2 dq1 dq2 st)) →
+             Le (stepRewardExact (exactState x y tb q1 q2 dq1 dq2 st) act) 131072)
+            | mkAct u1 u2 =>
+                λ (hs : (Le 1044480 (sVal q1) × Le (sVal q1) 1052672) ×
+                        ((Le 1044480 (sVal q2) × Le (sVal q2) 1052672) ×
+                        ((Le 1020576 (sVal dq1) × Le (sVal dq1) 1076576) ×
+                        ((Le 1020576 (sVal dq2) × Le (sVal dq2) 1076576) ×
+                        ((Le 1048371 (sVal tb) × Le (sVal tb) 1048781) × Unit))))) →
+                  let (hs0, hs1r) = hs in let (hsLo0, hsHi0) = hs0 in
+                  let (hs1, hs2r) = hs1r in let (hsLo1, hsHi1) = hs1 in
+                  let (hs2, hs3r) = hs2r in let (hsLo2, hsHi2) = hs2 in
+                  let (hs3, hs4r) = hs3r in let (hsLo3, hsHi3) = hs3 in
+                  let (hs4, _) = hs4r in let (hsLo4, hsHi4) = hs4 in
+                  (λ (+ vx : SInt) → λ (hmvx : Le (sMag vx) 65536) →
+                     (match vx motive (λ (v : SInt) → Π (_ : Le (sMag v) 65536) →
+                       Le (rewardFromVxExact v (actCtrlCost (mkAct u1 u2))) 131072)
+                       | sInt sg mg =>
+                           (match sg motive (λ (sg0 : Sign) → Π (_ : Le mg 65536) →
+                              Le (rewardFromVxExact (sInt sg0 mg) (actCtrlCost (mkAct u1 u2))) 131072)
+                             | spos => λ (hmg : Le mg 65536) →
+                                 le-trans (minus (plus mg 65536) (actCtrlCost (mkAct u1 u2))) (plus mg 65536) 131072
+                                   (minus-le-self (plus mg 65536) (actCtrlCost (mkAct u1 u2)))
+                                   (plus-mono-left mg 65536 65536 hmg)
+                             | sneg => λ (_ : Le mg 65536) →
+                                 le-trans (minus 65536 (plus mg (actCtrlCost (mkAct u1 u2)))) 65536 131072
+                                   (minus-le-self 65536 (plus mg (actCtrlCost (mkAct u1 u2)))) tt)) hmvx)
+                    (vxFromBodyExact (bodyThetaExact tb q1 q2)
+                      (vparExact q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                      (vperpExact (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2)))
+                    (vx-mag-bound (bodyThetaExact tb q1 q2)
+                      (vparExact q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                      (vperpExact (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                      (body-theta-mag tb q1 q2 (sMag-le-of-sVal-strict tb 205 tt hsLo4 hsHi4)
+                        (sMag-le-of-sVal-strict q1 4096 tt hsLo0 hsHi0) (sMag-le-of-sVal-strict q2 4096 tt hsLo1 hsHi1))
+                      (vpar-mag q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2)
+                        (sMag-le-of-sVal-strict q1 4096 tt hsLo0 hsHi0) (sMag-le-of-sVal-strict q2 4096 tt hsLo1 hsHi1)
+                        (next-dq-mag q1 dq1 u1 (sMag-le-of-sVal-strict q1 4096 tt hsLo0 hsHi0) (sMag-le-of-sVal-strict dq1 28000 tt hsLo2 hsHi2))
+                        (next-dq-mag q2 dq2 u2 (sMag-le-of-sVal-strict q2 4096 tt hsLo1 hsHi1) (sMag-le-of-sVal-strict dq2 28000 tt hsLo3 hsHi3)))
+                      (vperp-mag (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2)
+                        (next-dq-mag q1 dq1 u1 (sMag-le-of-sVal-strict q1 4096 tt hsLo0 hsHi0) (sMag-le-of-sVal-strict dq1 28000 tt hsLo2 hsHi2))
+                        (next-dq-mag q2 dq2 u2 (sMag-le-of-sVal-strict q2 4096 tt hsLo1 hsHi1) (sMag-le-of-sVal-strict dq2 28000 tt hsLo3 hsHi3)))))
+
+def reward-box-hi-sound : evidence
+    Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+    Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+    Le (snd (step s a)) (reward-box-hi b a) :=
+  λ (+ b : Box) →
+    match b motive (λ (bx : Box) →
+      Π (+ s : State) → Π (+ a : Action) →
+      Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+      Le (snd (step s a)) (reward-box-hi bx a))
+      | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (hs : InBox safe-box s) →
+          sw-reward-on-safe-le-max s a hs
+      | bcons lo0 hi0 r0 =>
+          match r0 motive (λ (bx1 : Box) →
+            Π (+ s : State) → Π (+ a : Action) →
+            Π (_ : InBox (bcons lo0 hi0 bx1) s) → Π (_ : InBox safe-box s) →
+            Le (snd (step s a)) (reward-box-hi (bcons lo0 hi0 bx1) a))
+            | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : InBox (bcons lo0 hi0 bnil) s) → λ (hs : InBox safe-box s) →
+                sw-reward-on-safe-le-max s a hs
+            | bcons lo1 hi1 r1 =>
+                match r1 motive (λ (bx2 : Box) →
+                  Π (+ s : State) → Π (+ a : Action) →
+                  Π (_ : InBox (bcons lo0 hi0 (bcons lo1 hi1 bx2)) s) → Π (_ : InBox safe-box s) →
+                  Le (snd (step s a)) (reward-box-hi (bcons lo0 hi0 (bcons lo1 hi1 bx2)) a))
+                  | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : InBox (bcons lo0 hi0 (bcons lo1 hi1 bnil)) s) → λ (hs : InBox safe-box s) →
+                      sw-reward-on-safe-le-max s a hs
+                  | bcons lo2 hi2 r2 =>
+                      match r2 motive (λ (bx3 : Box) →
+                        Π (+ s : State) → Π (+ a : Action) →
+                        Π (_ : InBox (bcons lo0 hi0 (bcons lo1 hi1 (bcons lo2 hi2 bx3))) s) → Π (_ : InBox safe-box s) →
+                        Le (snd (step s a)) (reward-box-hi (bcons lo0 hi0 (bcons lo1 hi1 (bcons lo2 hi2 bx3))) a))
+                        | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : InBox (bcons lo0 hi0 (bcons lo1 hi1 (bcons lo2 hi2 bnil))) s) → λ (hs : InBox safe-box s) →
+                            sw-reward-on-safe-le-max s a hs
+                        | bcons lo3 hi3 r3 =>
+                            match r3 motive (λ (bx4 : Box) →
+                              Π (+ s : State) → Π (+ a : Action) →
+                              Π (_ : InBox (bcons lo0 hi0 (bcons lo1 hi1 (bcons lo2 hi2 (bcons lo3 hi3 bx4)))) s) →
+                              Π (_ : InBox safe-box s) →
+                              Le (snd (step s a)) (reward-box-hi (bcons lo0 hi0 (bcons lo1 hi1 (bcons lo2 hi2 (bcons lo3 hi3 bx4)))) a))
+                              | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : InBox (bcons lo0 hi0 (bcons lo1 hi1 (bcons lo2 hi2 (bcons lo3 hi3 bnil)))) s) → λ (hs : InBox safe-box s) →
+                                  sw-reward-on-safe-le-max s a hs
+                              | bcons lo4 hi4 r4 =>
+                                  λ (+ s : State) → λ (+ a : Action) →
+                                  λ (hb : (Le lo0 (sVal (esQ1 s)) × Le (sVal (esQ1 s)) hi0) ×
+                                          ((Le lo1 (sVal (esQ2 s)) × Le (sVal (esQ2 s)) hi1) ×
+                                          ((Le lo2 (sVal (esDq1 s)) × Le (sVal (esDq1 s)) hi2) ×
+                                          ((Le lo3 (sVal (esDq2 s)) × Le (sVal (esDq2 s)) hi3) ×
+                                          ((Le lo4 (sVal (esThBar s)) × Le (sVal (esThBar s)) hi4) × InBoxAt 5 r4 s))))) →
+                                  λ (hs : (Le 1044480 (sVal (esQ1 s)) × Le (sVal (esQ1 s)) 1052672) ×
+                                          ((Le 1044480 (sVal (esQ2 s)) × Le (sVal (esQ2 s)) 1052672) ×
+                                          ((Le 1020576 (sVal (esDq1 s)) × Le (sVal (esDq1 s)) 1076576) ×
+                                          ((Le 1020576 (sVal (esDq2 s)) × Le (sVal (esDq2 s)) 1076576) ×
+                                          ((Le 1048371 (sVal (esThBar s)) × Le (sVal (esThBar s)) 1048781) × Unit))))) →
+                                    let (hb0, hb1r) = hb in let (hlo0, hhi0) = hb0 in
+                                    let (hb1, hb2r) = hb1r in let (hlo1, hhi1) = hb1 in
+                                    let (hb2, hb3r) = hb2r in let (hlo2, hhi2) = hb2 in
+                                    let (hb3, hb4r) = hb3r in let (hlo3, hhi3) = hb3 in
+                                    let (hb4, _) = hb4r in let (hlo4, hhi4) = hb4 in
+                                    let (hs0, hs1r) = hs in let (hsLo0, hsHi0) = hs0 in
+                                    let (hs1, hs2r) = hs1r in let (hsLo1, hsHi1) = hs1 in
+                                    let (hs2, hs3r) = hs2r in let (hsLo2, hsHi2) = hs2 in
+                                    let (hs3, hs4r) = hs3r in let (hsLo3, hsHi3) = hs3 in
+                                    let (hs4, _) = hs4r in let (hsLo4, hsHi4) = hs4 in
+                                    sw-with-iv-prop Nat (λ (r : Nat) → Le (stepRewardExact s a) r) (iv (sw-max lo0 1044480) (sw-min hi0 1052672))
+                                      (λ (+ q1 : Iv) →
+                                         sw-with-iv Nat (iv (sw-max lo1 1044480) (sw-min hi1 1052672)) (λ (+ q2 : Iv) →
+                                         sw-with-iv Nat (iv (sw-max lo2 1020576) (sw-min hi2 1076576)) (λ (+ dq1 : Iv) →
+                                         sw-with-iv Nat (iv (sw-max lo3 1020576) (sw-min hi3 1076576)) (λ (+ dq2 : Iv) →
+                                         sw-with-iv Nat (iv (sw-max lo4 1048371) (sw-min hi4 1048781)) (λ (+ tb : Iv) →
+                                           sw-reward-hi-clamped q1 q2 dq1 dq2 tb a)))))
+                                      (sw-with-iv-prop Nat (λ (r : Nat) → Le (stepRewardExact s a) r) (iv (sw-max lo1 1044480) (sw-min hi1 1052672))
+                                        (λ (+ q2 : Iv) →
+                                           sw-with-iv Nat (iv (sw-max lo2 1020576) (sw-min hi2 1076576)) (λ (+ dq1 : Iv) →
+                                           sw-with-iv Nat (iv (sw-max lo3 1020576) (sw-min hi3 1076576)) (λ (+ dq2 : Iv) →
+                                           sw-with-iv Nat (iv (sw-max lo4 1048371) (sw-min hi4 1048781)) (λ (+ tb : Iv) →
+                                             sw-reward-hi-clamped (iv (sw-max lo0 1044480) (sw-min hi0 1052672)) q2 dq1 dq2 tb a))))
+                                        (sw-with-iv-prop Nat (λ (r : Nat) → Le (stepRewardExact s a) r) (iv (sw-max lo2 1020576) (sw-min hi2 1076576))
+                                          (λ (+ dq1 : Iv) →
+                                             sw-with-iv Nat (iv (sw-max lo3 1020576) (sw-min hi3 1076576)) (λ (+ dq2 : Iv) →
+                                             sw-with-iv Nat (iv (sw-max lo4 1048371) (sw-min hi4 1048781)) (λ (+ tb : Iv) →
+                                               sw-reward-hi-clamped (iv (sw-max lo0 1044480) (sw-min hi0 1052672)) (iv (sw-max lo1 1044480) (sw-min hi1 1052672)) dq1 dq2 tb a)))
+                                          (sw-with-iv-prop Nat (λ (r : Nat) → Le (stepRewardExact s a) r) (iv (sw-max lo3 1020576) (sw-min hi3 1076576))
+                                            (λ (+ dq2 : Iv) →
+                                               sw-with-iv Nat (iv (sw-max lo4 1048371) (sw-min hi4 1048781)) (λ (+ tb : Iv) →
+                                                 sw-reward-hi-clamped (iv (sw-max lo0 1044480) (sw-min hi0 1052672)) (iv (sw-max lo1 1044480) (sw-min hi1 1052672)) (iv (sw-max lo2 1020576) (sw-min hi2 1076576)) dq2 tb a))
+                                            (sw-with-iv-prop Nat (λ (r : Nat) → Le (stepRewardExact s a) r) (iv (sw-max lo4 1048371) (sw-min hi4 1048781))
+                                              (λ (+ tb : Iv) → sw-reward-hi-clamped (iv (sw-max lo0 1044480) (sw-min hi0 1052672)) (iv (sw-max lo1 1044480) (sw-min hi1 1052672)) (iv (sw-max lo2 1020576) (sw-min hi2 1076576)) (iv (sw-max lo3 1020576) (sw-min hi3 1076576)) tb a)
+                                              (sw-reward-hi-clamped-sound (iv (sw-max lo0 1044480) (sw-min hi0 1052672)) (iv (sw-max lo1 1044480) (sw-min hi1 1052672)) (iv (sw-max lo2 1020576) (sw-min hi2 1076576)) (iv (sw-max lo3 1020576) (sw-min hi3 1076576)) (iv (sw-max lo4 1048371) (sw-min hi4 1048781)) s a
                                                 (sw-max-le lo0 1044480 (sVal (esQ1 s)) hlo0 hsLo0, sw-le-min (sVal (esQ1 s)) hi0 1052672 hhi0 hsHi0)
                                                 (sw-max-le lo1 1044480 (sVal (esQ2 s)) hlo1 hsLo1, sw-le-min (sVal (esQ2 s)) hi1 1052672 hhi1 hsHi1)
                                                 (sw-max-le lo2 1020576 (sVal (esDq1 s)) hlo2 hsLo2, sw-le-min (sVal (esDq1 s)) hi2 1076576 hhi2 hsHi2)

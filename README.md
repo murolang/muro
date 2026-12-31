@@ -8,7 +8,7 @@
   <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
 </p>
 
-muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Rattle, Zig, Go, JavaScript, Haskell, V, Bend, and WGSL.
+muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Rattle, Zig, Go, JavaScript, Haskell, V, Bend, WGSL, and Verilog.
 
 Nothing is inferred. An agent writes every type and every proof step. The checker accepts the file or names each definition that fails, so you can trust the check without trusting the agent.
 
@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.51. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.56. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.29.51
+mise use -g github:murolang/muro@0.29.56
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -149,6 +149,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted. `--asm-skip-unsupported` skips a run outside the fragment. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines |
 | MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
 | WGSL | `--backend wgsl` | U32 and U8 compute kernels, F32 element kernels, and a wgpu crate in `--out DIR`. See [GPU](manual/gpu.md). |
+| Verilog | `--backend verilog` | `<stem>.v`: combinational Verilog-2001 modules (Slice 1) over words, `WBool`, all-nullary data, `Opt`, pairs, non-recursive single-constructor records or `unboxed data`, and statically sized vectors, with guarded shifts and unrolled vector folds; `--explain` lists every refused run. See [Verilog](manual/verilog.md). |
 | ExUnit | `--backend exunit` | closed equations as ExUnit |
 | pytest | `--backend pytest` | the same equations as ExUnit, plus order tests for sessions, choreographies, and keyed families. `--checker-only` prints the order checker, which imports only the standard library |
 | Rust tests | `--backend rust-test` | the same equations as Rust tests |
@@ -157,7 +158,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Family JSON | `--backend family-json` | hold graph as JSON |
 | Mermaid | `--backend mermaid` | one flowchart per family; one sequence per choreography family |
 
-The default Elixir emit (when order checks prepare) and `--backend otp` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, C# test, and F# test backends (and Elixir when order checks cannot be prepared) refuse that book with `c:mayfail`.
+The default Elixir emit (when order checks prepare) and `--backend otp` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, Verilog, and the ExUnit, Rust test, C# test, and F# test backends (and Elixir when order checks cannot be prepared) refuse that book with `c:mayfail`.
 
 ## Install
 
@@ -166,7 +167,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.29.51
+mise use -g github:murolang/muro@0.29.56
 muro check path.muro
 muro check --json path.muro
 muro run examples/half_ok.muro half 8
@@ -178,14 +179,14 @@ muro run examples/half_ok.muro half 8
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.29.51`. From a checkout: `mix archive.build && mix archive.install muro-0.29.51.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.29.56`. From a checkout: `mix archive.build && mix archive.install muro-0.29.56.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.29.51"}
+    {:muro, "~> 0.29.56"}
   ]
 end
 ```

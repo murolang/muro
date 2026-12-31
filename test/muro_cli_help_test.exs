@@ -52,6 +52,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/emit",
     "https://muro-lang.dev/docs/exunit",
     "https://muro-lang.dev/docs/gpu",
+    "https://muro-lang.dev/docs/verilog",
     "https://muro-lang.dev/docs/haskell",
     "https://muro-lang.dev/docs/python",
     "https://muro-lang.dev/docs/pytest",
@@ -167,7 +168,8 @@ defmodule Muro.CliHelpTest do
           "exunit",
           "mbi",
           "wgsl",
-          "cobol"
+          "cobol",
+          "verilog"
         ] do
       assert text =~ backend
     end
@@ -309,7 +311,8 @@ defmodule Muro.CliHelpTest do
           "mermaid",
           "mbi",
           "wgsl",
-          "cobol"
+          "cobol",
+          "verilog"
         ] do
       assert emit =~ backend
     end
@@ -707,6 +710,7 @@ defmodule Muro.CliHelpTest do
     text =
       cond do
         "--expect-refused" in argv -> @refused_book
+        verilog_backend?(argv) -> "def one : run U32 := toU32 1\n"
         run_only_backend?(argv) -> "def one : run Nat := 0\n"
         true -> @book
       end
@@ -723,6 +727,13 @@ defmodule Muro.CliHelpTest do
       dest = Path.join(dir, path)
       File.mkdir_p!(Path.dirname(dest))
       File.write!(dest, ~s|{"action":"recv","role":"ping"}\n|)
+    end
+  end
+
+  defp verilog_backend?(argv) do
+    case Enum.split_while(argv, &(&1 != "--backend")) do
+      {_, ["--backend", "verilog" | _]} -> true
+      _ -> false
     end
   end
 

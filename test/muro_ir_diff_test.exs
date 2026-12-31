@@ -128,6 +128,12 @@ defmodule Muro.IRDiffTest do
   # where only the deepest physics/solver routines (`ldltSolve9W`, `lineSearchW`,
   # `evalGradHessW`, `substepHCW`, `step*W`) exhaust `@eval_fuel` or `@ref_ms`,
   # alongside the imported `std:gpu.muro` monoid/fold runs in the GPU books.
+  # `rl_hopper.muro` uses unboxed Q40 `U64` arithmetic so all lower-level
+  # runs agree, while the four top-level multi-stage RK4 + Newton QP runs
+  # (`forwardAcc`, `substepHopper`, `stepCont`, `stepDiscrete`) exceed the
+  # single-case `@eval_fuel` budget; `rl_hopper_numeric.muro` and
+  # `rl_hopper_synth_policy.muro` inherit those step wrappers (`step`,
+  # `stepWithProg`, `closedLoopStep`, `closedLoopSummary`).
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
@@ -451,6 +457,22 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_halfcheetah_wide.muro", "stepDiscreteCodeW"},
     {"examples/rl_halfcheetah_wide.muro", "stepDiscreteW"},
     {"examples/rl_halfcheetah_wide.muro", "substepHCW"},
+    {"examples/rl_hopper.muro", "forwardAcc"},
+    {"examples/rl_hopper.muro", "stepCont"},
+    {"examples/rl_hopper.muro", "stepDiscrete"},
+    {"examples/rl_hopper.muro", "substepHopper"},
+    {"examples/rl_hopper_numeric.muro", "step"},
+    {"examples/rl_hopper_numeric.muro", "stepCont"},
+    {"examples/rl_hopper_numeric.muro", "stepDiscrete"},
+    {"examples/rl_hopper_numeric.muro", "stepWithProg"},
+    {"examples/rl_hopper_numeric.muro", "substepHopper"},
+    {"examples/rl_hopper_synth_policy.muro", "closedLoopStep"},
+    {"examples/rl_hopper_synth_policy.muro", "closedLoopSummary"},
+    {"examples/rl_hopper_synth_policy.muro", "step"},
+    {"examples/rl_hopper_synth_policy.muro", "stepCont"},
+    {"examples/rl_hopper_synth_policy.muro", "stepDiscrete"},
+    {"examples/rl_hopper_synth_policy.muro", "stepWithProg"},
+    {"examples/rl_hopper_synth_policy.muro", "substepHopper"},
     {"examples/rl_inverted_pendulum.muro", "add32"},
     {"examples/rl_inverted_pendulum.muro", "add8"},
     {"examples/rl_inverted_pendulum.muro", "and32"},
@@ -639,6 +661,7 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_swimmer_numeric.muro", "stepVyExact"},
     {"examples/rl_swimmer_numeric.muro", "sw-reward-clamped"},
     {"examples/rl_swimmer_numeric.muro", "sw-reward-clamped-raw"},
+    {"examples/rl_swimmer_numeric.muro", "sw-reward-hi-clamped"},
     {"examples/rl_swimmer_numeric.muro", "sw-step-clamped"},
     {"examples/rl_swimmer_numeric.muro", "sw-step-clamped-raw"},
     {"examples/rl_swimmer_numeric.muro", "vecSync"},
@@ -684,6 +707,7 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_swimmer_synth_policy.muro", "stepVxExact"},
     {"examples/rl_swimmer_synth_policy.muro", "sw-reward-clamped"},
     {"examples/rl_swimmer_synth_policy.muro", "sw-reward-clamped-raw"},
+    {"examples/rl_swimmer_synth_policy.muro", "sw-reward-hi-clamped"},
     {"examples/rl_swimmer_synth_policy.muro", "sw-step-clamped"},
     {"examples/rl_swimmer_synth_policy.muro", "sw-step-clamped-raw"},
     {"examples/rl_swimmer_synth_policy.muro", "xor32"},
@@ -741,7 +765,23 @@ defmodule Muro.IRDiffTest do
     {"test/fixtures/f32_greduce.muro", "or8"},
     {"test/fixtures/f32_greduce.muro", "sumf"},
     {"test/fixtures/f32_greduce.muro", "xor32"},
-    {"test/fixtures/f32_greduce.muro", "xor8"}
+    {"test/fixtures/f32_greduce.muro", "xor8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "add32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "add8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "and32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "and8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gfold2"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gfold2-acc"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gfold2-row"},
+    {"test/fixtures/verilog/gpu_fold.muro", "greduce"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gscan"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gscan8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "mul32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "mul8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "or32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "or8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "xor32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "xor8"}
   ]
 
   @cases 4

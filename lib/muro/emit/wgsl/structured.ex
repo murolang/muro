@@ -340,13 +340,13 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   defp ctor_live_fields(ty, ctx, vis, acc \\ [])
 
-  defp ctor_live_fields({:pi, :erased, _dom, _name, cod}, ctx, vis, acc) do
-    ctor_live_fields(cod, ctx, vis, acc)
-  end
-
-  defp ctor_live_fields({:pi, _qty, dom, fname, cod}, ctx, vis, acc) do
-    with {:ok, fty} <- resolve_ty(dom, ctx, vis) do
-      ctor_live_fields(cod, ctx, vis, [{fname, fty} | acc])
+  defp ctor_live_fields({:pi, qty, dom, fname, cod}, ctx, vis, acc) do
+    if erased_qty?(qty) do
+      ctor_live_fields(cod, ctx, vis, acc)
+    else
+      with {:ok, fty} <- resolve_ty(dom, ctx, vis) do
+        ctor_live_fields(cod, ctx, vis, [{fname, fty} | acc])
+      end
     end
   end
 
@@ -383,7 +383,7 @@ defmodule Muro.Emit.Wgsl.Structured do
         %{id: id, qty: qty, ty: ty, name: name}
       end)
 
-    live = Enum.reject(entries, &(&1.qty == :erased))
+    live = Enum.reject(entries, &erased_qty?(&1.qty))
     spec_input_names = MapSet.new(spec.inputs, &elem(&1, 0))
 
     classified =
@@ -594,7 +594,8 @@ defmodule Muro.Emit.Wgsl.Structured do
           {Map.put(env0, pname, {:index, "muro_ix", :u32}), [], body, spec.elem}
       end
 
-    with {:ok, body_lines, body_expr, body_ty, st} <- compile_expr(body_ast, env, ret_ty, st, nil),
+    with {:ok, body_lines, body_expr, body_ty, st} <-
+           compile_expr(body_ast, env, ret_ty, st, nil),
          :ok <- check_type_compat(body_ty, ret_ty) do
       st = register_type(ret_ty, st)
       store_expr = to_store_expr(body_expr, ret_ty)
@@ -1404,7 +1405,7 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp direct_struct_ref(_, _env), do: :none
 
   defp ctor_live_mask(ctor) do
-    ctor.type |> pi_qtys() |> Enum.map(&(&1 != :erased))
+    ctor.type |> pi_qtys() |> Enum.map(&(not erased_qty?(&1)))
   end
 
   defp extract_live_binders(binders, live_mask, fields) do
@@ -1500,7 +1501,7 @@ defmodule Muro.Emit.Wgsl.Structured do
       res =
         Enum.reduce_while(binds, {:ok, [], [], st}, fn {qty, ty_ast, bname, arg_ast},
                                                        {:ok, lines, vals, st_acc} ->
-          if qty == :erased do
+          if erased_qty?(qty) do
             {:cont, {:ok, lines, vals, st_acc}}
           else
             with {:ok, bty} <- resolve_ty(ty_ast, st_acc.ctx),
@@ -1557,9 +1558,8 @@ defmodule Muro.Emit.Wgsl.Structured do
       live_args =
         args
         |> Enum.zip(qtys)
-        |> Enum.flat_map(fn
-          {_a, :erased} -> []
-          {a, _} -> [a]
+        |> Enum.flat_map(fn {a, q} ->
+          if erased_qty?(q), do: [], else: [a]
         end)
 
       case dty do
@@ -1911,7 +1911,7 @@ defmodule Muro.Emit.Wgsl.Structured do
             if length(lam_params) != length(pi_params) do
               {:error, "function #{name} is partially abstracted"}
             else
-              live_mask = Enum.map(pi_params, fn {q, _, _} -> q != :erased end)
+              live_mask = Enum.map(pi_params, fn {q, _, _} -> not erased_qty?(q) end)
 
               with {:ok, ret_ty} <- resolve_ty(ret_ast, st.ctx),
                    {:ok, live_params} <- resolve_live_params(lam_params, pi_params, st.ctx) do
@@ -1921,6 +1921,7 @@ defmodule Muro.Emit.Wgsl.Structured do
                    body: body,
                    live_mask: live_mask,
                    params: live_params,
+                   all_param_names: MapSet.new(lam_params, &elem(&1, 2)),
                    ret_ty: ret_ty
                  }}
               end
@@ -1977,7 +1978,7 @@ defmodule Muro.Emit.Wgsl.Structured do
     st = Enum.reduce(live_params, st, fn {_pn, pty}, acc -> register_type(pty, acc) end)
     {wgsl_name, st} = alloc_fn_wgsl_name(name, st)
 
-    is_self_rec = mentions_var?(name, body)
+    is_self_rec = not MapSet.member?(sig.all_param_names, name) and mentions_var?(name, body)
     st_in = %{st | compiling: MapSet.put(st.compiling, name)}
 
     result =
@@ -2287,7 +2288,8 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp collect_self_calls(fn_name, {:app, _, _} = app, shadowed) do
     case collect_apps(app, []) do
       {{:var, ^fn_name}, args} ->
-        [{args, shadowed} | Enum.flat_map(args, &collect_self_calls(fn_name, &1, shadowed))]
+        self_call = if MapSet.member?(shadowed, fn_name), do: [], else: [{args, shadowed}]
+        self_call ++ Enum.flat_map(args, &collect_self_calls(fn_name, &1, shadowed))
 
       {{:def, ^fn_name}, args} ->
         [{args, shadowed} | Enum.flat_map(args, &collect_self_calls(fn_name, &1, shadowed))]
@@ -2296,6 +2298,13 @@ defmodule Muro.Emit.Wgsl.Structured do
         collect_self_calls(fn_name, head, shadowed) ++
           Enum.flat_map(args, &collect_self_calls(fn_name, &1, shadowed))
     end
+  end
+
+  defp collect_self_calls(fn_name, {:ann, e, _ty}, shadowed),
+    do: collect_self_calls(fn_name, e, shadowed)
+
+  defp collect_self_calls(fn_name, {:munit, s, _, _, body}, shadowed) do
+    collect_self_calls(fn_name, s, shadowed) ++ collect_self_calls(fn_name, body, shadowed)
   end
 
   defp collect_self_calls(fn_name, {:lam, _, ty, bname, body}, shadowed) do
@@ -2371,7 +2380,7 @@ defmodule Muro.Emit.Wgsl.Structured do
     lam_params
     |> Enum.zip(pi_params)
     |> Enum.reduce_while({:ok, []}, fn {{_lq, _lty, lname}, {pq, pty, _pname}}, {:ok, acc} ->
-      if pq == :erased do
+      if erased_qty?(pq) do
         {:cont, {:ok, acc}}
       else
         case resolve_ty(pty, ctx) do
@@ -3038,10 +3047,45 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   defp nat_closed(_), do: :error
 
+  defp erased_qty?(q), do: Muro.Grade.kernel_qty(q) == :erased
+
   defp mentions_var?(name, {:var, name}), do: true
   defp mentions_var?(name, {:def, name}), do: true
+  defp mentions_var?(name, {:ann, e, _ty}), do: mentions_var?(name, e)
   defp mentions_var?(name, {:lam, _, _, name, _}), do: false
   defp mentions_var?(name, {:lam, _, _, _, body}), do: mentions_var?(name, body)
+
+  defp mentions_var?(name, {:letp, s, a, b, body}) do
+    mentions_var?(name, s) or (name != a and name != b and mentions_var?(name, body))
+  end
+
+  defp mentions_var?(name, {:mnat, s, _mv, _mot, z, pn, sb}) do
+    mentions_var?(name, s) or mentions_var?(name, z) or
+      (name != pn and mentions_var?(name, sb))
+  end
+
+  defp mentions_var?(name, {:munit, s, _mv, _mot, body}) do
+    mentions_var?(name, s) or mentions_var?(name, body)
+  end
+
+  defp mentions_var?(name, {:mdata, s, _mv, _mot, branches}) do
+    mentions_var?(name, s) or
+      Enum.any?(branches, fn {_c, bs, b} ->
+        name not in bs and mentions_var?(name, b)
+      end)
+  end
+
+  defp mentions_var?(name, {:mopt, s, _mv, _mot, branches}) do
+    mentions_var?(name, s) or
+      Enum.any?(branches, fn {_c, bs, b} ->
+        name not in bs and mentions_var?(name, b)
+      end)
+  end
+
+  defp mentions_var?(name, {:mwbool, s, _mv, _mot, branches}) do
+    mentions_var?(name, s) or
+      Enum.any?(branches, fn {_c, _bs, b} -> mentions_var?(name, b) end)
+  end
 
   defp mentions_var?(name, t) when is_tuple(t),
     do: t |> Tuple.to_list() |> Enum.any?(&mentions_var?(name, &1))
