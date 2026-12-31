@@ -381,6 +381,7 @@ abstract
   kan-sound _ _ _ _ _ (f-qeq _ _ _ _)       _ eq = ⊥-elim (fail≢ok eq)
   kan-sound _ _ _ _ _ (f-qsquash _ _ _)     _ eq = ⊥-elim (fail≢ok eq)
   kan-sound _ _ _ _ _ (f-qind _ _ _ _ _ _ _) _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-pdiscr _ _)        _ eq = ⊥-elim (fail≢ok eq)
 
   coe-infer : ∀ k (σ : Sig) {n} (rs : RecSt n) {Γ : Ctx n} (m : Mode) (hd : Bool)
       (r s : Tm n) (A : Tm (suc n)) (e : Tm n) {T u}
@@ -643,3 +644,19 @@ abstract
   ...                     | arg-ok _ | arg-ok _ | arg-bad  | _        | _        | _        | _       = cub-no
   ...                     | arg-ok _ | arg-bad  | _        | _        | _        | _        | _       = cub-no
   ...                     | arg-bad  | _        | _        | _        | _        | _        | _       = cub-no
+
+  pdiscr-infer : ∀ k (σ : Sig) {n} (rs : RecSt n) {Γ : Ctx n} (m : Mode) (hd : Bool)
+      (b p : Tm n) {T u}
+    → infer′ k σ rs Γ (pdiscr b p) m hd ≡ ok (T , u)
+    → (∀ {ub} → check k σ rs Γ spec b nat ≡ ok ub → ArgChk {σ} Γ spec b nat ub)
+    → (∀ {pu} → check k σ rs Γ m p (pathP nat ze (su b)) ≡ ok pu → ArgChk {σ} Γ m p (pathP nat ze (su b)) pu)
+    → CubAns {σ} Γ m (pdiscr b p) T u
+  pdiscr-infer k σ rs {Γ} m hd b p eq ihb ihp with bview (eqMode m run)
+  ... | bv-t q = ⊥-elim (fail≢ok (trans (sym (step-t (eqMode m run) q)) eq))
+  ... | bv-f nr with peel (trans (sym (step-f (eqMode m run) nr)) eq)
+  ...   | pu , eq-bp , eq₁ with peel eq-bp
+  ...     | ub , beq , peq with ihb beq | ihp peq
+  ...       | arg-ok Db | arg-ok Dp =
+              castAns (ok-inj eq₁) (cub-yes f-empty (⇒-pdiscr nr Db Dp))
+  ...       | arg-ok _  | arg-bad   = cub-no
+  ...       | arg-bad   | _         = cub-no

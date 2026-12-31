@@ -1258,6 +1258,13 @@ defmodule Muro.Check do
     end
   end
 
+  defp whnf(k, book, {:pdiscr, b, p}, unfold) do
+    case whnf(k - 1, book, p, unfold) do
+      {:ok, p1} -> {:ok, {:pdiscr, b, p1}}
+      err -> err
+    end
+  end
+
   defp whnf(_, _, t, _), do: {:ok, t}
 
   # A reusable argument mentioned at least twice on one path is reduced
@@ -1395,6 +1402,8 @@ defmodule Muro.Check do
     n = var_uses(x, e, var_uses(x, h, var_uses(x, b, var_uses(x, r, var_uses(x, a, n)))))
     cap(n, max(var_uses(x, f, 0), var_uses(x, resp, 0)))
   end
+
+  defp var_uses(x, {:pdiscr, b, p}, n), do: var_uses(x, p, var_uses(x, b, n))
 
   defp var_uses(x, {:ann, e, a}, n), do: var_uses(x, a, var_uses(x, e, n))
   defp var_uses(x, {:tensor, d, s}, n), do: var_uses(x, s, var_uses(x, d, n))
@@ -2154,6 +2163,13 @@ defmodule Muro.Check do
     end
   end
 
+  defp deepen(k, book, {:pdiscr, b, p}, unfold) do
+    with {:ok, b1} <- nf(fuel_dec(k), book, b, unfold),
+         {:ok, p1} <- nf(fuel_dec(k), book, p, unfold) do
+      {:ok, {:pdiscr, b1, p1}}
+    end
+  end
+
   defp deepen(_k, _book, t, _unfold), do: {:ok, t}
 
   defp deepen_words(_k, _book, [], _unfold), do: {:ok, []}
@@ -2651,6 +2667,10 @@ defmodule Muro.Check do
       at(k, book, names, resp, resp1, seen),
       at(k, book, names, e, e1, seen)
     ])
+  end
+
+  defp conv_n(k, book, names, {:pdiscr, b, p}, {:pdiscr, b1, p1}, seen) do
+    conv_all(k, [at(k, book, names, b, b1, seen), at(k, book, names, p, p1, seen)])
   end
 
   defp conv_n(k, book, names, {:mnat, e, p, z, s}, {:mnat, e1, p1, z1, s1}, seen) do
@@ -3267,6 +3287,8 @@ defmodule Muro.Check do
       has_self?(self, f) or has_self?(self, resp) or has_self?(self, e)
   end
 
+  defp has_self?(self, {:pdiscr, b, p}), do: has_self?(self, b) or has_self?(self, p)
+
   defp has_self?(self, {:ann, e, a}), do: has_self?(self, e) or has_self?(self, a)
   defp has_self?(self, {:bcat, a, b}), do: has_self?(self, a) or has_self?(self, b)
   defp has_self?(self, {:blen, a}), do: has_self?(self, a)
@@ -3364,6 +3386,8 @@ defmodule Muro.Check do
     occurs?(x, a) or occurs?(x, r) or occurs?(x, b) or occurs?(x, h) or occurs?(x, f) or
       occurs?(x, resp) or occurs?(x, e)
   end
+
+  defp occurs?(x, {:pdiscr, b, p}), do: occurs?(x, b) or occurs?(x, p)
 
   defp occurs?(x, {:ann, e, a}), do: occurs?(x, e) or occurs?(x, a)
   defp occurs?(x, {:tensor, d, s}), do: occurs?(x, d) or occurs?(x, s)
@@ -3650,6 +3674,9 @@ defmodule Muro.Check do
 
   defp seed_walk(k, book, block, gamma, mode, {:qind, a, r, b, h, f, resp, e}),
     do: seed_walk_list(k, book, block, gamma, mode, [a, r, b, h, f, resp, e])
+
+  defp seed_walk(k, book, block, gamma, mode, {:pdiscr, b, p}),
+    do: with_both(k, book, block, gamma, mode, b, p)
 
   defp seed_walk(k, book, block, gamma, mode, {:rwt, e, p, t}) do
     with :ok <- seed_walk(k, book, block, gamma, mode, e),
@@ -4549,6 +4576,16 @@ defmodule Muro.Check do
              {:ok, hfru} <- combine(m, hu, combine_alt(m, fu, respu)),
              {:ok, uses} <- combine(m, hfru, eu) do
           {:ok, {{:app, b, e}, uses}}
+        end
+
+      # ⇒-pdiscr; not in run
+      {:run, {:pdiscr, _, _}} ->
+        {:error, "no promotion: pdiscr in run mode"}
+
+      {m, {:pdiscr, b, p}} ->
+        with {:ok, _} <- check(k, book, rs, gamma, :spec, b, :nat),
+             {:ok, pu} <- check(k, book, rs, gamma, m, p, {:pathp, "_", :nat, :ze, {:su, b}}) do
+          {:ok, {:empty, pu}}
         end
 
       # ⇒-rwt. The equation is evidence, or spec inside a spec term
@@ -5996,6 +6033,9 @@ defmodule Muro.Check do
          bdry(k, book, gamma_p, tau, f0), bdry(k, book, gamma_p, tau, resp0),
          bdry(k, book, gamma_p, tau, e0)}
 
+      {:pdiscr, b0, p0} ->
+        {:pdiscr, bdry(k, book, gamma_p, tau, b0), bdry(k, book, gamma_p, tau, p0)}
+
       other ->
         Subst.sub(tau, other)
     end
@@ -7225,6 +7265,8 @@ defmodule Muro.Check do
       mentions(resp, mentions(f, mentions(h, mentions(b, mentions(r, mentions(a, acc))))))
     )
   end
+
+  defp mentions({:pdiscr, b, p}, acc), do: mentions(p, mentions(b, acc))
 
   defp mentions({:tensor, d, s}, acc), do: mentions(s, mentions(d, acc))
   defp mentions({:addi, x, y}, acc), do: mentions(y, mentions(x, acc))
@@ -8957,6 +8999,9 @@ defmodule Muro.Check do
   defp mentions_go?(k, book, dname, {:qind, a, r, b, h, f, resp, e}, stack),
     do: mentions_any?(k, book, dname, stack, [a, r, b, h, f, resp, e])
 
+  defp mentions_go?(k, book, dname, {:pdiscr, b, p}, stack),
+    do: mentions_any?(k, book, dname, stack, [b, p])
+
   defp mentions_go?(k, book, dname, {:ann, e, a}, stack),
     do: mentions_any?(k, book, dname, stack, [e, a])
 
@@ -9212,6 +9257,9 @@ defmodule Muro.Check do
         absent?(k, book, dname, b, seen) and absent?(k, book, dname, h, seen) and
         absent?(k, book, dname, f, seen) and absent?(k, book, dname, resp, seen) and
         absent?(k, book, dname, e, seen)
+
+  defp absent_go?(k, book, dname, {:pdiscr, b, p}, seen),
+    do: absent?(k, book, dname, b, seen) and absent?(k, book, dname, p, seen)
 
   defp absent_go?(k, book, dname, {:ann, e, a}, seen),
     do: absent?(k, book, dname, e, seen) and absent?(k, book, dname, a, seen)
@@ -9834,6 +9882,13 @@ defmodule Muro.Check do
          {:ok, resp1} <- dress_term(book, fuel, gamma, mode, resp),
          {:ok, e1} <- dress_term(book, fuel, gamma, mode, e) do
       {:ok, {:qind, a1, r1, b1, h1, f1, resp1, e1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:pdiscr, b, p}) do
+    with {:ok, b1} <- dress_term(book, fuel, gamma, :spec, b),
+         {:ok, p1} <- dress_term(book, fuel, gamma, mode, p) do
+      {:ok, {:pdiscr, b1, p1}}
     end
   end
 

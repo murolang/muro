@@ -74,7 +74,7 @@ open import Muro.Soundness.F32
 open import Muro.Soundness.Cubical
   using (CubAns; cub-yes; cub-no; bdryConv; AllKanEnds;
          bdryCoe-sound; bdryHcom-sound; bdryTsquash-sound; bdryQeq-sound; bdryQsquash-sound;
-         kan-sound; coe-infer; hcom-infer; trec-infer; qind-infer)
+         kan-sound; coe-infer; hcom-infer; trec-infer; qind-infer; pdiscr-infer)
 open import Data.List.Properties using (take++drop≡id; length-take; length-drop)
 open import Data.Nat.Properties using (m≤n⇒m⊓n≡m; m≤m+n; m+n∸m≡n; +-identityʳ; +-suc)
 
@@ -397,6 +397,7 @@ inst-notIvl-a (qcls _) _ _ ()
 inst-notIvl-a (qeq _ _ _ _) _ _ ()
 inst-notIvl-a (qsquash _ _ _) _ _ ()
 inst-notIvl-a (qind _ _ _ _ _ _ _) _ _ ()
+inst-notIvl-a (pdiscr _ _) _ _ ()
 
 motApp-notIvl : ∀ {n} (P : Tm (suc n)) (is : List (Tm n)) {a : Tm n}
   → (P ≡ ivl → ⊥) → (a ≡ ivl → ⊥) → motApp P is a ≡ ivl → ⊥
@@ -535,6 +536,7 @@ nuKindAt-Frag _ (qcls _) (f-qcls _) refl = f-typ
 nuKindAt-Frag _ (qeq _ _ _ _) (f-qeq _ _ _ _) refl = f-typ
 nuKindAt-Frag _ (qsquash _ _ _) (f-qsquash _ _ _) refl = f-typ
 nuKindAt-Frag _ (qind _ _ _ _ _ _ _) (f-qind _ _ _ _ _ _ _) refl = f-typ
+nuKindAt-Frag _ (pdiscr _ _) (f-pdiscr _ _) refl = f-typ
 
 -- lamForm is true only for ν X. Eh × X with Eh free of X.
 false≢true : false ≡ true → ⊥
@@ -618,6 +620,7 @@ lamForm-inv (f-nu (f-qcls _)) ()
 lamForm-inv (f-nu (f-qeq _ _ _ _)) ()
 lamForm-inv (f-nu (f-qsquash _ _ _)) ()
 lamForm-inv (f-nu (f-qind _ _ _ _ _ _ _)) ()
+lamForm-inv (f-nu (f-pdiscr _ _)) ()
 lamForm-inv (f-nu (f-prod _ f-typ)) ()
 lamForm-inv (f-nu (f-prod _ (f-pi _ _))) ()
 lamForm-inv (f-nu (f-prod _ (f-lam _ _))) ()
@@ -665,6 +668,7 @@ lamForm-inv (f-nu (f-prod _ (f-qcls _))) ()
 lamForm-inv (f-nu (f-prod _ (f-qeq _ _ _ _))) ()
 lamForm-inv (f-nu (f-prod _ (f-qsquash _ _ _))) ()
 lamForm-inv (f-nu (f-prod _ (f-qind _ _ _ _ _ _ _))) ()
+lamForm-inv (f-nu (f-prod _ (f-pdiscr _ _))) ()
 lamForm-inv (f-unf _ _ _) ()
 lamForm-inv (f-ucons _) ()
 lamForm-inv f-f32ty ()
@@ -687,6 +691,7 @@ lamForm-inv (f-qcls _) ()
 lamForm-inv (f-qeq _ _ _ _) ()
 lamForm-inv (f-qsquash _ _ _) ()
 lamForm-inv (f-qind _ _ _ _ _ _ _) ()
+lamForm-inv (f-pdiscr _ _) ()
 
 applyFam-Frag : ∀ {n} (t : Tm n) (is : List (Tm n)) → Frag t → FragL is → Frag (applyFam t is)
 applyFam-Frag t [] Ft fl-[] = Ft
@@ -746,6 +751,7 @@ applyFam-Frag (qcls a) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (qcls 
 applyFam-Frag (qeq a b rel r) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (qeq a b rel r) i) is (f-app Ft Fi) Fis
 applyFam-Frag (qsquash p q r) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (qsquash p q r) i) is (f-app Ft Fi) Fis
 applyFam-Frag (qind A R B h f resp e) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (qind A R B h f resp e) i) is (f-app Ft Fi) Fis
+applyFam-Frag (pdiscr b p) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (pdiscr b p) i) is (f-app Ft Fi) Fis
 
 unfFam-Frag : ∀ {n} {S : Tm n} {F : Tm (suc n)} {as G fam} → Frag S → Frag F → FragL as
   → unfFam S F as ≡ ok (G , fam) → Frag G
@@ -800,6 +806,7 @@ unfFam-Frag _ (f-qcls _) (fl-∷ _ _) ()
 unfFam-Frag _ (f-qeq _ _ _ _) (fl-∷ _ _) ()
 unfFam-Frag _ (f-qsquash _ _ _) (fl-∷ _ _) ()
 unfFam-Frag _ (f-qind _ _ _ _ _ _ _) (fl-∷ _ _) ()
+unfFam-Frag _ (f-pdiscr _ _) (fl-∷ _ _) ()
 
 unspine-go-Frag : ∀ {n} (t : Tm n) (acc : List (Tm n)) → Frag t → FragL acc
   → ∃ λ h → ∃ λ as → unspine-go t acc ≡ (h , as) × Frag h × FragL as
@@ -859,6 +866,7 @@ unspine-go-Frag (qcls a) acc Ft Facc = qcls a , acc , refl , Ft , Facc
 unspine-go-Frag (qeq a b rel r) acc Ft Facc = qeq a b rel r , acc , refl , Ft , Facc
 unspine-go-Frag (qsquash p q r) acc Ft Facc = qsquash p q r , acc , refl , Ft , Facc
 unspine-go-Frag (qind A R B h f resp e) acc Ft Facc = qind A R B h f resp e , acc , refl , Ft , Facc
+unspine-go-Frag (pdiscr b p) acc Ft Facc = pdiscr b p , acc , refl , Ft , Facc
 
 unspine-Frag : ∀ {n} (t : Tm n) → Frag t
   → ∃ λ h → ∃ λ as → unspine t ≡ (h , as) × Frag h × FragL as
@@ -915,6 +923,7 @@ unfSpine-Frag _ (f-qcls _) _ ()
 unfSpine-Frag _ (f-qeq _ _ _ _) _ ()
 unfSpine-Frag _ (f-qsquash _ _ _) _ ()
 unfSpine-Frag _ (f-qind _ _ _ _ _ _ _) _ ()
+unfSpine-Frag _ (f-pdiscr _ _) _ ()
 
 unfStepOf-Frag : ∀ {n} (S T : Tm n) {G fam} → Frag S → Frag T
   → unfStepOf S T ≡ ok (G , fam) → Frag G
@@ -1027,6 +1036,8 @@ unfStepOf-Frag S (qsquash p q r) FS Ft eq with unspine-Frag (qsquash p q r) Ft
 ... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
 unfStepOf-Frag S (qind A R B h f resp e) FS Ft eq with unspine-Frag (qind A R B h f resp e) Ft
 ... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
+unfStepOf-Frag S (pdiscr b p) FS Ft eq with unspine-Frag (pdiscr b p) Ft
+... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
 
 -- famGoalSpine succeeds only for ν (λ …) applied to at least one index.
 -- That goal is the instantiated family body, which stays in the fragment.
@@ -1085,6 +1096,7 @@ famGoalSpine-Frag (f-nu (f-qcls _)) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-nu (f-qeq _ _ _ _)) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-nu (f-qsquash _ _ _)) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-nu (f-qind _ _ _ _ _ _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-pdiscr _ _)) (fl-∷ _ _) ()
 famGoalSpine-Frag f-var (fl-∷ _ _) ()
 famGoalSpine-Frag f-typ (fl-∷ _ _) ()
 famGoalSpine-Frag (f-pi _ _) (fl-∷ _ _) ()
@@ -1132,6 +1144,7 @@ famGoalSpine-Frag (f-qcls _) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-qeq _ _ _ _) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-qsquash _ _ _) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-qind _ _ _ _ _ _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-pdiscr _ _) (fl-∷ _ _) ()
 
 famGoalOf-Frag : ∀ {n} {T G : Tm n} → Frag T → famGoalOf T ≡ ok G → Frag G
 famGoalOf-Frag {T = app f a} Ft eq with unspine-Frag (app f a) Ft
@@ -1190,6 +1203,7 @@ famGoalOf-Frag {T = qcls _} _ ()
 famGoalOf-Frag {T = qeq _ _ _ _} _ ()
 famGoalOf-Frag {T = qsquash _ _ _} _ ()
 famGoalOf-Frag {T = qind _ _ _ _ _ _ _} _ ()
+famGoalOf-Frag {T = pdiscr _ _} _ ()
 
 -- hd: the term is inferred as the head of an application spine (Check
 -- then skips the descent tests, which have no bearing on ⊢); infer is
@@ -2134,6 +2148,10 @@ infer-sound k σ rs {Γ = Γ} m hd G FΓ
     (λ ceq → argChk (check-sound k σ rs m G FΓ Ff (Frag-qindClsTy FA FB) ceq))
     (λ ceq → argChk (check-sound k σ rs m G FΓ Fresp (Frag-qindRespTy FA FR FB Ff) ceq))
     (λ ceq → argChk (check-sound k σ rs m G FΓ Fe (f-quot FA FR) ceq)))
+infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-pdiscr {b = b} {p = p} Fb Fp) eq =
+  cubAns (pdiscr-infer k σ rs m hd b p eq
+    (λ ceq → argChk (check-sound k σ rs spec G FΓ Fb f-nat ceq))
+    (λ ceq → argChk (check-sound k σ rs m G FΓ Fp (f-pathP f-nat f-ze (f-su Fb)) ceq)))
 
 ------------------------------------------------------------------------
 -- check / check′
@@ -2386,6 +2404,7 @@ check′-sound k σ rs m {e = trunc _} G FΓ Fe FA eq = checkAgainst-sound k σ 
 check′-sound k σ rs m {e = trec _ _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 check′-sound k σ rs m {e = quot _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 check′-sound k σ rs m {e = qind _ _ _ _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = pdiscr _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 
 -- A pair step at a declared family is the source pair: ⇐-unfS when
 -- the seed infers, ⇐-unfC when it is checked at the head. A pair step
@@ -2805,6 +2824,7 @@ checkLam-sound k σ rs m G FΓ (f-qcls _) FT (ok _) peq eq = ⊥-elim (fail≢ok
 checkLam-sound k σ rs m G FΓ (f-qeq _ _ _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
 checkLam-sound k σ rs m G FΓ (f-qsquash _ _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
 checkLam-sound k σ rs m G FΓ (f-qind _ _ _ _ _ _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
+checkLam-sound k σ rs m G FΓ (f-pdiscr _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- checkAgainst: a constructor spine against a data type, else infer.
@@ -2931,6 +2951,7 @@ inferCtorSpine-sound k σ rs m G FΓ (f-qcls _) Fps leq eq = ⊥-elim (fail≢ok
 inferCtorSpine-sound k σ rs m G FΓ (f-qeq _ _ _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
 inferCtorSpine-sound k σ rs m G FΓ (f-qsquash _ _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
 inferCtorSpine-sound k σ rs m G FΓ (f-qind _ _ _ _ _ _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
+inferCtorSpine-sound k σ rs m G FΓ (f-pdiscr _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
 
 checkCtorApp-sound k σ rs {Γ = Γ} m {di} {ps} {e} {X} G FΓ Fe Fps FX leq eq
   with inferCtorSpine k σ rs Γ m di ps e in seq
@@ -3067,6 +3088,7 @@ checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-qcls _) FD FP _ Fargs tl npeq 
 checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-qeq _ _ _ _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
 checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-qsquash _ _ _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
 checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-qind _ _ _ _ _ _ _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
+checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-pdiscr _ _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- checkBranches: one branch per constructor, in order.
@@ -3269,6 +3291,9 @@ checkTy-sound k σ rs {Γ = Γ} {A = A@(quot _ _)} G FΓ Fe eq with infer k σ r
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
 checkTy-sound k σ rs {Γ = Γ} {A = A@(qind _ _ _ _ _ _ _)} G FΓ Fe eq with infer k σ rs Γ spec A in ieq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
+checkTy-sound k σ rs {Γ = Γ} {A = A@(pdiscr _ _)} G FΓ Fe eq with infer k σ rs Γ spec A in ieq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
 
@@ -3475,6 +3500,10 @@ bdry-sound k σ G FΓ′ Fτ sok (f-qind FA FR FB Fh Ff Fresp Fe) =
     (bdry-sound k σ G FΓ′ Fτ sok Ff)
     (bdry-sound k σ G FΓ′ Fτ sok Fresp)
     (bdry-sound k σ G FΓ′ Fτ sok Fe)
+bdry-sound k σ G FΓ′ Fτ sok (f-pdiscr Fb Fp) =
+  m2 (λ (Db , Fb′) (Dp , Fp′) → ≈ᵇ-pdiscr Db Dp , f-pdiscr Fb′ Fp′)
+    (bdry-sound k σ G FΓ′ Fτ sok Fb)
+    (bdry-sound k σ G FΓ′ Fτ sok Fp)
 
 bdryList-sound _ _ _ _ _ _ fl-[] = just (≈ᵇL-[] , fl-[])
 bdryList-sound k σ G FΓ′ Fτ sok (fl-∷ Fu Fus) =
@@ -3537,6 +3566,7 @@ allKanEnds _ _ _ _ _ _ (f-qcls _)            = tt
 allKanEnds _ _ _ _ _ _ (f-qeq _ _ _ _)       = tt
 allKanEnds _ _ _ _ _ _ (f-qsquash _ _ _)     = tt
 allKanEnds _ _ _ _ _ _ (f-qind _ _ _ _ _ _ _) = tt
+allKanEnds _ _ _ _ _ _ (f-pdiscr _ _)        = tt
 
 ------------------------------------------------------------------------
 -- The corollaries for a definition and for a signature.
@@ -3692,6 +3722,7 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   spine (nu (qeq _ _ _ _)) (_ ∷ _) ()
   spine (nu (qsquash _ _ _)) (_ ∷ _) ()
   spine (nu (qind _ _ _ _ _ _ _)) (_ ∷ _) ()
+  spine (nu (pdiscr _ _)) (_ ∷ _) ()
   spine (var _) _ ()
   spine typ _ ()
   spine (pi _ _ _) _ ()
@@ -3745,6 +3776,7 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   spine (qeq _ _ _ _) _ ()
   spine (qsquash _ _ _) _ ()
   spine (qind _ _ _ _ _ _ _) _ ()
+  spine (pdiscr _ _) _ ()
 
   on : (t : Tm n) → unfStepOf S t ≡ ok (G , true) → unfStepOf S′ t ≡ ok (G , true)
   on (nu _) e = ⊥-elim (false≢true (cong proj₂ (ok-inj e)))
@@ -3802,6 +3834,7 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   on (qeq _ _ _ _) ()
   on (qsquash _ _ _) ()
   on (qind _ _ _ _ _ _ _) ()
+  on (pdiscr _ _) ()
 
 ------------------------------------------------------------------------
 -- If a definition body is a family λ and the weakened pair checks,

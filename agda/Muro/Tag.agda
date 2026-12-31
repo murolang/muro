@@ -68,6 +68,7 @@ tmTag (qcls _) = 53
 tmTag (qeq _ _ _ _) = 54
 tmTag (qsquash _ _ _) = 55
 tmTag (qind _ _ _ _ _ _ _) = 56
+tmTag (pdiscr _ _) = 57
 
 data TmShape {n} : ℕ → Tm n → Set where
   sh-var : ∀ {a} → TmShape 0 (var a)
@@ -125,6 +126,7 @@ data TmShape {n} : ℕ → Tm n → Set where
   sh-qeq : ∀ {a b rel r} → TmShape 54 (qeq a b rel r)
   sh-qsquash : ∀ {p q r} → TmShape 55 (qsquash p q r)
   sh-qind : ∀ {A R B h f resp e} → TmShape 56 (qind A R B h f resp e)
+  sh-pdiscr : ∀ {b p} → TmShape 57 (pdiscr b p)
 
 shape : ∀ {n} (t : Tm n) → TmShape (tmTag t) t
 shape (var _) = sh-var
@@ -182,3 +184,4 @@ shape (qcls _) = sh-qcls
 shape (qeq _ _ _ _) = sh-qeq
 shape (qsquash _ _ _) = sh-qsquash
 shape (qind _ _ _ _ _ _ _) = sh-qind
+shape (pdiscr _ _) = sh-pdiscr

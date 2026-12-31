@@ -1495,6 +1495,13 @@ defmodule Muro.Mutate do
     walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
   end
 
+  defp walk({:munit, e, x, p, u}, span, st, acc) do
+    spans = child_spans(span, 3)
+    acc = walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
+    expected = motive_type(p, x, :one)
+    walk(u, Enum.at(spans, 2), arm_child(st, 2, expected), acc)
+  end
+
   defp walk({:rwt, e, _, _, t}, span, st, acc) do
     spans = child_spans(span, 3)
     acc = walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
@@ -1587,6 +1594,11 @@ defmodule Muro.Mutate do
     acc = walk(f, Enum.at(spans, 4), plain_child(st, 4, false), acc)
     acc = walk(resp, Enum.at(spans, 5), plain_child(st, 5, false), acc)
     walk(e, Enum.at(spans, 6), plain_child(st, 6, false), acc)
+  end
+
+  defp walk({:pdiscr, _b, p}, span, st, acc) do
+    spans = child_spans(span, 2)
+    walk(p, Enum.at(spans, 1), plain_child(st, 1, false), acc)
   end
 
   defp walk(t, span, st, acc) do
@@ -2554,157 +2566,11 @@ defmodule Muro.Mutate do
   defp peel_pi({:pi, _, a, _, b}, acc), do: peel_pi(b, acc ++ [a])
   defp peel_pi(t, acc), do: {acc, t}
 
-  defp apply_subst(t, subst), do: apply_subst(t, subst, MapSet.new())
-
-  defp apply_subst({:var, n}, subst, bound) do
-    if n in bound, do: {:var, n}, else: Map.get(subst, n, {:var, n})
-  end
-
-  defp apply_subst({:lam, q, a, x, b}, subst, bound) do
-    {:lam, q, apply_subst(a, subst, bound), x, apply_subst(b, subst, MapSet.put(bound, x))}
-  end
-
-  defp apply_subst({:pi, q, a, x, b}, subst, bound) do
-    {:pi, q, apply_subst(a, subst, bound), x, apply_subst(b, subst, MapSet.put(bound, x))}
-  end
-
-  defp apply_subst({:pathp, x, ty, a, b}, subst, bound) do
-    {:pathp, x, apply_subst(ty, subst, MapSet.put(bound, x)), apply_subst(a, subst, bound),
-     apply_subst(b, subst, bound)}
-  end
-
-  defp apply_subst({:plam, x, t}, subst, bound) do
-    {:plam, x, apply_subst(t, subst, MapSet.put(bound, x))}
-  end
-
-  defp apply_subst({:coe, r, s, i, a, e}, subst, bound) do
-    {:coe, apply_subst(r, subst, bound), apply_subst(s, subst, bound), i,
-     apply_subst(a, subst, MapSet.put(bound, i)), apply_subst(e, subst, bound)}
-  end
-
-  defp apply_subst({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, subst, bound) do
-    {:hcom, apply_subst(r, subst, bound), apply_subst(s, subst, bound), j,
-     apply_subst(a, subst, MapSet.put(bound, j)), apply_subst(x, subst, bound), k0,
-     apply_subst(u0, subst, MapSet.put(bound, k0)), k1,
-     apply_subst(u1, subst, MapSet.put(bound, k1)), jc,
-     apply_subst(c, subst, MapSet.put(bound, jc))}
-  end
-
-  defp apply_subst({:letp, e, a, b, t}, subst, bound) do
-    {:letp, apply_subst(e, subst, bound), a, b,
-     apply_subst(t, subst, bound |> MapSet.put(a) |> MapSet.put(b))}
-  end
-
-  defp apply_subst({:rwt, eq, x, p, t}, subst, bound) do
-    {:rwt, apply_subst(eq, subst, bound), x, apply_subst(p, subst, MapSet.put(bound, x)),
-     apply_subst(t, subst, bound)}
-  end
-
-  defp apply_subst(t, subst, bound) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.map(&apply_subst(&1, subst, bound)) |> List.to_tuple()
-  end
-
-  defp apply_subst(t, subst, bound) when is_list(t),
-    do: Enum.map(t, &apply_subst(&1, subst, bound))
-
-  defp apply_subst(t, _, _), do: t
+  defp apply_subst(t, subst), do: Muro.Ast.subst_named(t, subst)
 
   defp motive_type(p, x, arg), do: subst_name(p, x, arg)
 
-  defp subst_name(t, name, rep), do: subst_name(t, name, rep, MapSet.new())
-
-  defp subst_name({:var, n}, n, rep, bound) do
-    if n in bound, do: {:var, n}, else: rep
-  end
-
-  defp subst_name({:lam, q, a, x, b}, name, rep, bound) do
-    {:lam, q, subst_name(a, name, rep, bound), x, subst_name(b, name, rep, MapSet.put(bound, x))}
-  end
-
-  defp subst_name({:pi, q, a, x, b}, name, rep, bound) do
-    {:pi, q, subst_name(a, name, rep, bound), x, subst_name(b, name, rep, MapSet.put(bound, x))}
-  end
-
-  defp subst_name({tag, e, x, p, bs}, name, rep, bound) when tag in [:mwbool, :mopt] do
-    {tag, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
-     Enum.map(bs, fn
-       {c, binders, body} when is_list(binders) ->
-         bbound = Enum.reduce(binders, bound, &MapSet.put(&2, &1))
-         {c, binders, subst_name(body, name, rep, bbound)}
-
-       {c, ar, body} ->
-         {c, ar, subst_name(body, name, rep, bound)}
-     end)}
-  end
-
-  defp subst_name({:mnat, e, x, p, z, y, s}, name, rep, bound) do
-    {:mnat, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
-     subst_name(z, name, rep, bound), y, subst_name(s, name, rep, MapSet.put(bound, y))}
-  end
-
-  defp subst_name({:mdata, e, x, p, bs}, name, rep, bound) do
-    {:mdata, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
-     Enum.map(bs, fn {c, binders, body} ->
-       bbound = Enum.reduce(binders, bound, &MapSet.put(&2, &1))
-       {c, binders, subst_name(body, name, rep, bbound)}
-     end)}
-  end
-
-  defp subst_name({:matom, e, x, p, bs}, name, rep, bound) do
-    {:matom, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
-     Enum.map(bs, fn {aname, body} -> {aname, subst_name(body, name, rep, bound)} end)}
-  end
-
-  defp subst_name({:munit, e, x, p, u}, name, rep, bound) do
-    {:munit, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
-     subst_name(u, name, rep, bound)}
-  end
-
-  defp subst_name({:memp, e, x, p}, name, rep, bound) do
-    {:memp, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x))}
-  end
-
-  defp subst_name({:letp, e, a, b, t}, name, rep, bound) do
-    {:letp, subst_name(e, name, rep, bound), a, b,
-     subst_name(t, name, rep, bound |> MapSet.put(a) |> MapSet.put(b))}
-  end
-
-  defp subst_name({:rwt, eq, x, p, t}, name, rep, bound) do
-    {:rwt, subst_name(eq, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
-     subst_name(t, name, rep, bound)}
-  end
-
-  defp subst_name({:pathp, x, ty, a, b}, name, rep, bound) do
-    {:pathp, x, subst_name(ty, name, rep, MapSet.put(bound, x)), subst_name(a, name, rep, bound),
-     subst_name(b, name, rep, bound)}
-  end
-
-  defp subst_name({:plam, x, t}, name, rep, bound) do
-    {:plam, x, subst_name(t, name, rep, MapSet.put(bound, x))}
-  end
-
-  defp subst_name({:coe, r, s, i, a, e}, name, rep, bound) do
-    {:coe, subst_name(r, name, rep, bound), subst_name(s, name, rep, bound), i,
-     subst_name(a, name, rep, MapSet.put(bound, i)), subst_name(e, name, rep, bound)}
-  end
-
-  defp subst_name({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, name, rep, bound) do
-    {:hcom, subst_name(r, name, rep, bound), subst_name(s, name, rep, bound), j,
-     subst_name(a, name, rep, MapSet.put(bound, j)), subst_name(x, name, rep, bound), k0,
-     subst_name(u0, name, rep, MapSet.put(bound, k0)), k1,
-     subst_name(u1, name, rep, MapSet.put(bound, k1)), jc,
-     subst_name(c, name, rep, MapSet.put(bound, jc))}
-  end
-
-  defp subst_name(t, name, rep, bound) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.map(&subst_name(&1, name, rep, bound)) |> List.to_tuple()
-  end
-
-  defp subst_name(t, name, rep, bound) when is_list(t) do
-    Enum.map(t, &subst_name(&1, name, rep, bound))
-  end
-
-  defp subst_name(t, _, _, _), do: t
+  defp subst_name(t, name, rep), do: Muro.Ast.subst_named(t, name, rep)
 
   defp mentions_any?(term, names), do: mentions_any?(term, names, MapSet.new())
 
@@ -2774,6 +2640,10 @@ defmodule Muro.Mutate do
 
   defp mentions_any?({:plam, x, t}, names, bound) do
     mentions_any?(t, names, MapSet.put(bound, x))
+  end
+
+  defp mentions_any?({:nu, x, f}, names, bound) do
+    mentions_any?(f, names, MapSet.put(bound, x))
   end
 
   defp mentions_any?({:coe, r, s, i, a, e}, names, bound) do
@@ -2993,6 +2863,8 @@ defmodule Muro.Mutate do
   defp rebuild({:qind, _, _, _, _, _, _, _}, [a, r, b, h, f, resp, e]),
     do: {:qind, a, r, b, h, f, resp, e}
 
+  defp rebuild({:pdiscr, _, _}, [b, p]), do: {:pdiscr, b, p}
+
   defp rebuild({:ann, _, _}, [e, a]), do: {:ann, e, a}
   defp rebuild({:mnat, _, x, _, _, y, _}, [e, p, z, s]), do: {:mnat, e, x, p, z, y, s}
   defp rebuild({:memp, _, x, _}, [e, p]), do: {:memp, e, x, p}
@@ -3191,6 +3063,10 @@ defmodule Muro.Mutate do
   defp perm_struct?(book, {:mnat, e, p, z, s}, {:mnat, e1, p1, z1, s1}, fuel) do
     perm_eq?(book, e, e1, fuel) and perm_eq?(book, p, p1, fuel) and perm_eq?(book, z, z1, fuel) and
       perm_eq?(book, s, s1, fuel)
+  end
+
+  defp perm_struct?(book, {:munit, e, p, u}, {:munit, e1, p1, u1}, fuel) do
+    perm_eq?(book, e, e1, fuel) and perm_eq?(book, p, p1, fuel) and perm_eq?(book, u, u1, fuel)
   end
 
   defp perm_struct?(book, {tag, e, p, bs}, {tag, e1, p1, bs1}, fuel)

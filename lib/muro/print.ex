@@ -396,6 +396,10 @@ defmodule Muro.Print do
     )
   end
 
+  defp fmt({:pdiscr, b, p}, names, prec) do
+    wrap(prec, :app, "pdiscr #{fmt(b, names, :app)} #{fmt(p, names, :app)}")
+  end
+
   defp fmt({:rwt, e, p, t}, names, _) do
     "rewrite #{fmt(e, names, :none)} motive (λ z → #{fmt(p, ["z" | names], :none)}) in #{fmt(t, names, :none)}"
   end
