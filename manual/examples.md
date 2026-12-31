@@ -875,7 +875,7 @@ See [Machine numbers](machine.md).
 
 ## path_quot_tower.muro
 
-Imports `std:list.muro` and `std:path.muro`. Factors two concrete first-order `run` implementations — an unsorted pending work queue with adjacent-swap reordering (`runWorkQueue : Nat → List Nat → List Nat`) and a compacted load accumulator (`runAcc : Nat → Nat → Nat`) — through one shared walled set-quotient specification `LoadQuot := Quot (List Nat) SameLoad` with untruncated observable `qLoad : LoadQuot → Nat` (via `natIsSet`). Proves functoriality, action-lifting, and iterated commutation (`qStep-id-law`, `qStep-comp-law`, `qActionStep-beta`, `qStep-iter-comm`) plus cross-implementation agreement (`workQueue-acc-quot-agree`, `workQueue-acc-load-agree`), and passes the erased proof across the wall into `migratedTotalLoad`, emitting cleanly with zero proof residue.
+Imports `std:list.muro` and `std:path.muro`. Factors two concrete first-order `run` implementations - an unsorted pending work queue with adjacent-swap reordering (`runWorkQueue : Nat → List Nat → List Nat`) and a compacted load accumulator (`runAcc : Nat → Nat → Nat`) - through one shared walled set-quotient specification `LoadQuot := Quot (List Nat) SameLoad` with untruncated observable `qLoad : LoadQuot → Nat` (via `natIsSet`). Proves functoriality, action-lifting, and iterated commutation (`qStep-id-law`, `qStep-comp-law`, `qActionStep-beta`, `qStep-iter-comm`) plus cross-implementation agreement (`workQueue-acc-quot-agree`, `workQueue-acc-load-agree`), and passes the erased proof across the wall into `migratedTotalLoad`, emitting cleanly with zero proof residue.
 
 See [Library](library.md#pathmuro) and [Proofs](proofs.md).
 

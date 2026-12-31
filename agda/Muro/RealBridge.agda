@@ -17,9 +17,10 @@
 --      (not postulates), and irrational-power proves the elimination-form
 --      IrrationalPower theorem by the classical case split on whether
 --      sqrt(2)^sqrt(2) is rational.
---   4. Bridge packages the types of embed, add-agree, mul-agree,
---      neg-agree, and embed-eqReal, and derives sub-agree and
---      double-agree with zero postulates.
+--   4. Bridge packages the types of embed, embed-zero, embed-one,
+--      Cauchy-guarded add-agree and mul-agree, neg-agree, and
+--      embed-eqReal, and derives sub-agree and double-agree with zero
+--      postulates.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -42,7 +43,7 @@ open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans
 open import Relation.Nullary.Negation.Core using (¬_)
 import Relation.Binary.PropositionalEquality.Properties as ≡P
 
-open import Muro.Reals using (½^; 0≤½^; ∣p-p∣≤½^; neg-involutive)
+open import Muro.Reals using (½^; 0≤½^; ∣p-p∣≤½^; ≤+; neg-involutive)
 
 ------------------------------------------------------------------------
 -- Computable layer: sequence + modulus representation (std:real-comp.muro)
@@ -60,12 +61,13 @@ Cauchy : CompReal → Set
 Cauchy x =
   ∀ k m n → mod x k ℕ.≤ m → mod x k ℕ.≤ n → ∣ seq x m - seq x n ∣ ≤ ½^ k
 
-sampleIdx : CompReal → CompReal → ℕ → ℕ
-sampleIdx x y k = mod x (suc k) ⊔ mod y (suc k)
+twoHalf : ℕ → ℚ
+twoHalf k = ½^ k + ½^ k
 
+-- Matches EqReal in std:real-comp.muro: |seq x (mod x k) - seq y (mod y k)| <= 2 * 2^{-k}.
 EqReal : CompReal → CompReal → Set
 EqReal x y =
-  ∀ k → ∣ seq x (sampleIdx x y k) - seq y (sampleIdx x y k) ∣ ≤ ½^ k
+  ∀ k → ∣ seq x (mod x k) - seq y (mod y k) ∣ ≤ twoHalf k
 
 ofRat : ℚ → CompReal
 ofRat q = mkComp (λ _ → q) (λ _ → zero)
@@ -151,47 +153,49 @@ add-cauchy {x} {y} cx cy k m n hm hn = begin
 sub-cauchy : ∀ {x y} → Cauchy x → Cauchy y → Cauchy (sub x y)
 sub-cauchy {x} {y} cx cy = add-cauchy {x} {neg y} cx (neg-cauchy {y} cy)
 
+∣p-p∣≤twoHalf : ∀ p k → ∣ p - p ∣ ≤ twoHalf k
+∣p-p∣≤twoHalf p k = ≤-trans (∣p-p∣≤½^ p k) (≤+ (0≤½^ k))
+
 eqReal-refl : ∀ x → EqReal x x
-eqReal-refl x k = ∣p-p∣≤½^ (seq x (sampleIdx x x k)) k
+eqReal-refl x k = ∣p-p∣≤twoHalf (seq x (mod x k)) k
 
 eqReal-sym : ∀ {x y} → EqReal x y → EqReal y x
 eqReal-sym {x} {y} xy k = begin
-  ∣ seq y nyx - seq x nyx ∣
-    ≡⟨ cong (λ idx → ∣ seq y idx - seq x idx ∣) (⊔-comm (mod y (suc k)) (mod x (suc k))) ⟩
-  ∣ seq y nxy - seq x nxy ∣
-    ≡⟨ Muro.Reals.∣p-q∣≡∣q-p∣ (seq y nxy) (seq x nxy) ⟩
-  ∣ seq x nxy - seq y nxy ∣
+  ∣ seq y (mod y k) - seq x (mod x k) ∣
+    ≡⟨ Muro.Reals.∣p-q∣≡∣q-p∣ (seq y (mod y k)) (seq x (mod x k)) ⟩
+  ∣ seq x (mod x k) - seq y (mod y k) ∣
     ≤⟨ xy k ⟩
-  ½^ k
+  twoHalf k
   ∎
-  where
-    open ℚP.≤-Reasoning
-    nxy = sampleIdx x y k
-    nyx = sampleIdx y x k
+  where open ℚP.≤-Reasoning
 
 neg-invol-eqReal : ∀ x → EqReal (neg (neg x)) x
 neg-invol-eqReal x k = begin
   ∣ (- (- seq x idx)) - seq x idx ∣
     ≡⟨ cong (λ q → ∣ q - seq x idx ∣) (neg-involutive (seq x idx)) ⟩
   ∣ seq x idx - seq x idx ∣
-    ≤⟨ ∣p-p∣≤½^ (seq x idx) k ⟩
-  ½^ k
+    ≤⟨ ∣p-p∣≤twoHalf (seq x idx) k ⟩
+  twoHalf k
   ∎
   where
     open ℚP.≤-Reasoning
-    idx = sampleIdx (neg (neg x)) x k
+    idx = mod x k
 
 add-comm-eqReal : ∀ x y → EqReal (add x y) (add y x)
 add-comm-eqReal x y k = begin
-  ∣ (seq x idx + seq y idx) - (seq y idx + seq x idx) ∣
-    ≡⟨ cong (λ q → ∣ q - (seq y idx + seq x idx) ∣) (+-comm (seq x idx) (seq y idx)) ⟩
-  ∣ (seq y idx + seq x idx) - (seq y idx + seq x idx) ∣
-    ≤⟨ ∣p-p∣≤½^ (seq y idx + seq x idx) k ⟩
-  ½^ k
+  ∣ (seq x nxy + seq y nxy) - (seq y nyx + seq x nyx) ∣
+    ≡⟨ cong (λ idx → ∣ (seq x nxy + seq y nxy) - (seq y idx + seq x idx) ∣)
+            (⊔-comm (mod y (suc k)) (mod x (suc k))) ⟩
+  ∣ (seq x nxy + seq y nxy) - (seq y nxy + seq x nxy) ∣
+    ≡⟨ cong (λ q → ∣ q - (seq y nxy + seq x nxy) ∣) (+-comm (seq x nxy) (seq y nxy)) ⟩
+  ∣ (seq y nxy + seq x nxy) - (seq y nxy + seq x nxy) ∣
+    ≤⟨ ∣p-p∣≤twoHalf (seq y nxy + seq x nxy) k ⟩
+  twoHalf k
   ∎
   where
     open ℚP.≤-Reasoning
-    idx = sampleIdx (add x y) (add y x) k
+    nxy = mod (add x y) k
+    nyx = mod (add y x) k
 
 ------------------------------------------------------------------------
 -- Parameterized classical layer and IrrationalPower (zero postulates)
@@ -264,16 +268,16 @@ record Bridge (C : ClassicalReals) : Set where
     mul-op       : CompReal → CompReal → CompReal
     mul-agree    : ∀ x y → Cauchy x → Cauchy y →
                    embed (mul-op x y) ≡ cmul (embed x) (embed y)
-    neg-agree    : ∀ x → Cauchy x →
+    neg-agree    : ∀ x →
                    embed (neg x) ≡ cneg (embed x)
-    embed-eqReal : ∀ {x y} → Cauchy x → Cauchy y → EqReal x y →
+    embed-eqReal : ∀ {x y} → EqReal x y →
                    embed x ≡ embed y
 
   sub-agree : ∀ x y → Cauchy x → Cauchy y →
               embed (sub x y) ≡ cadd (embed x) (cneg (embed y))
   sub-agree x y cx cy =
     trans (add-agree x (neg y) cx (neg-cauchy {y} cy))
-          (cong (cadd (embed x)) (neg-agree y cy))
+          (cong (cadd (embed x)) (neg-agree y))
 
   double-agree : ∀ x → Cauchy x →
                  embed (doubleReal x) ≡ cadd (embed x) (embed x)
