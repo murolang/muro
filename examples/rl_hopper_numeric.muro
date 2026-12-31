@@ -1,0 +1,155 @@
+-- rl_hopper_numeric.muro -- Numeric synthesis wrapper over verbatim Q40
+-- MuJoCo-faithful Gymnasium Hopper-v5 (`examples/rl_hopper.muro`).
+--
+-- Defines the 11D centered Q40 observation interface (`obsAt`), discrete
+-- step adapter (`step`), generic CSH-RL Feature Template Language (FTL)
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+-- linear half-space predicates (`LinFeat`), factored 3-axis decision-tree
+-- policies (`AxisProg`, `PolicyProg`), and their total Q40 evaluator
+-- (`evalPolicy`). Used directly by `mix muro.synth --on numeric`.
+--
+-- Zero axioms, zero holes. All proofs are erased evidence.
+
+import "rl_hopper.muro"
+
+def State : spec Type := HopperState
+
+-- 11D translation-invariant state coordinates:
+--   0: z - 1.25   (torso height relative to init_qpos[1])
+--   1: rooty      (torso pitch angle)
+--   2: q_thigh    (thigh hinge angle)
+--   3: q_leg      (leg hinge angle)
+--   4: q_foot     (foot hinge angle)
+--   5: vx         (torso horizontal velocity)
+--   6: vz         (torso vertical velocity)
+--   7: w_rooty    (torso pitch angular velocity)
+--   8: v_thigh    (thigh angular velocity)
+--   9: v_leg      (leg angular velocity)
+--  10: v_foot     (foot angular velocity)
+def num-dims : run Nat := 11
+def horizon : run Nat := 1000
+
+-- MuJoCo Hopper-v5 reset_noise_scale = 0.005 in Q40: round(0.005 * 2^40) = 5497558139
+def init-radius-q40 : run U64 := toU64 5497558139
+
+def INIT_Z_S : run SInt := sInt wfalse (toU64 1374389534720)
+
+-- Note: Gymnasium `HopperEnv._get_obs()` clips `qvel` to [-10, 10], whereas
+-- `obsAt` reads raw unclipped `qvel` (matching physics and `isHealthyHopper`,
+-- which both use unclipped `qvel`).
+def obsAt : run Π (+s : HopperState) → Π (d : Nat) → SInt :=
+  λ (+s : HopperState) → λ (d : Nat) →
+    match s motive (λ _ → SInt)
+      | hopperState q v _ =>
+          match d motive (λ _ → SInt)
+            | 0 => subS (v6Get q 1) INIT_Z_S
+            | suc d1 =>
+                match d1 motive (λ _ → SInt)
+                  | 0 => v6Get q 2
+                  | suc d2 =>
+                      match d2 motive (λ _ → SInt)
+                        | 0 => v6Get q 3
+                        | suc d3 =>
+                            match d3 motive (λ _ → SInt)
+                              | 0 => v6Get q 4
+                              | suc d4 =>
+                                  match d4 motive (λ _ → SInt)
+                                    | 0 => v6Get q 5
+                                    | suc d5 =>
+                                        match d5 motive (λ _ → SInt)
+                                          | 0 => v6Get v 0
+                                          | suc d6 =>
+                                              match d6 motive (λ _ → SInt)
+                                                | 0 => v6Get v 1
+                                                | suc d7 =>
+                                                    match d7 motive (λ _ → SInt)
+                                                      | 0 => v6Get v 2
+                                                      | suc d8 =>
+                                                          match d8 motive (λ _ → SInt)
+                                                            | 0 => v6Get v 3
+                                                            | suc d9 =>
+                                                                match d9 motive (λ _ → SInt)
+                                                                  | 0 => v6Get v 4
+                                                                  | suc _ => v6Get v 5
+
+-- Step wrapper exposing (nextState, reward) alongside stepDiscrete's full output.
+def step : run Π (+s : HopperState) → Π (+a : Action) → HopperStepOut :=
+  λ (+s : HopperState) → λ (+a : Action) → stepDiscrete s a
+
+-- Generic CSH-RL Feature Template Language (FTL)
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+-- linear half-space predicate:
+--   sum_k w_k * obsAt(s, d_k) < threshold
+-- evaluated in exact Q40 SInt arithmetic from rl_hopper.muro.
+data LinTermList : Type where
+  ltnil  : LinTermList
+  ltcons : Nat → SInt → LinTermList → LinTermList
+
+data LinFeat : Type where
+  linFeat : LinTermList → SInt → LinFeat
+
+def evalLinSum : run Π (terms : LinTermList) → Π (+s : HopperState) → SInt :=
+  λ (terms : LinTermList) → λ (+s : HopperState) →
+    match terms motive (λ _ → SInt)
+      | ltnil => sZero
+      | ltcons d w rest => addS (mulS w (obsAt s d)) (evalLinSum rest s)
+
+def evalLinFeat : run Π (f : LinFeat) → Π (+s : HopperState) → WBool :=
+  λ (f : LinFeat) → λ (+s : HopperState) →
+    match f motive (λ _ → WBool)
+      | linFeat terms thr => ltS (evalLinSum terms s) thr
+
+-- Per-joint factored decision-tree policy program over generic FTL features.
+data AxisProg : Type where
+  aLeaf   : JointTorque → AxisProg
+  aBranch : LinFeat → AxisProg → AxisProg → AxisProg
+
+data PolicyProg : Type where
+  mkPolicyProg : AxisProg → AxisProg → AxisProg → PolicyProg
+
+def evalAxis : run Π (p : AxisProg) → Π (+s : HopperState) → JointTorque :=
+  λ (p : AxisProg) → λ (+s : HopperState) →
+    match p motive (λ _ → JointTorque)
+      | aLeaf t => t
+      | aBranch f yes no =>
+          match (evalLinFeat f s) motive (λ _ → JointTorque)
+            | wtrue => evalAxis yes s
+            | wfalse => evalAxis no s
+
+def evalPolicy : run Π (p : PolicyProg) → Π (+s : HopperState) → Action :=
+  λ (p : PolicyProg) → λ (+s : HopperState) →
+    match p motive (λ _ → Action)
+      | mkPolicyProg pt pl pf => mkAct (evalAxis pt s) (evalAxis pl s) (evalAxis pf s)
+
+-- Closed-loop Hopper step under any deployed PolicyProg.
+def stepWithProg : run Π (p : PolicyProg) → Π (+s : HopperState) → HopperStepOut :=
+  λ (p : PolicyProg) → λ (+s : HopperState) →
+    stepDiscrete s (evalPolicy p s)
+
+-- Checked evidence: initHopperState sits at the centered observation origin,
+-- and stepWithProg inherits exact Gymnasium reward, step-count, and health laws.
+def obsAt-init-z : evidence {obsAt initHopperState 0 ≡ sZero : SInt} := refl
+def obsAt-init-pitch : evidence {obsAt initHopperState 1 ≡ sZero : SInt} := refl
+def obsAt-init-vx : evidence {obsAt initHopperState 5 ≡ sZero : SInt} := refl
+def obsAt-init-vz : evidence {obsAt initHopperState 6 ≡ sZero : SInt} := refl
+
+def stepWithProg-reward-eq : evidence
+    Π (+p : PolicyProg) → Π (+s : HopperState) →
+    {stepOutReward (stepWithProg p s)
+     ≡ subS (addS (forwardRewardFromX (v6Get (hopperQpos s) 0)
+                                      (v6Get (hopperQpos (stepOutState (stepWithProg p s))) 0))
+                  (healthyRewardOf (stepOutHealthy (stepWithProg p s))))
+            (ctrlCostVec3 (actionToVec3 (evalPolicy p s))) : SInt} :=
+  λ (+p : PolicyProg) → λ (+s : HopperState) → stepDiscrete-reward-eq s (evalPolicy p s)
+
+def stepWithProg-healthy-eq : evidence
+    Π (+p : PolicyProg) → Π (+s : HopperState) →
+    {stepOutHealthy (stepWithProg p s)
+     ≡ isHealthyHopper (hopperQpos (stepOutState (stepWithProg p s)))
+                       (hopperQvel (stepOutState (stepWithProg p s))) : WBool} :=
+  λ (+p : PolicyProg) → λ (+s : HopperState) → stepDiscrete-healthy-eq s (evalPolicy p s)
+
+def stepWithProg-step-inc : evidence
+    Π (+p : PolicyProg) → Π (+s : HopperState) →
+    {hopperStep (stepOutState (stepWithProg p s)) ≡ addi (hopperStep s) (toU64 1) : U64} :=
+  λ (+p : PolicyProg) → λ (+s : HopperState) → stepDiscrete-step-inc s (evalPolicy p s)

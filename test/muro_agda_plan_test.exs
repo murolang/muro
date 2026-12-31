@@ -41,6 +41,7 @@ defmodule Muro.AgdaPlanTest do
     assert "agda/Muro/Agree/Deriv.agda" in entries
     assert "agda/Muro/Agree/DerivRec.agda" in entries
     assert "agda/Muro/Tower/Skew.agda" in entries
+    assert "agda/Muro/Tower/Quot.agda" in entries
 
     Enum.zip(lines, entries)
     |> Enum.each(fn {line, path} ->
