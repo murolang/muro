@@ -4,7 +4,8 @@ defmodule Muro.Grade do
 
   A binder may carry `(c, t)`. `c` is the computational grade. `t` is
   the type grade. An unmarked binder stays affine. The pair is evidence:
-  the emitters replace it with the affine quantity.
+  the emitters replace reusable pairs with `:reuse` and other pairs with
+  `:affine`.
 
   The kernel quantity is the coarse reading the existing checker already
   has. `0` is erased, `1` is the `%1` mark, `ω` and any exact count of
@@ -49,10 +50,13 @@ defmodule Muro.Grade do
   def any?(_), do: false
 
   @doc """
-  Replace every grade pair with the affine quantity. Emission of a graded
-  book is the emission of that book with the pairs removed.
+  Replace every grade pair with its kernel erase quantity. Reusable
+  grade pairs stay `:reuse`, and all other grade pairs (including grade
+  0) become `:affine` so host fields keep their slot.
   """
-  def erase({:grade, _, _}), do: :affine
+  def erase({:grade, _, _} = q) do
+    if kernel_qty(q) == :reuse, do: :reuse, else: :affine
+  end
 
   def erase(t) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.map(&erase/1) |> List.to_tuple()
@@ -323,6 +327,22 @@ defmodule Muro.Grade do
     end
   end
 
+  defp walk(_mode, gamma, {:bufty, e}), do: walk(:spec, gamma, e)
+  defp walk(_mode, _gamma, {:buflit, _, _}), do: {:ok, %{}}
+
+  defp walk(mode, gamma, {:withbuf, e, n, init, r, f}) do
+    with {:ok, eu} <- walk(:spec, gamma, e),
+         {:ok, ru} <- walk(:spec, gamma, r),
+         {:ok, tu} <- walk_add(mode, gamma, [n, init, f]) do
+      {:ok, add(add(eu, ru), tu)}
+    end
+  end
+
+  defp walk(mode, gamma, {:buflen, b}), do: walk(mode, gamma, b)
+  defp walk(mode, gamma, {:bufget, b, i}), do: walk_add(mode, gamma, [b, i])
+  defp walk(mode, gamma, {:bufset, b, i, v}), do: walk_add(mode, gamma, [b, i, v])
+  defp walk(mode, gamma, {:bufswap, b, i, v}), do: walk_add(mode, gamma, [b, i, v])
+
   defp walk(mode, gamma, {:tensor, a, b}), do: walk_add(mode, gamma, [a, b])
   defp walk(mode, gamma, {:addi, a, b}), do: walk_add(mode, gamma, [a, b])
   defp walk(mode, gamma, {:muli, a, b}), do: walk_add(mode, gamma, [a, b])
@@ -350,6 +370,7 @@ defmodule Muro.Grade do
               :one,
               :empty,
               :rfl,
+              :blaw,
               :ivl,
               :i0,
               :i1,

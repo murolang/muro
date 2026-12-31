@@ -117,16 +117,16 @@ defmodule MuroVisor.MixProject do
   def muro_dependency(argv, checkout_exists, muro_path) do
     cond do
       publishing?(argv) ->
-        {:muro, "~> 0.29.57"}
+        {:muro, "~> 0.29.58"}
 
       is_binary(muro_path) and muro_path != "" ->
-        {:muro, "~> 0.29.57", path: muro_path, override: true}
+        {:muro, "~> 0.29.58", path: muro_path, override: true}
 
       checkout_exists ->
-        {:muro, "~> 0.29.57", path: Path.expand("..", __DIR__), override: true}
+        {:muro, "~> 0.29.58", path: Path.expand("..", __DIR__), override: true}
 
       true ->
-        {:muro, "~> 0.29.57"}
+        {:muro, "~> 0.29.58"}
     end
   end
 

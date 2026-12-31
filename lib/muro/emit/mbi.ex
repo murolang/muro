@@ -51,13 +51,14 @@ defmodule Muro.Emit.Mbi do
   def render(book, opts \\ []) when is_list(book) and is_list(opts) do
     fuel = Keyword.get(opts, :fuel, Check.default_fuel())
     defs_db = build_defs_db(book)
+    buf_names = Muro.Emit.BufRefuse.buf_names(book)
 
     case Enum.filter(book, &entry?/1) do
       [] ->
         {:error, "mbi:entry"}
 
       entries ->
-        case choose(Enum.map(entries, &classify(book, defs_db, fuel, &1))) do
+        case choose(Enum.map(entries, &classify(book, defs_db, buf_names, fuel, &1))) do
           {:ok, defs, gtm, []} ->
             {:ok, show_image(defs, gtm) <> "\n", ""}
 
@@ -275,7 +276,29 @@ defmodule Muro.Emit.Mbi do
   defp erase_refusal({:atom, _}), do: {:error, "atom"}
   defp erase_refusal({:matom, _, _, _}), do: {:error, "atom"}
   defp erase_refusal({:hole, _}), do: {:error, "hole"}
+  defp erase_refusal({:bufty, _}), do: {:error, "buf"}
+  defp erase_refusal({:withbuf, _, _, _, _, _}), do: {:error, "buf"}
+  defp erase_refusal({:buflen, _}), do: {:error, "buf"}
+  defp erase_refusal({:bufget, _, _}), do: {:error, "buf"}
+  defp erase_refusal({:bufset, _, _, _}), do: {:error, "buf"}
+  defp erase_refusal({:bufswap, _, _, _}), do: {:error, "buf"}
+  defp erase_refusal(:blaw), do: {:error, "buf"}
+
+  # A `match` and the other forms this image does not erase still name
+  # `Buf` when the term contains one. A term with no buffer stays `term`.
+  defp erase_refusal(t) when is_tuple(t) do
+    if buf_nested?(t), do: {:error, "buf"}, else: {:error, "term"}
+  end
+
   defp erase_refusal(_), do: {:error, "term"}
+
+  defp buf_nested?(t) when is_tuple(t) do
+    elem(t, 0) in [:bufty, :withbuf, :buflen, :bufget, :bufset, :bufswap] or
+      t |> Tuple.to_list() |> Enum.any?(&buf_nested?/1)
+  end
+
+  defp buf_nested?(t) when is_list(t), do: Enum.any?(t, &buf_nested?/1)
+  defp buf_nested?(_), do: false
 
   @doc "One line, no trailing newline. The file writer adds the newline."
   def show_pure(gtm) do
@@ -327,21 +350,26 @@ defmodule Muro.Emit.Mbi do
   defp entry?(%{mode: :run, type: _, body: _}), do: true
   defp entry?(_), do: false
 
-  defp classify(book, defs_db, fuel, %{name: name, body: body}) do
-    case Ast.to_db(body, [], Ast.book_scope(book)) do
-      {:ok, db} ->
-        case Muro.Emit.F32Refuse.operator(db) do
-          nil -> classify_db(book, defs_db, fuel, name, db)
-          op -> {:error, name, {:line, Muro.Emit.F32Refuse.line(:mbi, {name, op})}}
-        end
+  defp classify(book, defs_db, buf_names, fuel, %{name: name, type: type, body: body}) do
+    if Muro.Emit.BufRefuse.mentions?(type, buf_names) or
+         Muro.Emit.BufRefuse.mentions?(body, buf_names) do
+      {:error, name, "buf"}
+    else
+      case Ast.to_db(body, [], Ast.book_scope(book)) do
+        {:ok, db} ->
+          case Muro.Emit.F32Refuse.operator(db) do
+            nil -> classify_db(book, defs_db, buf_names, fuel, name, db)
+            op -> {:error, name, {:line, Muro.Emit.F32Refuse.line(:mbi, {name, op})}}
+          end
 
-      {:error, _} ->
-        {:error, name, "term"}
+        {:error, _} ->
+          {:error, name, "term"}
+      end
     end
   end
 
-  defp classify_db(book, defs_db, fuel, name, db) do
-    case plan(book, defs_db, fuel, db) do
+  defp classify_db(book, defs_db, buf_names, fuel, name, db) do
+    case plan(book, defs_db, buf_names, fuel, db) do
       {:ok, defs, gtm} ->
         {:ok, name, defs, gtm}
 
@@ -357,8 +385,8 @@ defmodule Muro.Emit.Mbi do
   # mentions itself or an earlier index. A cycle that is not a
   # self-call has no such order. That is `forward-def`, not a later
   # index written anyway.
-  defp plan(book, defs_db, fuel, entry) do
-    case probe(entry, fuel, defs_db, book, empty_reach()) do
+  defp plan(book, defs_db, buf_names, fuel, entry) do
+    case probe(entry, fuel, defs_db, book, buf_names, empty_reach()) do
       {:error, reason} ->
         {:error, reason}
 
@@ -428,9 +456,9 @@ defmodule Muro.Emit.Mbi do
 
   defp empty_reach, do: %{current: nil, seen: MapSet.new(), edges: %{}, defs: %{}}
 
-  defp probe(term, fuel, defs_db, book, reach) do
+  defp probe(term, fuel, defs_db, book, buf_names, reach) do
     on_def = fn name, r ->
-      with {:ok, r} <- probe_def(name, fuel, defs_db, book, r), do: {:ok, :gze, r}
+      with {:ok, r} <- probe_def(name, fuel, defs_db, book, buf_names, r), do: {:ok, :gze, r}
     end
 
     case walk_typed(term, fuel, defs_db, [], reach, on_def) do
@@ -439,44 +467,53 @@ defmodule Muro.Emit.Mbi do
     end
   end
 
-  defp probe_def(name, fuel, defs_db, book, reach) do
+  defp probe_def(name, fuel, defs_db, book, buf_names, reach) do
     cond do
+      MapSet.member?(buf_names, name) ->
+        {:error, "buf"}
+
       data_ref?(book, name) ->
         {:error, "data"}
 
       defn = run_def(book, name) ->
-        follow(name, defn, fuel, defs_db, book, reach)
+        follow(name, defn, fuel, defs_db, book, buf_names, reach)
 
       true ->
         {:error, "def"}
     end
   end
 
-  defp follow(name, defn, fuel, defs_db, book, reach) do
+  defp follow(name, defn, fuel, defs_db, book, buf_names, reach) do
     reach = add_edge(reach, name)
 
-    if MapSet.member?(reach.seen, name) do
-      {:ok, reach}
-    else
-      case Ast.to_db(defn.body, [], Ast.book_scope(book)) do
-        {:error, _} ->
-          {:error, "term"}
+    cond do
+      MapSet.member?(reach.seen, name) ->
+        {:ok, reach}
 
-        {:ok, db} ->
-          parent = reach.current
+      Muro.Emit.BufRefuse.mentions?(Map.get(defn, :type), buf_names) or
+          Muro.Emit.BufRefuse.mentions?(Map.get(defn, :body), buf_names) ->
+        {:error, "buf"}
 
-          reach = %{
-            reach
-            | current: name,
-              seen: MapSet.put(reach.seen, name),
-              defs: Map.put(reach.defs, name, db)
-          }
+      true ->
+        case Ast.to_db(defn.body, [], Ast.book_scope(book)) do
+          {:error, _} ->
+            {:error, "term"}
 
-          case probe(db, fuel, defs_db, book, reach) do
-            {:ok, reach} -> {:ok, %{reach | current: parent}}
-            {:error, _} = err -> err
-          end
-      end
+          {:ok, db} ->
+            parent = reach.current
+
+            reach = %{
+              reach
+              | current: name,
+                seen: MapSet.put(reach.seen, name),
+                defs: Map.put(reach.defs, name, db)
+            }
+
+            case probe(db, fuel, defs_db, book, buf_names, reach) do
+              {:ok, reach} -> {:ok, %{reach | current: parent}}
+              {:error, _} = err -> err
+            end
+        end
     end
   end
 

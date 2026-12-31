@@ -66,6 +66,16 @@ defmodule Muro.Emit.Lean do
   end
 
   defp assemble(book, path, opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :lean) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        assemble_f32(book, path, opts)
+    end
+  end
+
+  defp assemble_f32(book, path, opts) do
     case Muro.Emit.F32Refuse.prepare(book, :lean) do
       {:error, msg} ->
         {:error, msg}
