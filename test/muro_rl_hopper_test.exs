@@ -1295,17 +1295,66 @@ defmodule Muro.RlHopperTest do
     [{pmod, _}] = Code.compile_string(pol_src)
 
     for name <- ~w(
-          policy-eq-eval closedLoop-eq-stepDiscrete closedLoop-reward-eq
+          policy-eq-eval closedLoop-eq-step closedLoop-reward-eq
           closedLoop-healthy-eq closedLoop-step-inc closedLoopSummary-eq
           origin-action-eq
           policy-witness-1-eq policy-witness-2-eq policy-witness-3-eq policy-witness-4-eq
-          interiorFlex-step1-summary-eq
+          witness-step1-summary-eq
         ) do
       defn = Enum.find(pol_parsed, &(&1[:name] == name))
       assert %{mode: :evidence, body: body} = defn, "missing evidence #{name}"
       assert body != nil
       refute pol_src =~ "def #{String.replace(name, "-", "_")}"
     end
+
+    for name <- ~w(synthAxis0Prog synthAxis1Prog synthAxis2Prog synthPolicyProg stepWitnessState) do
+      assert Enum.any?(pol_parsed, &(&1[:name] == name)), "missing run #{name}"
+    end
+
+    # Committed policy book definition names match `HopperCegis.render_policy_book/5`.
+    assert {:ok, host} = Muro.Synth.Numeric.Host.open(numeric_path)
+
+    committed_pol =
+      {:q40_policy,
+       [
+         {:branch, {[{0, 1_099_511_627_776}, {4, -274_877_906_944}, {8, -549_755_813_888}], 0},
+          {:leaf, 1}, {:leaf, 2}},
+         {:branch, {[{1, 1_099_511_627_776}, {7, 1_099_511_627_776}], 0}, {:leaf, 2}, {:leaf, 0}},
+         {:branch, {[{0, 893_353_197_568}, {3, 137_438_953_472}], -73_322_994_987}, {:leaf, 0},
+          {:leaf, 2}}
+       ]}
+
+    elx_witness = Muro.Synth.Numeric.HopperCegis.verify_winner_on_elixir(host, committed_pol, 5)
+
+    rendered_from_host =
+      Muro.Synth.Numeric.HopperCegis.render_policy_book(
+        host,
+        "examples",
+        committed_pol,
+        %{
+          total_steps: 1_193_289,
+          wall_ms: 405_310,
+          steps_per_sec: 2954,
+          considered: 1325,
+          cex_count: 8,
+          verify_count: 32,
+          target_horizon: 1000,
+          min_steps: 583,
+          mean_steps: 963.28,
+          min_return: 1569.39,
+          mean_return: 2063.04,
+          mean_dx: 8.818,
+          origin_act0: elx_witness.origin_act0,
+          witness_coords: elx_witness.witness_coords,
+          witness_healthy: elx_witness.witness_healthy,
+          witness_ret_q40: elx_witness.witness_ret_q40,
+          branch_witnesses: elx_witness.branch_witnesses,
+          threads: 2
+        },
+        "mix muro.synth examples/rl_hopper_numeric.muro --on numeric --out examples/rl_hopper_synth_policy.muro"
+      )
+
+    assert rendered_from_host == File.read!(policy_path)
 
     # Emitted deployed policy stays healthy for 100 steps from initHopperState with forward progress.
     s0 = pmod.initHopperState()
@@ -1525,6 +1574,383 @@ defmodule Muro.RlHopperTest do
 
     assert degen_res.status == :policy
     assert degen_res.book =~ "mkStepSummary wfalse"
+  end
+
+  @tag timeout: 120_000
+  test "HopperCegis enforces max_depth 1 and default 2, prunes safely on verify_starts, and HopperRunner handles empty starts and concurrent compiles" do
+    alias Muro.Synth.Numeric.{HopperCegis, HopperRunner}
+
+    # Unit checks for signed 1% return floor and pruning acceptance predicate.
+    assert HopperCegis.prune_return_floor(1_000) == 990
+    assert HopperCegis.prune_return_floor(0) == 0
+    assert HopperCegis.prune_return_floor(-1_000) == -1_010
+    assert HopperCegis.prune_return_floor(-50) == -50
+
+    base_tie = %{
+      min_steps: 0,
+      mean_steps: 4.5,
+      min_return_q40: -2 * @scale,
+      mean_return_q40: 3 * @scale
+    }
+
+    assert HopperCegis.prune_acceptable?(base_tie, base_tie)
+
+    refute HopperCegis.prune_acceptable?(
+             %{base_tie | mean_steps: 1.5, mean_return_q40: -@scale},
+             base_tie
+           )
+
+    refute HopperCegis.prune_acceptable?(
+             %{base_tie | mean_return_q40: 2 * @scale},
+             base_tie
+           )
+
+    assert HopperCegis.prune_acceptable?(
+             %{base_tie | min_return_q40: round(-2.01 * @scale)},
+             base_tie
+           )
+
+    refute HopperCegis.prune_acceptable?(
+             %{base_tie | min_return_q40: round(-2.05 * @scale)},
+             base_tie
+           )
+
+    dir = tmp_dir("q40_depth_prune_runner")
+    region_book = Path.join(dir, "region3_q40.muro")
+    File.write!(region_book, region3_q40_book_source(negative_reward?: false))
+    assert Muro.check_file(region_book) == :ok
+
+    # 1. max_depth: 1 must never produce depth > 1 even across 60 mutation rounds on a 3-region book.
+    assert {:ok, res_d1} =
+             HopperCegis.run(region_book,
+               anchor: dir,
+               max_depth: 1,
+               max_rounds: 60,
+               max_ms: 4_000,
+               verify_starts: 12,
+               threads: 1
+             )
+
+    assert res_d1.status == :policy
+    assert HopperRunner.policy_depth(res_d1.program) <= 1
+
+    # 2. Default max_depth (2) must never produce depth > 2 (no depth-3 trees via child deadbands).
+    assert {:ok, res_d2} =
+             HopperCegis.run(region_book,
+               anchor: dir,
+               max_rounds: 60,
+               max_ms: 4_000,
+               verify_starts: 12,
+               threads: 1
+             )
+
+    assert res_d2.status == :policy
+    assert HopperRunner.policy_depth(res_d2.program) <= 2
+
+    # 3. Runner empty starts refusal + concurrent uncached first-compile safety.
+    cache_root = Path.join(dir, "isolated_runner_cache")
+    pol_leaf = {:q40_policy, [{:leaf, 1}]}
+
+    concurrent_results =
+      1..4
+      |> Enum.map(fn _ ->
+        Task.async(fn ->
+          case HopperRunner.start(region_book,
+                 threads: 1,
+                 verify_elixir: false,
+                 cache_root: cache_root
+               ) do
+            {:ok, r} ->
+              try do
+                {:ok, ev} = HopperRunner.eval_batch(r, [pol_leaf], [[0]], 4)
+                {:ok, r.bin_path, length(ev.results)}
+              after
+                HopperRunner.stop(r)
+              end
+
+            err ->
+              err
+          end
+        end)
+      end)
+      |> Task.await_many(60_000)
+
+    assert Enum.all?(concurrent_results, &match?({:ok, _, 1}, &1))
+    {:ok, bin_path, 1} = hd(concurrent_results)
+
+    # No stray temporary build directories left behind in the cache dir.
+    cache_subdir = Path.dirname(bin_path)
+    assert File.regular?(bin_path)
+    assert File.ls!(cache_subdir) == ["q40_eval"]
+
+    assert {:ok, runner} =
+             HopperRunner.start(region_book,
+               threads: 1,
+               verify_elixir: false,
+               cache_root: cache_root
+             )
+
+    try do
+      # Empty starts returns a clear error instead of panicking in Rust, and the port stays usable.
+      assert {:error, empty_msg} = HopperRunner.eval_batch(runner, [pol_leaf], [], 4)
+      assert empty_msg =~ "at least one start"
+
+      assert {:ok, after_err} = HopperRunner.eval_batch(runner, [pol_leaf], [[0]], 4)
+      assert length(after_err.results) == 1
+
+      # 4. Pruning preserves multi-region trees when min_steps ties at 0 (mean_steps / mean_return matter)
+      #    and evaluates against the full verify_starts list.
+      thr_lo = round(-0.3 * @scale)
+      thr_hi = round(0.3 * @scale)
+
+      pol_region3 =
+        {:q40_policy,
+         [
+           {:branch, {[{0, @scale}], thr_lo}, {:leaf, 2},
+            {:branch, {[{0, @scale}], thr_hi}, {:leaf, 1}, {:leaf, 0}}}
+         ]}
+
+      # Start [5.0] is always unhealthy at step 1 so min_steps == 0 for every policy,
+      # while [-0.5], [0.0], and [0.5] each require a distinct branch of `pol_region3`.
+      verify_starts = [
+        [round(5.0 * @scale)],
+        [round(-0.5 * @scale)],
+        [0],
+        [round(0.5 * @scale)]
+      ]
+
+      {pruned_keep, pruned_res} =
+        HopperCegis.prune_policy_with_runner(runner, pol_region3, verify_starts, 4)
+
+      assert pruned_res.min_steps == 0
+      assert pruned_res.mean_steps >= 3.0
+      assert HopperRunner.policy_depth(pruned_keep) == 2
+
+      # A genuinely redundant branch collapses cleanly.
+      pol_redundant =
+        {:q40_policy, [{:branch, {[{0, @scale}], 0}, {:leaf, 1}, {:leaf, 1}}]}
+
+      {pruned_red, _} =
+        HopperCegis.prune_policy_with_runner(runner, pol_redundant, [[0]], 4)
+
+      assert pruned_red == {:q40_policy, [{:leaf, 1}]}
+    after
+      HopperRunner.stop(runner)
+    end
+
+    # 5. Pruning with negative min_return_q40 simplifies redundant branches cleanly.
+    neg_book = Path.join(dir, "region3_neg_q40.muro")
+    File.write!(neg_book, region3_q40_book_source(negative_reward?: true))
+    assert Muro.check_file(neg_book) == :ok
+
+    assert {:ok, neg_runner} =
+             HopperRunner.start(neg_book,
+               threads: 1,
+               verify_elixir: false,
+               cache_root: cache_root
+             )
+
+    try do
+      pol_redundant_neg =
+        {:q40_policy, [{:branch, {[{0, @scale}], 0}, {:leaf, 1}, {:leaf, 1}}]}
+
+      {pruned_neg, neg_res} =
+        HopperCegis.prune_policy_with_runner(neg_runner, pol_redundant_neg, [[0]], 4)
+
+      assert neg_res.min_return_q40 < 0
+      assert pruned_neg == {:q40_policy, [{:leaf, 1}]}
+    after
+      HopperRunner.stop(neg_runner)
+    end
+  end
+
+  defp region3_q40_book_source(negative_reward?: neg_reward?) do
+    rew_ok =
+      if neg_reward?,
+        do: "sInt wtrue (toU64 1099511627776)",
+        else: "sInt wfalse (toU64 1099511627776)"
+
+    rew_bad =
+      if neg_reward?,
+        do: "sInt wtrue (toU64 2199023255552)",
+        else: "sZero"
+
+    """
+    import "std:word.muro"
+
+    unboxed data SInt : Type where
+      sInt : Π (+neg : WBool) → Π (+mg : U64) → SInt
+
+    def SCALE_U : run internal U64 := toU64 1099511627776
+    def sZero : run SInt := sInt wfalse (toU64 0)
+    def sOne : run SInt := sInt wfalse SCALE_U
+
+    def notB : run Π (a : WBool) → WBool :=
+      λ (a : WBool) →
+        match a motive (λ _ → WBool)
+          | wtrue => wfalse
+          | wfalse => wtrue
+
+    def xorB : run Π (a : WBool) → Π (b : WBool) → WBool :=
+      λ (a : WBool) → λ (b : WBool) →
+        match a motive (λ _ → WBool)
+          | wtrue => notB b
+          | wfalse => b
+
+    def mkS : run Π (neg : WBool) → Π (+mg : U64) → SInt :=
+      λ (neg : WBool) → λ (+mg : U64) →
+        match (eqi mg (toU64 0)) motive (λ _ → SInt)
+          | wtrue => sInt wfalse (toU64 0)
+          | wfalse => sInt neg mg
+
+    def negS : run Π (v : SInt) → SInt :=
+      λ (v : SInt) →
+        match v motive (λ _ → SInt)
+          | sInt neg mg =>
+              (match (eqi mg (toU64 0)) motive (λ _ → SInt)
+                | wtrue => sInt wfalse (toU64 0)
+                | wfalse => sInt (notB neg) mg)
+
+    def isNegS : run Π (v : SInt) → WBool :=
+      λ (v : SInt) →
+        match v motive (λ _ → WBool)
+          | sInt neg mg =>
+              (match neg motive (λ _ → WBool)
+                | wtrue => notB (eqi mg (toU64 0))
+                | wfalse => wfalse)
+
+    def addS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+      λ (a : SInt) → λ (b : SInt) →
+        match a motive (λ _ → SInt)
+          | sInt na ma =>
+              (match b motive (λ _ → SInt)
+                | sInt nb mb =>
+                    (match (xorB na nb) motive (λ _ → SInt)
+                      | wtrue =>
+                          (match (lei mb ma) motive (λ _ → SInt)
+                            | wtrue => mkS na (subi ma mb)
+                            | wfalse => mkS nb (subi mb ma))
+                      | wfalse => mkS na (addi ma mb)))
+
+    def subS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+      λ (a : SInt) → λ (b : SInt) → addS a (negS b)
+
+    def mulS : run Π (+a : SInt) → Π (+b : SInt) → SInt :=
+      λ (+a : SInt) → λ (+b : SInt) →
+        match a motive (λ _ → SInt)
+          | sInt na ma =>
+              (match b motive (λ _ → SInt)
+                | sInt nb mb =>
+                    mkS (xorB na nb) (muli (shri ma 20) (shri mb 20)))
+
+    def ltS : run Π (+a : SInt) → Π (+b : SInt) → WBool :=
+      λ (+a : SInt) → λ (+b : SInt) → isNegS (subS a b)
+
+    data Action : Type where
+      actDec  : Action
+      actZero : Action
+      actInc  : Action
+
+    unboxed data RegionState : Type where
+      regionState : Π (+p : SInt) → Π (+st : U64) → RegionState
+
+    unboxed data RegionStepOut : Type where
+      regionStepOut : Π (+s : RegionState) → Π (+r : SInt) → Π (+h : WBool) → RegionStepOut
+
+    def State : spec Type := RegionState
+
+    def num-dims : run Nat := 1
+    def horizon : run Nat := 4
+    def init-radius-q40 : run U64 := toU64 1099511627776
+    def initState : run RegionState := regionState sZero (toU64 0)
+
+    def stepOutState : run Π (o : RegionStepOut) → RegionState :=
+      λ (o : RegionStepOut) → match o motive (λ _ → RegionState) | regionStepOut s _ _ => s
+
+    def stepOutReward : run Π (o : RegionStepOut) → SInt :=
+      λ (o : RegionStepOut) → match o motive (λ _ → SInt) | regionStepOut _ r _ => r
+
+    def stepOutHealthy : run Π (o : RegionStepOut) → WBool :=
+      λ (o : RegionStepOut) → match o motive (λ _ → WBool) | regionStepOut _ _ h => h
+
+    def obsAt : run Π (+s : RegionState) → Π (d : Nat) → SInt :=
+      λ (+s : RegionState) → λ (_ : Nat) →
+        match s motive (λ _ → SInt)
+          | regionState p _ => p
+
+    def step : run Π (+s : RegionState) → Π (+a : Action) → RegionStepOut :=
+      λ (+s : RegionState) → λ (+a : Action) →
+        match s motive (λ _ → RegionStepOut)
+          | regionState p st =>
+              (λ (+ok : WBool) →
+                match ok motive (λ _ → RegionStepOut)
+                  | wtrue => regionStepOut (regionState p (addi st (toU64 1))) (#{rew_ok}) wtrue
+                  | wfalse => regionStepOut (regionState p (addi st (toU64 1))) (#{rew_bad}) wfalse)
+              (match (ltS (sInt wfalse (toU64 2199023255552)) p) motive (λ _ → WBool)
+                | wtrue => wfalse
+                | wfalse =>
+                    (match (ltS p (sInt wtrue (toU64 329853488333))) motive (λ _ → WBool)
+                      | wtrue =>
+                          (match a motive (λ _ → WBool)
+                            | actDec => wfalse
+                            | actZero => wfalse
+                            | actInc => wtrue)
+                      | wfalse =>
+                          (match (ltS p (sInt wfalse (toU64 329853488333))) motive (λ _ → WBool)
+                            | wtrue =>
+                                (match a motive (λ _ → WBool)
+                                  | actDec => wfalse
+                                  | actZero => wtrue
+                                  | actInc => wfalse)
+                            | wfalse =>
+                                (match a motive (λ _ → WBool)
+                                  | actDec => wtrue
+                                  | actZero => wfalse
+                                  | actInc => wfalse))))
+
+    data LinTermList : Type where
+      ltnil  : LinTermList
+      ltcons : Nat → SInt → LinTermList → LinTermList
+
+    data LinFeat : Type where
+      linFeat : LinTermList → SInt → LinFeat
+
+    def evalLinSum : run Π (terms : LinTermList) → Π (+s : RegionState) → SInt :=
+      λ (terms : LinTermList) → λ (+s : RegionState) →
+        match terms motive (λ _ → SInt)
+          | ltnil => sZero
+          | ltcons d w rest => addS (mulS w (obsAt s d)) (evalLinSum rest s)
+
+    def evalLinFeat : run Π (f : LinFeat) → Π (+s : RegionState) → WBool :=
+      λ (f : LinFeat) → λ (+s : RegionState) →
+        match f motive (λ _ → WBool)
+          | linFeat terms thr => ltS (evalLinSum terms s) thr
+
+    data AxisProg : Type where
+      aLeaf   : Action → AxisProg
+      aBranch : LinFeat → AxisProg → AxisProg → AxisProg
+
+    data PolicyProg : Type where
+      mkPolicyProg : AxisProg → PolicyProg
+
+    def evalAxis : run Π (p : AxisProg) → Π (+s : RegionState) → Action :=
+      λ (p : AxisProg) → λ (+s : RegionState) →
+        match p motive (λ _ → Action)
+          | aLeaf a => a
+          | aBranch f yes no =>
+              match (evalLinFeat f s) motive (λ _ → Action)
+                | wtrue => evalAxis yes s
+                | wfalse => evalAxis no s
+
+    def evalPolicy : run Π (p : PolicyProg) → Π (+s : RegionState) → Action :=
+      λ (p : PolicyProg) → λ (+s : RegionState) →
+        match p motive (λ _ → Action)
+          | mkPolicyProg ax => evalAxis ax s
+
+    def stepWithProg : run Π (p : PolicyProg) → Π (+s : RegionState) → RegionStepOut :=
+      λ (p : PolicyProg) → λ (+s : RegionState) →
+        step s (evalPolicy p s)
+    """
   end
 
   defp mini_q40_book_source(always_unhealthy?: unhealthy?) do
