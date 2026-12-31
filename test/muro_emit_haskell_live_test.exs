@@ -517,6 +517,21 @@ defmodule Muro.EmitHaskellLiveTest do
 
     write_hs!(dir, "Drop", fall)
     ghc!(dir, ["-Wall", "-Werror", "-O0", "-c", "Drop.hs"])
+
+    unit_src = """
+    def consumeUnit : run Π (%1 u : Unit) → Nat :=
+      λ (%1 u : Unit) → match u motive (λ _ → Nat) | tt => 7
+
+    def consumeUnitAffine : run Π (u : Unit) → Nat :=
+      λ (u : Unit) → match u motive (λ _ → Nat) | tt => 7
+    """
+
+    unit_path = write_muro!(dir, "unit_lin.muro", unit_src)
+    assert Muro.check_file(unit_path) == :ok
+    unit_hs = render_linear!(unit_path)
+    assert unit_hs =~ "consumeUnit :: () %1 -> MuroNat.Natural"
+    write_hs!(dir, "UnitLin", unit_hs)
+    ghc!(dir, ["-Wall", "-Werror", "-O0", "-c", "UnitLin.hs"])
   end
 
   test "a string literal that mentions qualifiers compiles under -Wall" do
@@ -711,9 +726,9 @@ defmodule Muro.EmitHaskellLiveTest do
   defp stream_l_src do
     stream_nu() <>
       """
-      def loop : run Π (s : Stream Nat) → Π (r : Stream Nat) → Stream (Stream Nat) :=
-        λ (s : Stream Nat) → λ (r : Stream Nat) →
-          unfold s (λ (t : Stream Nat) → (r, t))
+      def loop : run Π (+ mk : Nat → Stream Nat) → Π (n : Nat) → Stream (Stream Nat) :=
+        λ (+ mk : Nat → Stream Nat) → λ (n : Nat) →
+          unfold n (λ (+ k : Nat) → (mk k, suc k))
       """
   end
 
@@ -728,9 +743,9 @@ defmodule Muro.EmitHaskellLiveTest do
   defp stream_el_src do
     stream_nu() <>
       """
-      def hold : run Π (s : Stream Nat) → Stream (Stream Nat) :=
-        λ (s : Stream Nat) →
-          unfold 0 (λ (- _ : Nat) → (s, 0))
+      def hold : run Π (+ mk : Nat → Stream Nat) → Stream (Stream Nat) :=
+        λ (+ mk : Nat → Stream Nat) →
+          unfold 0 (λ (- _ : Nat) → (mk 0, 0))
       """
   end
 

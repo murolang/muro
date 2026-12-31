@@ -526,6 +526,7 @@ mutual
     (λ { refl refl refl refl refl refl refl → refl })
     <$>ᵐ same A A′ <*>ᵐ same R R′ <*>ᵐ same B B′ <*>ᵐ same h h′
     <*>ᵐ same f f′ <*>ᵐ same resp resp′ <*>ᵐ same e e′
+  same (pdiscr b p) (pdiscr b′ p′) = cong₂ pdiscr <$>ᵐ same b b′ <*>ᵐ same p p′
   same _ _ = nothing
 
   sameL : ∀ {n} (xs ys : List (Tm n)) → Maybe (xs ≡ ys)

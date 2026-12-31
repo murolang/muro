@@ -230,6 +230,7 @@ defmodule Muro.Emit.Mbi do
   defp erase_refusal({:qeq, _, _, _, _}), do: {:error, "quot"}
   defp erase_refusal({:qsquash, _, _, _}), do: {:error, "quot"}
   defp erase_refusal({:qind, _, _, _, _, _, _, _}), do: {:error, "quot"}
+  defp erase_refusal({:pdiscr, _, _}), do: {:error, "path"}
   defp erase_refusal({:prod, _, _}), do: {:error, "pair"}
   defp erase_refusal({:pair, _, _}), do: {:error, "pair"}
   defp erase_refusal({:letp, _, _}), do: {:error, "pair"}

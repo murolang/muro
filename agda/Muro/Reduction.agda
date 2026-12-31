@@ -312,6 +312,9 @@ data _⊢[_]_⇛_ σ m where
     → σ ⊢[ m ] A ⇛ A′ → σ ⊢[ m ] R ⇛ R′ → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] h ⇛ h′
     → σ ⊢[ m ] f ⇛ f′ → σ ⊢[ m ] resp ⇛ resp′ → σ ⊢[ m ] e ⇛ e′
     → σ ⊢[ m ] qind A R B h f resp e ⇛ qind A′ R′ B′ h′ f′ resp′ e′
+  ⇛-pdiscr : ∀ {b b′ p p′}
+    → σ ⊢[ m ] b ⇛ b′ → σ ⊢[ m ] p ⇛ p′
+    → σ ⊢[ m ] pdiscr b p ⇛ pdiscr b′ p′
 
 data _⊢[_]_⇛L_ σ m where
   ⇛L-[] : σ ⊢[ m ] [] ⇛L []
@@ -382,6 +385,7 @@ mutual
   ⇛-refl (qsquash p q r) = ⇛-qsquash (⇛-refl p) (⇛-refl q) (⇛-refl r)
   ⇛-refl (qind A R B h f resp e) =
     ⇛-qind (⇛-refl A) (⇛-refl R) (⇛-refl B) (⇛-refl h) (⇛-refl f) (⇛-refl resp) (⇛-refl e)
+  ⇛-refl (pdiscr b p) = ⇛-pdiscr (⇛-refl b) (⇛-refl p)
 
   ⇛L-refl : ∀ {σ m n} (ts : List (Tm n)) → σ ⊢[ m ] ts ⇛L ts
   ⇛L-refl [] = ⇛L-[]
@@ -492,6 +496,7 @@ mutual
   ⇛-mode h (⇛-qind A R B hp f resp e) =
     ⇛-qind (⇛-mode h A) (⇛-mode h R) (⇛-mode h B) (⇛-mode h hp)
            (⇛-mode h f) (⇛-mode h resp) (⇛-mode h e)
+  ⇛-mode h (⇛-pdiscr b p) = ⇛-pdiscr (⇛-mode h b) (⇛-mode h p)
 
   ⇛L-mode : ∀ {σ m m′ n} {ts us : List (Tm n)} → m ≤ᵐ m′
     → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m′ ] ts ⇛L us
@@ -621,6 +626,7 @@ mutual
   ⇛-ren ρ (⇛-qind A R B h f resp e) =
     ⇛-qind (⇛-ren ρ A) (⇛-ren ρ R) (⇛-ren ρ B) (⇛-ren ρ h)
            (⇛-ren ρ f) (⇛-ren ρ resp) (⇛-ren ρ e)
+  ⇛-ren ρ (⇛-pdiscr b p) = ⇛-pdiscr (⇛-ren ρ b) (⇛-ren ρ p)
 
   ⇛L-ren : ∀ {σ m n k} (ρ : Fin n → Fin k) {ts us : List (Tm n)}
     → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m ] renList ρ ts ⇛L renList ρ us
@@ -771,6 +777,7 @@ mutual
   ⇛-sub h (⇛-qind A R B hp f resp e) =
     ⇛-qind (⇛-sub h A) (⇛-sub h R) (⇛-sub h B) (⇛-sub h hp)
            (⇛-sub h f) (⇛-sub h resp) (⇛-sub h e)
+  ⇛-sub h (⇛-pdiscr b p) = ⇛-pdiscr (⇛-sub h b) (⇛-sub h p)
 
   ⇛L-sub : ∀ {σ m n k} {τ τ′ : Fin n → Tm k} {ts us : List (Tm n)}
     → σ ⊢[ m ] τ ⇛σ τ′ → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m ] subList τ ts ⇛L subList τ′ us
@@ -1031,6 +1038,7 @@ mutual
   dev σ m (qind A R B h f resp e) =
     devQind e (dev σ m A) (dev σ m R) (dev σ m B) (dev σ m h)
             (dev σ m f) (dev σ m resp) (dev σ m e)
+  dev σ m (pdiscr b p) = pdiscr (dev σ m b) (dev σ m p)
 
   devL : ∀ {n} → Sig → Mode → List (Tm n) → List (Tm n)
   devL σ m [] = []
@@ -1385,6 +1393,7 @@ mutual
   tri (⇛-ιqind f a) = ⇛-app (tri f) (tri a)
   tri (⇛-qind {A = A₀} {R = R₀} {B = B₀} {h = h₀} {f = f₀} {resp = resp₀} {e = e₀} A R B h f resp e) =
     tri-qind A₀ R₀ B₀ h₀ f₀ resp₀ e₀ e (tri A) (tri R) (tri B) (tri h) (tri f) (tri resp) (tri e)
+  tri (⇛-pdiscr b p) = ⇛-pdiscr (tri b) (tri p)
 
   triL : ∀ {σ m n} {ts us : List (Tm n)} → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m ] us ⇛L devL σ m ts
   triL ⇛L-[] = ⇛L-[]
@@ -1481,6 +1490,7 @@ mutual
   ... | (qeq _ _ _ _ , _) = ⇛-mData e* P* bs*
   ... | (qsquash _ _ _ , _) = ⇛-mData e* P* bs*
   ... | (qind _ _ _ _ _ _ _ , _) = ⇛-mData e* P* bs*
+  ... | (pdiscr _ _ , _) = ⇛-mData e* P* bs*
 
   -- app: the development contracts the redex iff the function is a λ.
   tri-app : ∀ {σ m n} {f f′ a a′ : Tm n}
@@ -1541,6 +1551,7 @@ mutual
   tri-app {f = qeq _ _ _ _} _ f* a* = ⇛-app f* a*
   tri-app {f = qsquash _ _ _} _ f* a* = ⇛-app f* a*
   tri-app {f = qind _ _ _ _ _ _ _} _ f* a* = ⇛-app f* a*
+  tri-app {f = pdiscr _ _} _ f* a* = ⇛-app f* a*
 
   tri-papp : ∀ {σ m n} {p p′ r r′ : Tm n}
     → σ ⊢[ m ] p ⇛ p′ → σ ⊢[ m ] p′ ⇛ dev σ m p → σ ⊢[ m ] r′ ⇛ dev σ m r
@@ -1600,6 +1611,7 @@ mutual
   tri-papp {p = qeq _ _ _ _} _ p* r* = ⇛-papp p* r*
   tri-papp {p = qsquash _ _ _} _ p* r* = ⇛-papp p* r*
   tri-papp {p = qind _ _ _ _ _ _ _} _ p* r* = ⇛-papp p* r*
+  tri-papp {p = pdiscr _ _} _ p* r* = ⇛-papp p* r*
 
   ⇛σ-coeDom : ∀ {σ m n} {xᵢ xᵢ′ : Tm (suc (suc n))}
     → σ ⊢[ m ] xᵢ ⇛ xᵢ′ → σ ⊢[ m ] coeDomσ xᵢ ⇛σ coeDomσ xᵢ′
@@ -1864,6 +1876,7 @@ mutual
   endDevView (qeq _ _ _ _) = edv-other _ refl refl
   endDevView (qsquash _ _ _) = edv-other _ refl refl
   endDevView (qind _ _ _ _ _ _ _) = edv-other _ refl refl
+  endDevView (pdiscr _ _) = edv-other _ refl refl
 
   data CoeDevView {n} : Tm (suc n) → Set where
     cdv-pi    : ∀ q B C → CoeDevView (pi q B C)
@@ -1942,6 +1955,7 @@ mutual
   coeDevView (qeq _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (qsquash _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (qind _ _ _ _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (pdiscr _ _) = cdv-other _ (λ _ _ _ _ → refl)
 
   tri-coe-opp-go : ∀ {σ m n} {r s : Tm n} (opp : OppEnd r s)
       (T : Tm (suc n)) (e : Tm n) {T′ : Tm (suc n)} {e′ : Tm n}
@@ -2080,6 +2094,7 @@ mutual
   tincDevView (qeq _ _ _ _)    = tdv-other _ refl
   tincDevView (qsquash _ _ _)  = tdv-other _ refl
   tincDevView (qind _ _ _ _ _ _ _) = tdv-other _ refl
+  tincDevView (pdiscr _ _) = tdv-other _ refl
 
   tri-trec : ∀ {σ m n} (A B h f e : Tm n) {A′ B′ h′ f′ e′ : Tm n}
     → σ ⊢[ m ] e ⇛ e′
@@ -2171,6 +2186,7 @@ mutual
   qclsDevView (qeq _ _ _ _)    = qdv-other _ refl
   qclsDevView (qsquash _ _ _)  = qdv-other _ refl
   qclsDevView (qind _ _ _ _ _ _ _) = qdv-other _ refl
+  qclsDevView (pdiscr _ _) = qdv-other _ refl
 
   tri-qind : ∀ {σ m n} (A R B h f resp e : Tm n) {A′ R′ B′ h′ f′ resp′ e′ : Tm n}
     → σ ⊢[ m ] e ⇛ e′
@@ -2244,6 +2260,7 @@ mutual
   tri-mNat {e = qeq _ _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = qsquash _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = qind _ _ _ _ _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
+  tri-mNat {e = pdiscr _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
 
   -- mUnit: the development contracts the redex iff the scrutinee is one.
   tri-mUnit : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {u u′ : Tm n}
@@ -2305,6 +2322,7 @@ mutual
   tri-mUnit {e = qeq _ _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = qsquash _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = qind _ _ _ _ _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
+  tri-mUnit {e = pdiscr _ _} _ e* P* u* = ⇛-mUnit e* P* u*
 
   -- letp: the development contracts the redex iff the scrutinee is a pair.
   tri-letp : ∀ {σ m n} {e e′ : Tm n} {t t′ : Tm (suc (suc n))}
@@ -2365,6 +2383,7 @@ mutual
   tri-letp {e = qeq _ _ _ _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = qsquash _ _ _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = qind _ _ _ _ _ _ _} _ e* t* = ⇛-letp e* t*
+  tri-letp {e = pdiscr _ _} _ e* t* = ⇛-letp e* t*
 
   -- rwt: the development contracts the redex iff the equation is rfl.
   tri-rwt : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {t t′ : Tm n}
@@ -2426,6 +2445,7 @@ mutual
   tri-rwt {e = qeq _ _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = qsquash _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = qind _ _ _ _ _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
+  tri-rwt {e = pdiscr _ _} _ e* P* t* = ⇛-rwt e* P* t*
 
   -- uncons contracts exactly when the scrutinee is one of the two
   -- syntactic redexes. A congruence reduct of a redex is still a redex,
@@ -2491,6 +2511,7 @@ mutual
   tri-ucons {e = qeq _ _ _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = qsquash _ _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = qind _ _ _ _ _ _ _} _ e* = ⇛-ucons e*
+  tri-ucons {e = pdiscr _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (var _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ typ} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (pi _ _ _)} _ e* = ⇛-ucons e*
@@ -2548,6 +2569,7 @@ mutual
   tri-ucons {e = unf _ (qeq _ _ _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (qsquash _ _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (qind _ _ _ _ _ _ _)} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (pdiscr _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (var (suc _)))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ typ)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (pi _ _ _))} _ e* = ⇛-ucons e*
@@ -2602,6 +2624,7 @@ mutual
   tri-ucons {e = unf _ (lam _ _ (qeq _ _ _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (qsquash _ _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (qind _ _ _ _ _ _ _))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (lam _ _ (pdiscr _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (var _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf typ (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (pi _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
@@ -2656,6 +2679,7 @@ mutual
   tri-ucons {e = unf (qeq _ _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (qsquash _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (qind _ _ _ _ _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf (pdiscr _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
 
 ------------------------------------------------------------------------
 -- Diamond, and confluence of the reflexive-transitive closure.

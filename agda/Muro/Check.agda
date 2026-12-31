@@ -237,6 +237,7 @@ mutual
   varUses′ x (qind A R B h f resp e) n =
     cap (varUses x e (varUses x h (varUses x B (varUses x R (varUses x A n)))))
       (cap⊔ (varUses x f 0) (varUses x resp 0))
+  varUses′ x (pdiscr b p) n = varUses x p (varUses x b n)
 
   varUsesList : ∀ {n} → ℕ → List (Tm n) → ℕ → ℕ
   varUsesList _ [] n = n
@@ -428,6 +429,8 @@ mutual
     whnf k σ r >>= λ r′ → qsquashWhnf k σ r′ (endTmView r′) p q
   whnf (suc k) σ (qind A R B h f resp e) =
     whnf k σ e >>= λ e′ → qindWhnf k σ e′ (qclsTmView e′) A R B h f resp
+  whnf (suc k) σ (pdiscr b p) =
+    whnf k σ p >>= λ p′ → ok (pdiscr b p′)
   whnf (suc _) _ t = ok t
 
   coeWhnfR : ∀ {n} → ℕ → Sig → (r′ : Tm n) → EndTmView r′ → Tm n → Tm (suc n) → Tm n → Result (Tm n)
@@ -793,6 +796,7 @@ mutual
   synEqD (qind A R B h f resp e) (qind A′ R′ B′ h′ f′ resp′ e′) =
     synEq A A′ ∧ synEq R R′ ∧ synEq B B′ ∧ synEq h h′ ∧
     synEq f f′ ∧ synEq resp resp′ ∧ synEq e e′
+  synEqD (pdiscr b p)   (pdiscr b′ p′) = synEq b b′ ∧ synEq p p′
   synEqD _              _              = false
 
 -- Definitions whose unfolding is already in progress.
@@ -962,6 +966,8 @@ mutual
     convGo k σ seen A A′ >> convGo k σ seen R R′ >> convGo k σ seen B B′ >>
     convGo k σ seen h h′ >> convGo k σ seen f f′ >> convGo k σ seen resp resp′ >>
     convGo k σ seen e e′
+  convND k σ seen (pdiscr b p)   (pdiscr b′ p′)   =
+    convGo k σ seen b b′ >> convGo k σ seen p p′
   convND _ _ _    u             v             =
     fail ("cannot convert " ++ showTm u ++ " ≁ " ++ showTm v)
 
@@ -1388,6 +1394,12 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ m ] e ⇐ quot A R
     → σ , Γ ⊢[ m ] qind A R B h f resp e ⇒ app B e
 
+  ⇒-pdiscr : ∀ {m b p}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ spec ] b ⇐ nat
+    → σ , Γ ⊢[ m ] p ⇐ pathP nat ze (su b)
+    → σ , Γ ⊢[ m ] pdiscr b p ⇒ empty
+
 data _,_⊢[_]_⇐_ σ Γ where
   ⇐-conv : ∀ {m e A B}
     → σ , Γ ⊢[ m ] e ⇒ B
@@ -1755,6 +1767,7 @@ mutual
   hasSelf s (qind A R B h f resp e) =
     hasSelf s A ∨ hasSelf s R ∨ hasSelf s B ∨ hasSelf s h ∨
     hasSelf s f ∨ hasSelf s resp ∨ hasSelf s e
+  hasSelf s (pdiscr b p)   = hasSelf s b ∨ hasSelf s p
   hasSelf _ _              = false
 
   hasSelfList : ∀ {n} → List ℕ → List (Tm n) → Bool
@@ -1963,6 +1976,7 @@ mutual
   tail-go B (qsquash p q r) false nb eq = absent-only B (qsquash p q r) nb eq refl
   tail-go B (qind A₁ R₁ B₁ h f resp e) false nb eq =
     absent-only B (qind A₁ R₁ B₁ h f resp e) nb eq refl
+  tail-go B (pdiscr b p) false nb eq = absent-only B (pdiscr b p) nb eq refl
 
   -- Carry the view as an argument so unfCall reduces on it.
   unf-go : ∀ {n} (B : List ℕ) (s f : Tm n) (v : StepFun f)
@@ -2042,6 +2056,7 @@ mutual
   call-ok _ (qeq _ _ _ _) eq = ⊥-elim (boom refl eq)
   call-ok _ (qsquash _ _ _) eq = ⊥-elim (boom refl eq)
   call-ok _ (qind _ _ _ _ _ _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (pdiscr _ _) eq = ⊥-elim (boom refl eq)
 
 -- guardedTail B t ≡ true reflects GuardedTail B t.
 guardedTail-reflects : ∀ {n} (B : List ℕ) (t : Tm n) → guardedTail B t ≡ true → GuardedTail B t
@@ -2120,6 +2135,7 @@ mutual
   occℕ i (qind A R B h f resp e) =
     occℕ i A ∨ occℕ i R ∨ occℕ i B ∨ occℕ i h ∨
     occℕ i f ∨ occℕ i resp ∨ occℕ i e
+  occℕ i (pdiscr b p)   = occℕ i b ∨ occℕ i p
   occℕ _ _              = false
 
   occℕList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -2314,6 +2330,7 @@ pairStep-ok _ (qcls _) ()
 pairStep-ok _ (qeq _ _ _ _) ()
 pairStep-ok _ (qsquash _ _ _) ()
 pairStep-ok _ (qind _ _ _ _ _ _ _) ()
+pairStep-ok _ (pdiscr _ _) ()
 
 guardedStep-ok : ∀ {n} (B : List ℕ) (t : Tm n) → guardedStep B t ≡ ok tt → StepGuard B t
 guardedStep-ok B (lam _ _ t) eq = sg-lam (pairStep-ok B t eq)
@@ -2374,6 +2391,7 @@ guardedStep-ok _ (qcls _) ()
 guardedStep-ok _ (qeq _ _ _ _) ()
 guardedStep-ok _ (qsquash _ _ _) ()
 guardedStep-ok _ (qind _ _ _ _ _ _ _) ()
+guardedStep-ok _ (pdiscr _ _) ()
 
 unfold-from : ∀ {n} k σ (B : List ℕ) (f : Tm n)
   → (whnf k σ f >>= guardedStep B) ≡ ok tt → UnfoldGuard k σ B f
@@ -2441,6 +2459,7 @@ mutual
   occurs x (qind A R B h f resp e) =
     occurs x A ∨ occurs x R ∨ occurs x B ∨ occurs x h ∨
     occurs x f ∨ occurs x resp ∨ occurs x e
+  occurs x (pdiscr b p)   = occurs x b ∨ occurs x p
   occurs _ _              = false
 
   occursList : ∀ {n} → Fin n → List (Tm n) → Bool
@@ -2521,6 +2540,7 @@ mutual
   occursD i (qind A R B h f resp e) =
     occursD i A ∨ occursD i R ∨ occursD i B ∨ occursD i h ∨
     occursD i f ∨ occursD i resp ∨ occursD i e
+  occursD i (pdiscr b p)   = occursD i b ∨ occursD i p
   occursD _ _              = false
 
   occursDList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -2603,6 +2623,7 @@ mentionsAcc (suc k) (acc rs) σ i stack t = go t
     go (qsquash p q r)  = go p ∨ go q ∨ go r
     go (qind A R B h f resp e) =
       go A ∨ go R ∨ go B ∨ go h ∨ go f ∨ go resp ∨ go e
+    go (pdiscr b p)     = go b ∨ go p
 
     gos : ∀ {m} → List (Tm m) → Bool
     gos []       = false
@@ -2693,6 +2714,8 @@ mutual
     absentD k σ i seen A ∧ absentD k σ i seen R ∧ absentD k σ i seen B ∧
     absentD k σ i seen h ∧ absentD k σ i seen f ∧ absentD k σ i seen resp ∧
     absentD k σ i seen e
+  absentGo k σ i seen (pdiscr b p)   =
+    absentD k σ i seen b ∧ absentD k σ i seen p
   absentGo k σ i seen (dty j)        = absentData k σ i seen j
   absentGo _ _ _ _ _                 = true
 
@@ -3050,6 +3073,7 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep (nu (qeq _ _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (qsquash _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (qind _ _ _ _ _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (pdiscr _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (var _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep typ (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (pi _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
@@ -3104,6 +3128,7 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep (qeq _ _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (qsquash _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (qind _ _ _ _ _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (pdiscr _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
 famGoalOf-step {T = var _} ()
 famGoalOf-step {T = typ} ()
 famGoalOf-step {T = pi _ _ _} ()
@@ -3158,6 +3183,7 @@ famGoalOf-step {T = qcls _} ()
 famGoalOf-step {T = qeq _ _ _ _} ()
 famGoalOf-step {T = qsquash _ _ _} ()
 famGoalOf-step {T = qind _ _ _ _ _ _ _} ()
+famGoalOf-step {T = pdiscr _ _} ()
 
 -- i64 is the I64 type. word (wty ki64) is not a second one.
 kindOfWord : ∀ {n} → Tm n → Maybe WKind
@@ -3779,6 +3805,14 @@ mutual
       combine m hfru eu >>= λ uses →
       ok (app B e , uses)
 
+  -- ⇒-pdiscr; not in run
+  infer′ k σ rs Γ (pdiscr b p) m _ =
+    if eqMode m run then fail "no promotion: pdiscr in run mode"
+    else
+      check k σ rs Γ spec b nat >>
+      check k σ rs Γ m p (pathP nat ze (su b)) >>= λ pu →
+      ok (empty , pu)
+
   -- Project neutral path applications `p @ i0 ↦ u0` and `p @ i1 ↦ u1`
   -- along an endpoint substitution τ : Fin m → Tm n, inferring the
   -- direct subterm p₀ in spec mode.
@@ -3898,6 +3932,8 @@ mutual
   bdry k σ Γ′ τ (qind A R B h f resp e) =
     qind (bdry k σ Γ′ τ A) (bdry k σ Γ′ τ R) (bdry k σ Γ′ τ B)
          (bdry k σ Γ′ τ h) (bdry k σ Γ′ τ f) (bdry k σ Γ′ τ resp) (bdry k σ Γ′ τ e)
+  bdry k σ Γ′ τ (pdiscr b p) =
+    pdiscr (bdry k σ Γ′ τ b) (bdry k σ Γ′ τ p)
 
   bdryTsquash : ∀ {n} → Tm n → Tm n → Tm n → (w : Result (Tm n)) → IEndView w → Tm n
   bdryTsquash x′ _  _  .(ok i0) iev-i0      = x′
@@ -4498,6 +4534,8 @@ mutual
     seedWalk k σ B Γ m A₁ >> seedWalk k σ B Γ m R₁ >> seedWalk k σ B Γ m B₁ >>
     seedWalk k σ B Γ m h >> seedWalk k σ B Γ m f >> seedWalk k σ B Γ m resp >>
     seedWalk k σ B Γ m e
+  seedWalk k σ B Γ m (pdiscr b p) =
+    seedWalk k σ B Γ m b >> seedWalk k σ B Γ m p
   seedWalk _ _ _ _ _ _           = ok tt
 
   seedWalkList : ∀ {n} → ℕ → Sig → List ℕ → Ctx n → Mode → List (Tm n) → Result ⊤
@@ -4644,6 +4682,7 @@ mutual
         (cats (mentions B)
           (cats (mentions h)
             (cats (mentions f) (cats (mentions resp) (mentions e))))))
+  mentions (pdiscr b p)   = cats (mentions b) (mentions p)
   mentions _              = []
 
   mentionsList : ∀ {n} → List (Tm n) → List ℕ

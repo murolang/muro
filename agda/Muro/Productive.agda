@@ -240,6 +240,8 @@ mutual
           (∨-both-false (occℕ-ren-avoid k ρ h hyp)
             (∨-both-false (occℕ-ren-avoid k ρ f hyp)
               (∨-both-false (occℕ-ren-avoid k ρ resp hyp) (occℕ-ren-avoid k ρ e hyp))))))
+  occℕ-ren-avoid k ρ (pdiscr b p) hyp =
+    ∨-both-false (occℕ-ren-avoid k ρ b hyp) (occℕ-ren-avoid k ρ p hyp)
   occℕ-ren-avoid _ _ typ       _ = refl
   occℕ-ren-avoid _ _ nat       _ = refl
   occℕ-ren-avoid _ _ ze        _ = refl
@@ -380,6 +382,7 @@ mutual
           (cong₂ _∨_ (occℕ-thin k i h)
             (cong₂ _∨_ (occℕ-thin k i f)
               (cong₂ _∨_ (occℕ-thin k i resp) (occℕ-thin k i e))))))
+  occℕ-thin k i (pdiscr b p) = cong₂ _∨_ (occℕ-thin k i b) (occℕ-thin k i p)
   occℕ-thin _ _ typ = refl
   occℕ-thin _ _ nat = refl
   occℕ-thin _ _ ze = refl
@@ -539,6 +542,7 @@ mutual
           (cong₂ _∨_ (occℕ-sub i σ h hyp)
             (cong₂ _∨_ (occℕ-sub i σ f hyp)
               (cong₂ _∨_ (occℕ-sub i σ resp hyp) (occℕ-sub i σ e hyp))))))
+  occℕ-sub i σ (pdiscr b p) hyp = cong₂ _∨_ (occℕ-sub i σ b hyp) (occℕ-sub i σ p hyp)
   occℕ-sub _ _ typ _ = refl
   occℕ-sub _ _ nat _ = refl
   occℕ-sub _ _ ze _ = refl
@@ -649,6 +653,7 @@ mutual
           (cong₂ _∨_ (occℕ-occurs x h)
             (cong₂ _∨_ (occℕ-occurs x f)
               (cong₂ _∨_ (occℕ-occurs x resp) (occℕ-occurs x e))))))
+  occℕ-occurs x (pdiscr b p) = cong₂ _∨_ (occℕ-occurs x b) (occℕ-occurs x p)
   occℕ-occurs _ typ = refl
   occℕ-occurs _ nat = refl
   occℕ-occurs _ ze = refl
@@ -764,6 +769,7 @@ mutual
           (cong₂ _∨_ (hasSelf-ren B ρ h)
             (cong₂ _∨_ (hasSelf-ren B ρ f)
               (cong₂ _∨_ (hasSelf-ren B ρ resp) (hasSelf-ren B ρ e))))))
+  hasSelf-ren B ρ (pdiscr b p) = cong₂ _∨_ (hasSelf-ren B ρ b) (hasSelf-ren B ρ p)
   hasSelf-ren _ _ (var _) = refl
   hasSelf-ren _ _ typ = refl
   hasSelf-ren _ _ nat = refl
@@ -1125,6 +1131,10 @@ mutual
                (∨-both-false (hasSelf-sub-occ B τ f hf (λ v oc → hyp v (∨-right {a = occurs v A} (∨-right {a = occurs v R} (∨-right {a = occurs v B₁} (∨-right {a = occurs v h} (∨-left oc)))))))
                  (∨-both-false (hasSelf-sub-occ B τ resp hresp (λ v oc → hyp v (∨-right {a = occurs v A} (∨-right {a = occurs v R} (∨-right {a = occurs v B₁} (∨-right {a = occurs v h} (∨-right {a = occurs v f} (∨-left oc))))))))
                    (hasSelf-sub-occ B τ e he (λ v oc → hyp v (∨-right {a = occurs v A} (∨-right {a = occurs v R} (∨-right {a = occurs v B₁} (∨-right {a = occurs v h} (∨-right {a = occurs v f} (∨-right {a = occurs v resp} oc)))))))))))))
+  hasSelf-sub-occ B τ (pdiscr b p) ht hyp =
+    let hb , hp = ∨-false₂ (hasSelf B b) _ ht
+    in ∨-both-false (hasSelf-sub-occ B τ b hb (λ v oc → hyp v (∨-left oc)))
+         (hasSelf-sub-occ B τ p hp (λ v oc → hyp v (∨-right {a = occurs v b} oc)))
   hasSelf-sub-occ _ _ typ _ _ = refl
   hasSelf-sub-occ _ _ nat _ _ = refl
   hasSelf-sub-occ _ _ ze _ _ = refl
@@ -1510,6 +1520,7 @@ shape-sub {σ = σ} B {t = t} τ hf (sh-other p) = shape-other τ t hf p
   shape-other _ (qeq _ _ _ _) _ _ = sh-other refl
   shape-other _ (qsquash _ _ _) _ _ = sh-other refl
   shape-other _ (qind _ _ _ _ _ _ _) _ _ = sh-other refl
+  shape-other _ (pdiscr _ _) _ _ = sh-other refl
 
 shape-inst : ∀ {σ n} B {t : Tm (suc n)} {a : Tm n}
   → BodyShape σ B t → hasSelf B a ≡ false → BodyShape σ B (inst t a)
@@ -2681,6 +2692,7 @@ AllUnf k σ B (qsquash p q r) = AllUnf k σ B p × AllUnf k σ B q × AllUnf k �
 AllUnf k σ B (qind A R B₁ h f resp e) =
   AllUnf k σ B A × AllUnf k σ B R × AllUnf k σ B B₁ ×
   AllUnf k σ B h × AllUnf k σ B f × AllUnf k σ B resp × AllUnf k σ B e
+AllUnf k σ B (pdiscr b p) = AllUnf k σ B b × AllUnf k σ B p
 AllUnf _ _ _ (var _) = ⊤
 AllUnf _ _ _ typ = ⊤
 AllUnf _ _ _ nat = ⊤
@@ -2922,6 +2934,9 @@ mutual
      , seedWalk-all k σ B Γ m f ef
      , seedWalk-all k σ B Γ m resp eresp
      , seedWalk-all k σ B Γ m e ee
+  seedWalk-all k σ B Γ m (pdiscr b p) eq =
+    let eb , ep = split>> {r = seedWalk k σ B Γ m b} eq
+    in seedWalk-all k σ B Γ m b eb , seedWalk-all k σ B Γ m p ep
   seedWalk-all _ _ _ _ _ (var _) _ = tt
   seedWalk-all _ _ _ _ _ typ _ = tt
   seedWalk-all _ _ _ _ _ nat _ = tt
@@ -3269,6 +3284,7 @@ stepFact {n} B (lam q A u) eq = onLam u eq
   onLam (qeq _ _ _ _) ()
   onLam (qsquash _ _ _) ()
   onLam (qind _ _ _ _ _ _ _) ()
+  onLam (pdiscr _ _) ()
 stepFact B (pair h t) eq =
   let hs , gt = pair-facts B h t eq in sf-pair hs gt
 stepFact _ (var _) ()
@@ -3324,6 +3340,7 @@ stepFact _ (qcls _) ()
 stepFact _ (qeq _ _ _ _) ()
 stepFact _ (qsquash _ _ _) ()
 stepFact _ (qind _ _ _ _ _ _ _) ()
+stepFact _ (pdiscr _ _) ()
 
 -- Not an unfold. Block-free is the stronger shape; a block mention that
 -- is not an unfold (a match, a numeral helper) stops.
@@ -3402,6 +3419,7 @@ shapeOf _ σ B (qcls a) _ = shape-rest {σ} B (qcls a) refl
 shapeOf _ σ B (qeq a b rel r) _ = shape-rest {σ} B (qeq a b rel r) refl
 shapeOf _ σ B (qsquash p q r) _ = shape-rest {σ} B (qsquash p q r) refl
 shapeOf _ σ B (qind A R B₁ h f resp e) _ = shape-rest {σ} B (qind A R B₁ h f resp e) refl
+shapeOf _ σ B (pdiscr b p) _ = shape-rest {σ} B (pdiscr b p) refl
 
 ------------------------------------------------------------------------
 -- accepted-productive. The only productivity hypothesis is checkSig.
@@ -3549,6 +3567,8 @@ mutual
       → Seen σ B d A → Seen σ B d R → Seen σ B d B₁
       → Seen σ B d h → Seen σ B d f → Seen σ B d resp → Seen σ B d e
       → Seen σ B d (qind A R B₁ h f resp e)
+    seen-pdiscr : ∀ {d b p}
+      → Seen σ B d b → Seen σ B d p → Seen σ B d (pdiscr b p)
 
   data SeenList (σ : Sig) (B : List ℕ) : ℕ → List (Tm 0) → Set where
     seen-nil  : ∀ {d} → SeenList σ B d []
@@ -3676,6 +3696,7 @@ see-other _ _ (qcls _) _ _ _ _ = seen-stop refl
 see-other _ _ (qeq _ _ _ _) _ _ _ _ = seen-stop refl
 see-other _ _ (qsquash _ _ _) _ _ _ _ = seen-stop refl
 see-other _ _ (qind _ _ _ _ _ _ _) _ _ _ _ = seen-stop refl
+see-other _ _ (pdiscr _ _) _ _ _ _ = seen-stop refl
 
 -- streamReads false: the next seed is not fed to a head that would read
 -- a block mention, so the same step is observed at every depth.
@@ -3896,6 +3917,9 @@ see-term k σ B (qind A R B₁ h f resp e) bod (uA , uR , uB , uh , uf , uresp ,
             (see-term k σ B f bod uf ρ hf d)
             (see-term k σ B resp bod uresp ρ hf d)
             (see-term k σ B e bod ue ρ hf d)
+see-term k σ B (pdiscr b p) bod (ub , up) ρ hf d =
+  seen-pdiscr (see-term k σ B b bod ub ρ hf d)
+              (see-term k σ B p bod up ρ hf d)
 see-term _ _ _ (var x) _ _ ρ hf _ = seen-free (hf x)
 see-term _ _ _ typ _ _ _ _ _ = seen-stop refl
 see-term _ _ _ nat _ _ _ _ _ = seen-stop refl

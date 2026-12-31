@@ -266,6 +266,13 @@ defmodule Muro.Grade do
     end
   end
 
+  defp walk(mode, gamma, {:pdiscr, b, p}) do
+    with {:ok, bu} <- walk(:spec, gamma, b),
+         {:ok, pu} <- walk(mode, gamma, p) do
+      {:ok, add(bu, pu)}
+    end
+  end
+
   # The kernel discards the equation's uses. The motive is a type.
   defp walk(mode, gamma, {:rwt, _eq, p, t}) do
     with {:ok, pu} <- under(:spec, gamma, p, 1),

@@ -247,6 +247,7 @@ argVar-ix rs (qcls _) ()
 argVar-ix rs (qeq _ _ _ _) ()
 argVar-ix rs (qsquash _ _ _) ()
 argVar-ix rs (qind _ _ _ _ _ _ _) ()
+argVar-ix rs (pdiscr _ _) ()
 
 -- Accepted argument at the callee's recursive position, with NoEarlier
 -- lifted: either a smaller variable, or the caller's own unchanged
@@ -1042,6 +1043,7 @@ argPositions-ok _ (qcls _) _ ()
 argPositions-ok _ (qeq _ _ _ _) _ ()
 argPositions-ok _ (qsquash _ _ _) _ ()
 argPositions-ok _ (qind _ _ _ _ _ _ _) _ ()
+argPositions-ok _ (pdiscr _ _) _ ()
 
 argsOf-nonErased : ∀ σ j d p
   → lookupDef σ j ≡ ok d
@@ -1227,6 +1229,7 @@ mutual
   tmSize (qsquash p q r)          = suc (tmSize p + tmSize q + tmSize r)
   tmSize (qind A R B h f resp e)  =
     suc (tmSize A + tmSize R + tmSize B + tmSize h + tmSize f + tmSize resp + tmSize e)
+  tmSize (pdiscr b p)             = suc (tmSize b + tmSize p)
 
   tmSizeList : ∀ {n} → List (Tm n) → ℕ
   tmSizeList []       = 0
@@ -1790,6 +1793,7 @@ clearVars-scrutFalse (qcls _) _ = refl
 clearVars-scrutFalse (qeq _ _ _ _) _ = refl
 clearVars-scrutFalse (qsquash _ _ _) _ = refl
 clearVars-scrutFalse (qind _ _ _ _ _ _ _) _ = refl
+clearVars-scrutFalse (pdiscr _ _) _ = refl
 
 clearVars-ext-scrut : ∀ {n} {blk : List ℕ} {rs : RecSt n} (e : Tm n)
   → ClearVars blk rs
@@ -2165,6 +2169,7 @@ scrutOk-size-≤ {e = qcls _} _ () _
 scrutOk-size-≤ {e = qeq _ _ _ _} _ () _
 scrutOk-size-≤ {e = qsquash _ _ _} _ () _
 scrutOk-size-≤ {e = qind _ _ _ _ _ _ _} _ () _
+scrutOk-size-≤ {e = pdiscr _ _} _ () _
 
 mutual
   emitsD-lex< : ∀ {blk ps v σ m hd n rs t} {ρ : Vec (Maybe (Tm v)) n}

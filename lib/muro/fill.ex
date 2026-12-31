@@ -332,6 +332,18 @@ defmodule Muro.Fill do
     end
   end
 
+  defp open_binders(book, {:munit, scrut, motive, arm}, fuel, depth) do
+    with {:ok, scrut1} <- nf_term(book, scrut, fuel, depth + 1),
+         {:ok, motive1} <- nf_term(book, motive, fuel, depth + 2),
+         {:ok, arm1} <- nf_term(book, arm, fuel, depth + 1) do
+      rebuilt = {:munit, scrut1, motive1, arm1}
+
+      if rebuilt == {:munit, scrut, motive, arm},
+        do: {:ok, rebuilt},
+        else: nf_term(book, rebuilt, fuel, depth + 1)
+    end
+  end
+
   defp open_binders(book, {:su, term}, fuel, depth) do
     with {:ok, term} <- nf_term(book, term, fuel, depth + 1), do: {:ok, {:su, term}}
   end
@@ -655,6 +667,10 @@ defmodule Muro.Fill do
     )
   end
 
+  defp show({:pdiscr, b, p}, prec) do
+    wrap(prec, :app, "pdiscr #{show_arg(b)} #{show_arg(p)}")
+  end
+
   defp show({:mnat, scrut, motive, motive_body, zero, suc_name, suc}, prec) do
     text =
       "match #{show(scrut, :none)} motive (λ #{motive_name(motive)} → #{show(motive_body, :none)}) | 0 => #{show_branch(zero)} | suc #{suc_name} => #{show_branch(suc)}"
@@ -675,6 +691,13 @@ defmodule Muro.Fill do
     wrap(prec, :app, text)
   end
 
+  defp show({:munit, scrut, motive, motive_body, arm}, prec) do
+    text =
+      "match #{show(scrut, :none)} motive (λ #{motive_name(motive)} → #{show(motive_body, :none)}) | tt => #{show_branch(arm)}"
+
+    wrap(prec, :app, text)
+  end
+
   defp show(_other, _), do: throw(:muro_fill_show)
 
   defp spine({:app, fun, arg}, acc), do: spine(fun, [arg | acc])
@@ -690,6 +713,7 @@ defmodule Muro.Fill do
 
   defp show_branch({:mnat, _, _, _, _, _, _} = term), do: "(" <> show(term, :none) <> ")"
   defp show_branch({:mdata, _, _, _, _} = term), do: "(" <> show(term, :none) <> ")"
+  defp show_branch({:munit, _, _, _, _} = term), do: "(" <> show(term, :none) <> ")"
   defp show_branch({:lam, _, _, _, _} = term), do: "(" <> show(term, :none) <> ")"
   defp show_branch({:plam, _, _} = term), do: "(" <> show(term, :none) <> ")"
   defp show_branch(term), do: show(term, :none)

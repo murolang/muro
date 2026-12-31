@@ -2297,6 +2297,23 @@ defmodule Muro.BufTest do
       {:ok, b3} = Parser.parse(data_ctor_src)
       book3 = Muro.Prelude.for_emit(b3)
       assert {:ok, {_h, _c}} = Muro.Emit.C.render(book3, "sign_ctor")
+
+      # Capturing an affine Stream inside unfold could duplicate a hidden
+      # existential Buf seed; Muro.Check refuses it.
+      stream_cap_src = """
+      def mk-buf-stream : run Π (b : Buf U32) → Stream Nat :=
+        λ (b : Buf U32) →
+          unfold b (λ (cur : Buf U32) →
+            let (v, cur1) = bufGet cur (toU64 0) in
+            (match v motive (λ _ → Nat) | wsome x => toNat x | wnone => 0,
+             bufSet cur1 (toU64 0) (toU32 99)))
+
+      def dup-stream : run Π (s : Stream Nat) → Stream (Stream Nat) :=
+        λ (s : Stream Nat) → unfold 0 (λ (- _ : Nat) → (s, 0))
+      """
+
+      assert {:error, smsg} = check_src(stream_cap_src)
+      assert smsg =~ "dup-stream body: cannot capture a non-Data value inside a repeated step"
     end
   end
 end

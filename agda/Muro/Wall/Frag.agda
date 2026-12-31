@@ -57,7 +57,7 @@ open import Muro.Frag using (Frag; f-var; f-typ; f-pi; f-lam; f-app; f-nat; f-ze
   ; f-ucons; f-f32ty; f-wbool; f-f32
   ; f-ivl; f-i0; f-i1; f-pathP; f-plam; f-papp; f-coe; f-hcom
   ; f-trunc; f-tinc; f-tsquash; f-trec
-  ; f-quot; f-qcls; f-qeq; f-qsquash; f-qind)
+  ; f-quot; f-qcls; f-qeq; f-qsquash; f-qind; f-pdiscr)
 
 Fails : ∀ {A : Set} → Result A → Set
 Fails r = ∃ λ msg → r ≡ fail msg
@@ -169,6 +169,7 @@ ctorSpine-spec {e = e} s with unspine e in ueq
 ... | qeq _ _ _ _ , _ = refl
 ... | qsquash _ _ _ , _ = refl
 ... | qind _ _ _ _ _ _ _ , _ = refl
+... | pdiscr _ _    , _ = refl
 
 specShape-of : ∀ {n} {e : Tm n} → Frag e → specHead e ≡ true → SpecShape e
 specShape-of f-var ()
@@ -219,6 +220,7 @@ specShape-of (f-qcls _) ()
 specShape-of (f-qeq _ _ _ _) ()
 specShape-of (f-qsquash _ _ _) ()
 specShape-of (f-qind _ _ _ _ _ _ _) ()
+specShape-of (f-pdiscr _ _) ()
 
 -- The function of an application is inferred as a head. If that fails,
 -- the application fails, at either value of the head flag.

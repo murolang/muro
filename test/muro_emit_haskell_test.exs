@@ -262,6 +262,16 @@ defmodule Muro.EmitHaskellTest do
 
     assert dropped =~ "drop :: MuroNat.Natural -> MuroNat.Natural"
     refute dropped =~ "drop :: MuroNat.Natural %1 ->"
+
+    unit_lin =
+      render_raw_linear!("unit_lin.muro", """
+      def consumeUnit : run Π (%1 u : Unit) → Nat :=
+        λ (%1 u : Unit) → match u motive (λ _ → Nat) | tt => 7
+      """)
+
+    assert unit_lin =~ "consumeUnit :: () %1 -> MuroNat.Natural"
+    assert unit_lin =~ "(case u of () -> 7)"
+    refute unit_lin =~ "muro__linear_fallback"
   end
 
   test "a type parameter after a value parameter stays in the Haskell type" do
@@ -496,9 +506,9 @@ defmodule Muro.EmitHaskellTest do
   defp stream_l_src do
     stream_nu() <>
       """
-      def loop : run Π (s : Stream Nat) → Π (r : Stream Nat) → Stream (Stream Nat) :=
-        λ (s : Stream Nat) → λ (r : Stream Nat) →
-          unfold s (λ (t : Stream Nat) → (r, t))
+      def loop : run Π (+ mk : Nat → Stream Nat) → Π (n : Nat) → Stream (Stream Nat) :=
+        λ (+ mk : Nat → Stream Nat) → λ (n : Nat) →
+          unfold n (λ (+ k : Nat) → (mk k, suc k))
       """
   end
 
@@ -513,9 +523,9 @@ defmodule Muro.EmitHaskellTest do
   defp stream_el_src do
     stream_nu() <>
       """
-      def hold : run Π (s : Stream Nat) → Stream (Stream Nat) :=
-        λ (s : Stream Nat) →
-          unfold 0 (λ (- _ : Nat) → (s, 0))
+      def hold : run Π (+ mk : Nat → Stream Nat) → Stream (Stream Nat) :=
+        λ (+ mk : Nat → Stream Nat) →
+          unfold 0 (λ (- _ : Nat) → (mk 0, 0))
       """
   end
 

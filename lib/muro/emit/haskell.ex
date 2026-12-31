@@ -2270,10 +2270,18 @@ defmodule Muro.Emit.Haskell do
   end
 
   defp bind_let(env, name, lay, grade, val, body, expect) do
-    if env.linear and grade == :linear do
-      bind_let_linear(env, name, lay, val, body, expect)
-    else
-      bind_let_many(env, name, lay, val, body, expect)
+    cond do
+      # An unused Unit let comes from `:munit`. Pattern-matching `()` forces
+      # the scrutinee strictly and consumes a `%1` linear `Unit` binder once
+      # under GHC `LinearTypes` while still accepting unrestricted values.
+      env.linear and lay == :unit and not uses?(body, name) ->
+        "(case #{wrap(lower(env, val, lay))} of () -> #{lower(env, body, expect)})"
+
+      env.linear and grade == :linear ->
+        bind_let_linear(env, name, lay, val, body, expect)
+
+      true ->
+        bind_let_many(env, name, lay, val, body, expect)
     end
   end
 
