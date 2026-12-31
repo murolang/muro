@@ -266,6 +266,7 @@ data Tm (n : ℕ) : Set where
   qeq     : (a b rel r : Tm n) → Tm n
   qsquash : (p q r : Tm n) → Tm n
   qind    : (A R B h f resp e : Tm n) → Tm n
+  pdiscr  : (b p : Tm n) → Tm n
 
 ------------------------------------------------------------------------
 -- Global definition identifiers (closed book).
@@ -371,6 +372,8 @@ mutual
   showTm (qind A R B h f resp e) =
     "qind(" ++ showTm A ++ " " ++ showTm R ++ " " ++ showTm B ++ " " ++ showTm h ++
     " " ++ showTm f ++ " " ++ showTm resp ++ " " ++ showTm e ++ ")"
+  showTm (pdiscr b p) =
+    "pdiscr(" ++ showTm b ++ " " ++ showTm p ++ ")"
 
   showArgs : ∀ {n} → List (Tm n) → String
   showArgs []       = ""

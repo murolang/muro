@@ -1498,6 +1498,7 @@ defmodule Muro.EmitWgslTest do
     classes = Muro.Emit.Wgsl.binder_classes()
     assert Enum.sort(Map.keys(classes)) == tags
     assert Enum.all?(classes, fn {_tag, kind} -> kind in [:binder, :open] end)
+    assert classes[:pdiscr] == :open
 
     binders =
       classes
@@ -1524,6 +1525,42 @@ defmodule Muro.EmitWgslTest do
                :coe,
                :hcom
              ])
+  end
+
+  test "a kernel passing pdiscr in an erased argument emits WGSL without pdiscr" do
+    src = """
+    import "std:gpu.muro"
+
+    def keepU32 : run Π (x : U32) → Π (-e : Empty) → U32 :=
+      λ (x : U32) → λ (-e : Empty) → x
+
+    def erasedArg : run
+      Π (n : Nat) →
+      Π (-p : {0 ≡ suc n : (_ : I) → Nat}) →
+      Π (xs : Vec U32 n) →
+      Vec U32 n :=
+      λ (n : Nat) →
+      λ (-p : {0 ≡ suc n : (_ : I) → Nat}) →
+      λ (xs : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → keepU32 x (pdiscr n p)) xs
+    """
+
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_wgsl_erased_#{System.unique_integer([:positive])}.muro"
+      )
+
+    try do
+      File.write!(path, src)
+      assert Muro.check_file(path) == :ok
+      assert {:ok, text} = Muro.emit_wgsl(path)
+      assert text =~ "// kernel erasedArg\n"
+      refute text =~ "// refused erasedArg:"
+      refute text =~ "pdiscr"
+    after
+      File.rm(path)
+    end
   end
 
   test "inlined helpers keep the caller's scalar and splice shift helpers" do
