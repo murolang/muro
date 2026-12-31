@@ -1370,7 +1370,7 @@ defmodule Muro.IR do
     end
   end
 
-  defp shadow_spec_env(env, x) when is_binary(x), do: Map.put(env, x, :opaque)
+  defp shadow_spec_env(env, x) when is_binary(x) and x != "_", do: Map.put(env, x, :opaque)
   defp shadow_spec_env(env, _x), do: env
 
   defp lay_has_f32?(:f32, _closures), do: true
@@ -1937,7 +1937,7 @@ defmodule Muro.IR do
           end
 
         {:head, {:nu, x, {:prod, a, {:var, x}}}, head_env, [], head_seen, rem} ->
-          inner_env = if is_binary(x), do: Map.delete(head_env, x), else: head_env
+          inner_env = shadow_spec_env(head_env, x)
 
           case buf_alias_in(st, a, inner_env, head_seen, rem, memo) do
             {:ok, lay, rem1, memo1} -> {:ok, {:stream, lay}, rem1, memo1}

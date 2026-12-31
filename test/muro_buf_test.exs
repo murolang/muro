@@ -3297,5 +3297,306 @@ defmodule Muro.BufTest do
       assert {:ok, [_ph, pc]} = Muro.emit_c(pair_unpack_path, nif: false)
       assert :ok = cc!(dir, ["-c", Path.basename(pc)], "pair_unpack_only.o")
     end
+
+    test "Opt typedef deduplication, encoding, guards, and header deps under c_prefix and unprefixed C" do
+      dir = tmp_dir("opt_dedupe_prefix")
+
+      # (a) Opt (Box (Buf U32)) + Opt (Box U32) in run params and data fields, prefixed and unprefixed.
+      box_mix_src = """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      data Hold : Type where
+        mkH : Π (x : Opt (Box (Buf U32))) → Π (y : Opt (Box U32)) → Hold
+
+      def go : run Π (x : Opt (Box (Buf U32))) → Π (y : Opt (Box U32)) → U32 :=
+        λ (_x : Opt (Box (Buf U32))) →
+          λ (y : Opt (Box U32)) →
+            match y motive (λ _ → U32)
+              | wsome _ => toU32 2
+              | wnone => toU32 0
+
+      def roundBuf : run Π (x : Opt (Box (Buf U32))) → Opt (Box (Buf U32)) :=
+        λ (x : Opt (Box (Buf U32))) → x
+
+      def useH : run Π (h : Hold) → U32 :=
+        λ (h : Hold) →
+          match h motive (λ _ → U32)
+            | mkH x y => go x y
+      """
+
+      for {tag, opts} <- [
+            {"box_mix_pref", [nif: false, c_prefix: "a_"]},
+            {"box_mix_plain", [nif: false]}
+          ] do
+        p = write_muro!(dir, "#{tag}.muro", box_mix_src)
+        assert :ok = Muro.check_file(p)
+        assert {:ok, [hp, cp]} = Muro.emit_c(p, opts)
+        header = File.read!(hp)
+        assert length(Regex.scan(~r/struct muro__opt_d_Box \{/, header)) == 1
+        refute header =~ "#ifndef MURO__OPT_D_BOX"
+        assert :ok = cc!(dir, ["-c", Path.basename(cp)], "#{tag}.o")
+      end
+
+      # (b) Two buffer element kinds and nested Box under c_prefix:.
+      for {tag, src, struct_pat} <- [
+            {"box_buf32_buf8",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (x : Opt (Box (Buf U32))) → Π (y : Opt (Box (Buf U8))) → U32 :=
+               λ (_x : Opt (Box (Buf U32))) → λ (_y : Opt (Box (Buf U8))) → toU32 0
+             """, ~r/struct muro__opt_d_Box \{/},
+            {"box_nested_box",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (x : Opt (Box (Box (Buf U32)))) → Π (y : Opt (Box U32)) → U32 :=
+               λ (_x : Opt (Box (Box (Buf U32)))) → λ (_y : Opt (Box U32)) → toU32 0
+             """, ~r/struct muro__opt_d_Box \{/},
+            {"opt_opt_box",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (x : Opt (Opt (Box (Buf U32)))) → Π (y : Opt (Opt (Box U32))) → U32 :=
+               λ (_x : Opt (Opt (Box (Buf U32)))) → λ (_y : Opt (Opt (Box U32))) → toU32 0
+             """, ~r/struct muro__opt_opt_d_Box \{/},
+            {"opt_pair_box",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (x : Opt (Box (Buf U32) × U32)) → Π (y : Opt (Box U32 × U32)) → U32 :=
+               λ (_x : Opt (Box (Buf U32) × U32)) → λ (_y : Opt (Box U32 × U32)) → toU32 0
+             """, ~r/struct muro__opt_pair_d_Box_u32 \{/}
+          ] do
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:ok, [hp, cp]} = Muro.emit_c(p, nif: false, c_prefix: "a_")
+        header = File.read!(hp)
+        assert length(Regex.scan(struct_pat, header)) == 1
+        assert :ok = cc!(dir, ["-c", Path.basename(cp)], "#{tag}.o")
+      end
+
+      # Runtime check on prefixed combined Opt (Box (Buf U32)) + Opt (Box U32).
+      File.write!(Path.join(dir, "box_mix_main.c"), """
+      #include <stdint.h>
+      #include "box_mix_pref.h"
+      int main(void) {
+        muro__opt_d_Box x = {0, 0};
+        muro__opt_d_Box y = {1, 0};
+        if (a_go(x, x) != 0u) return 1;
+        if (a_go(x, y) != 2u) return 2;
+        if (a_roundBuf(x).tag != 0) return 3;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, ["box_mix_pref.c", "box_mix_main.c"], "box_mix_bin")
+      assert run_bin!(dir, "box_mix_bin") == ""
+
+      # Invalid payloads in the same book are still refused before typedef deduplication.
+      bad_combo_src = """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      def go : run Π (x : Opt (Box U32)) → Π (y : Opt (Box (Buf U32))) → Π (z : Opt (Buf U8)) → U32 :=
+        λ (_x : Opt (Box U32)) → λ (_y : Opt (Box (Buf U32))) → λ (_z : Opt (Buf U8)) → toU32 0
+      """
+
+      bad_p = write_muro!(dir, "bad_combo.muro", bad_combo_src)
+      assert :ok = Muro.check_file(bad_p)
+
+      assert {:error, "c:unboxed: run go: Opt of buffer"} =
+               Muro.emit_c(bad_p, nif: false, c_prefix: "a_")
+
+      # Case-different data names in one unprefixed book and across two unprefixed headers
+      # do not collide on an uppercase MURO__OPT_D_... guard.
+      case_same_p =
+        write_muro!(dir, "case_same.muro", """
+        data Box : Type where
+          mkB : U32 → Box
+
+        data box : Type where
+          mkb : U32 → box
+
+        def go : run Π (x : Opt Box) → Π (y : Opt box) → U32 :=
+          λ (_x : Opt Box) → λ (_y : Opt box) → toU32 0
+        """)
+
+      assert :ok = Muro.check_file(case_same_p)
+      assert {:ok, [h_cs, c_cs]} = Muro.emit_c(case_same_p, nif: false)
+      cs_hdr = File.read!(h_cs)
+      assert cs_hdr =~ "struct muro__opt_d_Box { uint8_t tag; Box *val; };"
+      assert cs_hdr =~ "struct muro__opt_d_box { uint8_t tag; box *val; };"
+      assert :ok = cc!(dir, ["-c", Path.basename(c_cs)], "case_same.o")
+
+      # Hyphenated and underscored data names in Opt encode cleanly without colliding in pair tags.
+      punct_p =
+        write_muro!(dir, "opt_punct.muro", """
+        data My-Box (A : Type) : Type where
+          mkMB : A → My-Box A
+
+        data A : Type where
+          mkA : U32 → A
+
+        data A_pair_u8 : Type where
+          mkAP : U32 → A_pair_u8
+
+        def go : run
+            Π (x : Opt (My-Box (Buf U32))) →
+            Π (y : Opt (My-Box U32)) →
+            Π (p1 : Opt (A_pair_u8 × U32)) →
+            Π (p2 : Opt (A × (U8 × U32))) → U32 :=
+          λ (_x : Opt (My-Box (Buf U32))) →
+            λ (_y : Opt (My-Box U32)) →
+              λ (_p1 : Opt (A_pair_u8 × U32)) →
+                λ (_p2 : Opt (A × (U8 × U32))) → toU32 0
+        """)
+
+      assert :ok = Muro.check_file(punct_p)
+      assert {:ok, [h_pt, c_pt]} = Muro.emit_c(punct_p, nif: false, c_prefix: "p_")
+      pt_hdr = File.read!(h_pt)
+      assert length(Regex.scan(~r/struct muro__opt_d_MyzdBox \{/, pt_hdr)) == 1
+      assert pt_hdr =~ "struct muro__opt_pair_d_Azupairzuu8_u32 {"
+      assert pt_hdr =~ "struct muro__opt_pair_d_A_pair_u8_u32 {"
+      assert :ok = cc!(dir, ["-c", Path.basename(c_pt)], "opt_punct.o")
+
+      # Generic 3-tuple data carrying Opt String or Opt Slice includes muro__str / muro__slice
+      # before the Opt typedefs (both in run params and in spec-aliased data fields).
+      for {tag, src} <- [
+            {"twobox_opt_str",
+             """
+             data TwoBox (A : Type) (B : Type) : Type where
+               tbox : A → B → TwoBox A B
+
+             def go : run Π (x : TwoBox (Buf U32) (Opt String)) → U32 :=
+               λ (_x : TwoBox (Buf U32) (Opt String)) → toU32 0
+             """},
+            {"twobox_opt_slice",
+             """
+             data TwoBox (A : Type) (B : Type) : Type where
+               tbox : A → B → TwoBox A B
+
+             def go : run Π (x : TwoBox (Buf U32) (Opt Slice)) → U32 :=
+               λ (_x : TwoBox (Buf U32) (Opt Slice)) → toU32 0
+             """},
+            {"twobox_alias_field_str",
+             """
+             data TwoBox (A : Type) (B : Type) : Type where
+               tbox : A → B → TwoBox A B
+
+             def MyTB : spec Type := TwoBox (Buf U32) (Opt String)
+
+             data Hold : Type where
+               mkH : Π (x : MyTB) → Hold
+
+             def go : run Π (h : Hold) → U32 :=
+               λ (h : Hold) → match h motive (λ _ → U32) | mkH _ => toU32 0
+             """}
+          ] do
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:ok, [_hp, cp]} = Muro.emit_c(p, nif: false, c_prefix: "a_")
+        assert :ok = cc!(dir, ["-c", Path.basename(cp)], "#{tag}.o")
+      end
+    end
+
+    test "value_slot_scrut rejects Opt scrutinee from polymorphic slot, Haskell linear aligns with Grade.erase, and IR nu shadowing blocks all_specs" do
+      dir = tmp_dir("nits_fix4")
+
+      # Nit 1: matching directly on Opt loaded from a polymorphic slot is refused cleanly.
+      for {tag, src} <- [
+            {"match_slot_opt_u32",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (x : Box (Opt U32)) → U32 :=
+               λ (x : Box (Opt U32)) →
+                 match x motive (λ _ → U32)
+                   | box o =>
+                     match o motive (λ _ → U32)
+                       | wsome v => v
+                       | wnone => toU32 0
+             """},
+            {"match_slot_opt_wrap",
+             """
+             data Wrap : Type where
+               mkW : U32 → Wrap
+
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (x : Box (Opt Wrap)) → U32 :=
+               λ (x : Box (Opt Wrap)) →
+                 match x motive (λ _ → U32)
+                   | box o =>
+                     match o motive (λ _ → U32)
+                       | wsome _w => toU32 1
+                       | wnone => toU32 0
+             """},
+            {"match_slot_opt_box_u32",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (x : Box (Opt (Box U32))) → U32 :=
+               λ (x : Box (Opt (Box U32))) →
+                 match x motive (λ _ → U32)
+                   | box o =>
+                     match o motive (λ _ → U32)
+                       | wsome _b => toU32 1
+                       | wnone => toU32 0
+             """}
+          ] do
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+
+        assert {:error, "c:unsupported: run go: Opt in a polymorphic slot"} =
+                 Muro.emit_c(p, nif: false)
+      end
+
+      # Nit 2: Haskell linear mode keeps exact 1 as %1 -> and treats reusable grade pairs
+      # consistently with Grade.erase/1.
+      assert :ok = Muro.check_file("examples/grades.muro")
+      {:ok, grades_book} = Muro.Load.file("examples/grades.muro")
+
+      assert {:ok, hs_lin} =
+               Muro.Emit.Haskell.render(grades_book, "examples/grades.muro", linear: true)
+
+      assert {:ok, hs_std} =
+               Muro.Emit.Haskell.render(grades_book, "examples/grades.muro", linear: false)
+
+      assert hs_lin =~ "once :: MuroNat.Natural %1 -> MuroNat.Natural"
+      assert hs_lin =~ "many :: MuroNat.Natural -> MuroNat.Natural"
+      assert hs_std =~ "once :: MuroNat.Natural -> MuroNat.Natural"
+
+      # Nit 3: raw {:nu, x, ...} binder shadows top-level spec definition of the same name in
+      # Muro.IR.buf_alias_layout_in/2, while wildcard "_" does not shadow.
+      shadow_nu_book = [
+        %{name: "MyBuf", mode: :spec, type: :typ, body: {:bufty, {:word, {:ty, :u32}, []}}},
+        %{
+          name: "ShadowNu",
+          mode: :spec,
+          type: :typ,
+          body: {:nu, "MyBuf", {:prod, {:var, "MyBuf"}, {:var, "MyBuf"}}}
+        },
+        %{
+          name: "WildNu",
+          mode: :spec,
+          type: :typ,
+          body: {:nu, "_", {:prod, {:var, "MyBuf"}, {:var, "_"}}}
+        }
+      ]
+
+      assert Muro.IR.buf_alias_layout_in(shadow_nu_book, {:var, "ShadowNu"}) == :none
+
+      assert Muro.IR.buf_alias_layout_in(shadow_nu_book, {:var, "WildNu"}) ==
+               {:ok, {:stream, {:buf, :u32}}}
+    end
   end
 end

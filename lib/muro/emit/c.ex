@@ -3361,7 +3361,43 @@ defmodule Muro.Emit.C do
         {:error, "c:unboxed: Opt of buffer"}
 
       true ->
-        {:ok, Enum.map_join(payloads, "\n", &opt_typedef(&1, book, prefix))}
+        emit_opt_typedefs(payloads, book, prefix)
+    end
+  end
+
+  # Deduplicate option structs by emitted C type name while verifying that
+  # colliding payloads produce the exact same typedef and that shared
+  # header guards never collide across distinct C type names.
+  defp emit_opt_typedefs(payloads, book, prefix) do
+    payloads
+    |> Enum.reduce_while({:ok, {%{}, %{}, []}}, fn {:opt, pay} = opt_lay,
+                                                   {:ok, {by_name, by_guard, acc}} ->
+      name = opt_name(pay)
+      text = opt_typedef(opt_lay, book, prefix)
+      guard = if opt_shared?(pay, prefix), do: opt_guard(pay), else: nil
+
+      case Map.fetch(by_name, name) do
+        {:ok, ^text} ->
+          {:cont, {:ok, {by_name, by_guard, acc}}}
+
+        {:ok, _other} ->
+          {:halt, {:error, "c:unsupported: conflicting Opt typedef #{name}"}}
+
+        :error ->
+          case guard && Map.fetch(by_guard, guard) do
+            {:ok, other_name} when other_name != name ->
+              {:halt, {:error, "c:unsupported: conflicting Opt header guard #{guard}"}}
+
+            _ ->
+              by_name = Map.put(by_name, name, text)
+              by_guard = if guard, do: Map.put(by_guard, guard, name), else: by_guard
+              {:cont, {:ok, {by_name, by_guard, [text | acc]}}}
+          end
+      end
+    end)
+    |> case do
+      {:ok, {_by_name, _by_guard, acc}} -> {:ok, acc |> Enum.reverse() |> Enum.join("\n")}
+      {:error, _} = err -> err
     end
   end
 
@@ -3423,9 +3459,10 @@ defmodule Muro.Emit.C do
   # payload would be that struct while it is still incomplete
   # (`Muro.IR.Rep.value_opt_payload?/2`).
   # A word, a nat, unit, a string, or a slice is the same struct in every
-  # book, so the guard lets two headers share it. An option of data names
-  # that book's struct, and a prefix changes the spelling, so it stays
-  # unguarded: two such headers are a redefinition, not a silent mismatch.
+  # book, so the guard lets two headers share it. An option that names
+  # book data stays unguarded: two headers naming the same data type are
+  # a redefinition rather than a silent mismatch, and distinct data names
+  # that differ only in case never share a guard.
   defp opt_typedef({:opt, pay}, book, prefix) do
     name = opt_name(pay)
 
@@ -3451,7 +3488,7 @@ defmodule Muro.Emit.C do
     text |> String.trim()
   end
 
-  defp opt_shared?(pay, prefix), do: prefix == "" or not opt_names_data?(pay)
+  defp opt_shared?(pay, _prefix), do: not opt_names_data?(pay)
 
   defp opt_names_data?({:data, _}), do: true
   defp opt_names_data?({:data, _, _}), do: true
@@ -3478,8 +3515,8 @@ defmodule Muro.Emit.C do
   defp lay_tag(:string), do: "str"
   defp lay_tag(:opaque), do: "opaque"
   defp lay_tag({:opt, p}), do: "opt_" <> lay_tag(p)
-  defp lay_tag({:data, name}), do: "d_" <> to_string(name)
-  defp lay_tag({:data, name, _args}), do: "d_" <> to_string(name)
+  defp lay_tag({:data, name}), do: "d_" <> Name.encode(to_string(name))
+  defp lay_tag({:data, name, _args}), do: "d_" <> Name.encode(to_string(name))
   defp lay_tag({:pair, a, b}), do: "pair_#{lay_tag(a)}_#{lay_tag(b)}"
   defp lay_tag({:stream, a}), do: "stream_#{lay_tag(a)}"
   defp lay_tag({:buf, k}), do: "buf_#{k}"
@@ -4592,10 +4629,14 @@ defmodule Muro.Emit.C do
   end
 
   # A match on a polymorphic field sees a slot. The arm may still name
-  # an unboxed struct, which would initialize that struct from the slot.
+  # an unboxed struct or an Opt struct, which would initialize that
+  # struct from the slot.
   defp value_slot_scrut({:data, name}, lay, st) when lay in [:slot, :opaque] do
     if Rep.value?(st.book, name), do: slot_lay_error({:data, name}, st), else: :ok
   end
+
+  defp value_slot_scrut({:opt, _}, lay, _st) when lay in [:slot, :opaque],
+    do: {:error, opt_slot_error()}
 
   defp value_slot_scrut(_, _, _), do: :ok
 
@@ -4635,8 +4676,10 @@ defmodule Muro.Emit.C do
   defp string_lay?({:opt, a}), do: string_lay?(a)
   defp string_lay?({:pair, a, b}), do: string_lay?(a) or string_lay?(b)
   defp string_lay?({:stream, a}), do: string_lay?(a)
+  defp string_lay?({:data, _, args}) when is_list(args), do: Enum.any?(args, &string_lay?/1)
   defp string_lay?(_), do: false
 
+  defp ir_has_string?(:string), do: true
   defp ir_has_string?({:str, _}), do: true
   defp ir_has_string?({:scat, _, _}), do: true
   defp ir_has_string?({:slen, _}), do: true
@@ -4648,8 +4691,19 @@ defmodule Muro.Emit.C do
 
   defp data_field_string?(book) do
     Enum.any?(book, fn
-      %{kind: :data, ctors: cs} -> Enum.any?(cs, &mentions_string_ty?(&1.type))
-      _ -> false
+      %{kind: :data, ctors: cs} ->
+        Enum.any?(cs, fn ctor ->
+          {pis, _} = telescope(ctor.type)
+
+          mentions_string_ty?(ctor.type) or
+            Enum.any?(pis, fn
+              {:erased, _, _} -> false
+              {_, a, _} -> string_lay?(Rep.type_layout(book, a))
+            end)
+        end)
+
+      _ ->
+        false
     end)
   end
 
@@ -4766,8 +4820,11 @@ defmodule Muro.Emit.C do
   defp bytes_lay?(:slice), do: true
   defp bytes_lay?({:opt, a}), do: bytes_lay?(a)
   defp bytes_lay?({:pair, a, b}), do: bytes_lay?(a) or bytes_lay?(b)
+  defp bytes_lay?({:stream, a}), do: bytes_lay?(a)
+  defp bytes_lay?({:data, _, args}) when is_list(args), do: Enum.any?(args, &bytes_lay?/1)
   defp bytes_lay?(_), do: false
 
+  defp ir_has_bytes?(:slice), do: true
   defp ir_has_bytes?({:byt, _}), do: true
   defp ir_has_bytes?({:bcat, _, _}), do: true
   defp ir_has_bytes?({:blen, _}), do: true
@@ -4785,8 +4842,19 @@ defmodule Muro.Emit.C do
 
   defp data_field_bytes?(book) do
     Enum.any?(book, fn
-      %{kind: :data, ctors: cs} -> Enum.any?(cs, &mentions_bytes_ty?(&1.type))
-      _ -> false
+      %{kind: :data, ctors: cs} ->
+        Enum.any?(cs, fn ctor ->
+          {pis, _} = telescope(ctor.type)
+
+          mentions_bytes_ty?(ctor.type) or
+            Enum.any?(pis, fn
+              {:erased, _, _} -> false
+              {_, a, _} -> bytes_lay?(Rep.type_layout(book, a))
+            end)
+        end)
+
+      _ ->
+        false
     end)
   end
 

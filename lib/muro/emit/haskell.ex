@@ -144,11 +144,12 @@ defmodule Muro.Emit.Haskell do
     located(decl, "haskell: session #{decl.name} is not emitted: #{reason}")
   end
 
-  # Exact 1 stays `:linear`. Every other grade pair becomes `:affine`,
-  # which is what `Grade.erase/1` does to a pair, including grade 0.
-  # An atom quantity is already a kernel grade and stays.
+  # Exact 1 stays `:linear`. Every other grade pair delegates to
+  # `Muro.Grade.erase/1`, keeping reusable pairs as `:reuse` and erasing
+  # other pairs (including grade 0) to `:affine` so host fields keep
+  # their slot. An atom quantity is already a kernel grade and stays.
   defp keep_linear({:grade, _, _} = q) do
-    if Muro.Grade.kernel_qty(q) == :linear, do: :linear, else: :affine
+    if Muro.Grade.kernel_qty(q) == :linear, do: :linear, else: Muro.Grade.erase(q)
   end
 
   defp keep_linear(t) when is_tuple(t) do
