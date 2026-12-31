@@ -794,44 +794,87 @@ defmodule Muro.IRCheckTest do
     assert :ok = Check.check([ok, step], closures: true)
   end
 
-  # Isolated, this test is about 10s. In a parallel mix test it can exceed
-  # 60s while loading the corpus, even after the tokeniser is linear.
+  test "constructor reusable data fields resolve named AST types and respect parameter shadowing" do
+    book = [
+      %{kind: :data, name: "Tok", params: [], ctors: [%{name: "t0", type: {:var, "Tok"}}]},
+      %{
+        kind: :data,
+        name: "Act",
+        params: [],
+        ctors: [%{name: "mkAct", type: {:pi, :reuse, {:var, "Tok"}, "u", {:var, "Act"}}}]
+      },
+      %{
+        kind: :data,
+        name: "ShadowBox",
+        params: [{:erased, "Tok", :typ}],
+        ctors: [%{name: "mkBox", type: {:pi, :reuse, {:var, "Tok"}, "v", {:var, "ShadowBox"}}}]
+      },
+      %{
+        kind: :data,
+        name: "PiShadow",
+        params: [],
+        ctors: [
+          %{
+            name: "mkPi",
+            type:
+              {:pi, :erased, :typ, "Tok", {:pi, :reuse, {:var, "Tok"}, "v", {:var, "PiShadow"}}}
+          }
+        ]
+      }
+    ]
+
+    ok_funs = [
+      fun("evalTok", [{"p", :opaque, :affine}], {:data, "Tok"}, {:con, "Tok", "t0", []}),
+      fun(
+        "buildAct",
+        [{"p", :opaque, :affine}],
+        {:data, "Act"},
+        {:con, "Act", "mkAct", [{:call, "evalTok", [{:var, "p"}]}]}
+      )
+    ]
+
+    assert :ok = Check.check(ok_funs, book: book)
+
+    shadow_funs = [
+      fun(
+        "buildShadow",
+        [{"p", :opaque, :affine}],
+        {:data, "ShadowBox"},
+        {:con, "ShadowBox", "mkBox", [{:var, "p"}]}
+      )
+    ]
+
+    assert {:error, errors} = Check.check(shadow_funs, book: book)
+    assert Enum.any?(errors, &(&1 =~ "field of mkBox uses p as reusable"))
+
+    pi_shadow_funs = [
+      fun(
+        "buildPiShadow",
+        [{"p", :opaque, :affine}],
+        {:data, "PiShadow"},
+        {:con, "PiShadow", "mkPi", [{:var, "p"}]}
+      )
+    ]
+
+    assert {:error, pi_errors} = Check.check(pi_shadow_funs, book: book)
+    assert Enum.any?(pi_errors, &(&1 =~ "field of mkPi uses p as reusable"))
+  end
+
+  # Parallel across the corpus so large Q40 examples stay well under the timeout.
   @tag timeout: 180_000
   test "corpus elaborations and Share images check" do
     {ok, skipped, failures} =
-      Enum.reduce(corpus_paths(), {0, 0, []}, fn path, {ok, skipped, failures} ->
-        case load_path(path) do
-          {:error, _} ->
-            {ok, skipped + 1, failures}
+      corpus_paths()
+      |> Task.async_stream(&check_corpus_path/1, timeout: :infinity)
+      |> Enum.reduce({0, 0, []}, fn
+        {:ok, :ok}, {ok, skipped, failures} ->
+          {ok + 1, skipped, failures}
 
-          {:ok, book} ->
-            case IR.elaborate(book) do
-              {:error, _} ->
-                {ok, skipped + 1, failures}
+        {:ok, :skipped}, {ok, skipped, failures} ->
+          {ok, skipped + 1, failures}
 
-              {:ok, funs} ->
-                default =
-                  {Check.check(funs, book: book), Check.check(Share.funs(funs), book: book)}
-
-                closed =
-                  case IR.elaborate(book, closures: true) do
-                    {:error, _} ->
-                      {:ok, :ok}
-
-                    {:ok, cfuns} ->
-                      {Check.check(cfuns, book: book, closures: true),
-                       Check.check(Share.funs(cfuns), book: book, closures: true)}
-                  end
-
-                case {default, closed} do
-                  {{:ok, :ok}, {:ok, :ok}} ->
-                    {ok + 1, skipped, failures}
-
-                  {a, b} ->
-                    {ok, skipped, [{path, a, b} | failures]}
-                end
-            end
-        end
+        {:ok, {:fail, entry}}, {ok, skipped, failures} ->
+          {ok, skipped, [entry | failures]}
       end)
 
     assert failures == [], """
@@ -841,6 +884,38 @@ defmodule Muro.IRCheckTest do
     """
 
     assert ok > 0
+  end
+
+  defp check_corpus_path(path) do
+    case load_path(path) do
+      {:error, _} ->
+        :skipped
+
+      {:ok, book} ->
+        case IR.elaborate(book) do
+          {:error, _} ->
+            :skipped
+
+          {:ok, funs} ->
+            default =
+              {Check.check(funs, book: book), Check.check(Share.funs(funs), book: book)}
+
+            closed =
+              case IR.elaborate(book, closures: true) do
+                {:error, _} ->
+                  {:ok, :ok}
+
+                {:ok, cfuns} ->
+                  {Check.check(cfuns, book: book, closures: true),
+                   Check.check(Share.funs(cfuns), book: book, closures: true)}
+              end
+
+            case {default, closed} do
+              {{:ok, :ok}, {:ok, :ok}} -> :ok
+              {a, b} -> {:fail, {path, a, b}}
+            end
+        end
+    end
   end
 
   defp format_fail({path, a, b}),
