@@ -86,7 +86,7 @@ axiom cle : evidence Π (x : CReal) → Π (y : CReal) → Type
 
 Ordered-field laws and least-upper-bound completeness (`UpperBound`, `InhabitedSet`, `BoundedAbove`, `lub`, `lub_upper`, `lub_least`) are declared as `evidence` axioms. Existence is written in elimination form because a predicate family `Π (_ : A) → Type` is not a valid data parameter (the same discipline as [the drinker example](examples.md#drinkermuro)). `lub` takes `S : CReal → Type`, `InhabitedSet S`, and `BoundedAbove S` in erased (`-`) binders so concrete suprema such as `csqrt2 := lub Sqrt2Set sqrt2_inh sqrt2_bnd` are defined terms rather than separate constants.
 
-`no_sqrt2_nat` proves constructively by 2-adic parity descent on `Nat` that `p * p = 2 * ((suc d) * (suc d))` has no natural solution, deriving `csqrt2_irrational : evidence Irrational csqrt2` from `csqrt2_sq : evidence EqCReal (cmul csqrt2 csqrt2) ctwo` without postulating the irrationality of `sqrt(2)`. Together with `cpow` (`cpow_two`, `cpow_mul`) and `RatProp` (`rat_to`, `rat_from`, reflecting `spec` `Rational` across `LEM`'s non-erased binder), the book proves the classical irrational-power theorem:
+`csqrt2_sq : evidence EqCReal (cmul csqrt2 csqrt2) ctwo` is proved directly from the ordered-field and `lub` axioms, and `no_sqrt2_nat` proves constructively by 2-adic parity descent on `Nat` that `p * p = 2 * ((suc d) * (suc d))` has no natural solution, deriving `csqrt2_irrational : evidence Irrational csqrt2` without postulating `sqrt(2)`'s square or irrationality. Together with `cpow` (`cpow_two`, `cpow_mul`) and `RatProp` (`rat_to`, `rat_from`, reflecting `spec` `Rational` across `LEM`'s non-erased binder), the book proves the classical irrational-power theorem:
 
 ```
 def IrrationalPower : spec Type :=

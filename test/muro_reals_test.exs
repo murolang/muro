@@ -21,6 +21,13 @@ defmodule Muro.RealsTest do
              &(String.starts_with?(&1, "irrational_power:") and &1 =~ "real-class.lub")
            )
 
+    assert Enum.any?(
+             lines,
+             &(String.starts_with?(&1, "csqrt2_sq:") and &1 =~ "real-class.lub")
+           )
+
+    refute Enum.any?(lines, &(&1 =~ "real-class.csqrt2_sq"))
+
     assert Enum.any?(lines, &(String.starts_with?(&1, "sub-agree:") and &1 =~ "real-class.embed"))
 
     assert Enum.any?(
