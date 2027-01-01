@@ -550,7 +550,7 @@ defmodule Muro.Ast.Visibility do
   end
 
   defp check_session_proto({:case, scrut, arms}, bound, hidden) when is_list(arms) do
-    with :ok <- check_case_scrut(scrut, hidden) do
+    with :ok <- check_case_scrut(scrut, bound, hidden) do
       check_all(arms, fn {label, proto} ->
         with :ok <- check_opt_ref(label, hidden) do
           check_session_proto(proto, bound, hidden)
@@ -563,12 +563,38 @@ defmodule Muro.Ast.Visibility do
     raise ArgumentError, "Muro.Ast.Visibility: unhandled session protocol #{inspect(other)}"
   end
 
-  defp check_case_scrut({:name, _}, _hidden), do: :ok
-  defp check_case_scrut({:run, fname, _var}, hidden), do: check_ref(fname, hidden)
-  defp check_case_scrut({:run, fname, _var, _extra}, hidden), do: check_ref(fname, hidden)
+  defp check_case_scrut({:name, var}, bound, hidden) do
+    check_case_var(var, bound, hidden)
+  end
 
-  defp check_case_scrut(other, _hidden) do
+  defp check_case_scrut({:run, fname, var}, bound, hidden) do
+    with :ok <- check_ref(fname, hidden) do
+      check_case_var(var, bound, hidden)
+    end
+  end
+
+  defp check_case_scrut({:run, fname, var, extra}, bound, hidden) when is_list(extra) do
+    with :ok <- check_ref(fname, hidden),
+         :ok <- check_all(extra, &check_case_var(&1, bound, hidden)) do
+      check_case_var(var, bound, hidden)
+    end
+  end
+
+  defp check_case_scrut(other, _bound, _hidden) do
     raise ArgumentError, "Muro.Ast.Visibility: unhandled case scrutinee #{inspect(other)}"
+  end
+
+  defp check_case_var(name, bound, hidden) when is_atom(name) do
+    if MapSet.member?(bound, name), do: :ok, else: check_ref(Atom.to_string(name), hidden)
+  end
+
+  defp check_case_var(name, bound, hidden) when is_binary(name) do
+    if MapSet.member?(bound, name), do: :ok, else: check_ref(name, hidden)
+  end
+
+  defp check_case_var(other, _bound, _hidden) do
+    raise ArgumentError,
+          "Muro.Ast.Visibility: unhandled case scrutinee variable #{inspect(other)}"
   end
 
   defp check_bexp({:lit, _}, _bound, _hidden), do: :ok

@@ -2297,6 +2297,451 @@ defmodule Muro.QuotientSugarTest do
     end
   end
 
+  test "every emitted backend handles an unused Form B quotient identically to a plain file, both same-file and cross-file" do
+    quot_decl = """
+    quotient Foo : Type where
+      aFoo : Foo
+      bFoo : Foo
+      abEq : {aFoo ≡ bFoo : Foo}
+    """
+
+    app_body = """
+    def Foo_raw : run Nat := 0
+    def eq_foo_raw : evidence {Foo_raw ≡ 0 : Nat} := refl
+    """
+
+    verilog_body = """
+    def idByte : run U8 → U8 := λ (x : U8) → x
+    """
+
+    with_temp_dir("unused_form_b_all_backends", fn dir ->
+      base_q = Path.join(dir, "base_q.muro")
+      plain_same = Path.join(dir, "plain_same.muro")
+      same_file = Path.join(dir, "same_file.muro")
+      cross_file = Path.join(dir, "cross_file.muro")
+      v_plain = Path.join(dir, "v_plain.muro")
+      v_same = Path.join(dir, "v_same.muro")
+      v_cross = Path.join(dir, "v_cross.muro")
+
+      File.write!(base_q, quot_decl)
+      File.write!(plain_same, app_body)
+      File.write!(same_file, quot_decl <> "\n" <> app_body)
+      File.write!(cross_file, ~s(import "base_q.muro"\n\n) <> app_body)
+      File.write!(v_plain, verilog_body)
+      File.write!(v_same, quot_decl <> "\n" <> verilog_body)
+      File.write!(v_cross, ~s(import "base_q.muro"\n\n) <> verilog_body)
+
+      baseline = run_every_emitted_backend(plain_same, "plain_same")
+      same_res = run_every_emitted_backend(same_file, "same_file")
+      cross_res = run_every_emitted_backend(cross_file, "cross_file")
+
+      assert {:ok, "0"} = Muro.Run.eval(same_file, "Foo_raw", [])
+      assert {:ok, "0"} = Muro.Run.eval(cross_file, "Foo_raw", [])
+
+      must_succeed = [
+        :elixir,
+        :c,
+        :rust,
+        :rattle,
+        :zig,
+        :js,
+        :python,
+        :go,
+        :lean,
+        :haskell,
+        :haskell_linear,
+        :v,
+        :bend,
+        :cobol,
+        :asm,
+        :asm_skip,
+        :wgsl,
+        :otp,
+        :node,
+        :mbi,
+        :family_json,
+        :mermaid,
+        :exunit,
+        :pytest,
+        :rust_test,
+        :csharp_test,
+        :fsharp_test
+      ]
+
+      for {variant, results} <- [{"same-file", same_res}, {"cross-file", cross_res}] do
+        for {bk, res} <- results do
+          assert elem(res, 0) == elem(baseline[bk], 0),
+                 "#{variant} #{bk} status #{inspect(res)} differed from baseline #{inspect(baseline[bk])}"
+        end
+
+        for bk <- must_succeed do
+          assert elem(results[bk], 0) == :ok,
+                 "expected #{variant} #{bk} to succeed, got #{inspect(results[bk])}"
+
+          out = flatten_output(results[bk])
+
+          refute out =~ "Foo-raw" or out =~ "Foozdraw" or out =~ "aFoo",
+                 "unexpected unused quotient carrier in #{variant} #{bk} output"
+        end
+
+        for bk <- [:exunit, :pytest, :rust_test, :csharp_test, :fsharp_test] do
+          assert {:ok, %{tests: 1, skips: []}} = results[bk]
+        end
+      end
+
+      # Verilog succeeds on combinational word runs alongside unused Form B quotients.
+      for path <- [v_plain, v_same, v_cross] do
+        {:ok, book} = Load.file(path)
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        assert {:ok, vlog} = Muro.Emit.Verilog.render(erased, "id_byte", entry: path)
+        assert vlog =~ "module idByte"
+        refute vlog =~ "Foo"
+      end
+    end)
+  end
+
+  test "F32Refuse ignores internal quotient_raw data carriers while preserving genuine carriers and refusals" do
+    quot_decl = """
+    quotient Two : Type where
+      aTwo : Two
+      bTwo : Two
+      abEq : {aTwo ≡ bTwo : Two}
+    """
+
+    f32_only = """
+    def badF : run Π (+x : F32) → F32 := λ (+x : F32) → fadd x x
+    """
+
+    carried_body = """
+    data Box : Type where
+      box : Nat → Box
+
+    def badF : run Π (+x : F32) → F32 := λ (+x : F32) → fadd x x
+    """
+
+    refusing_backends = [
+      {:c, "c:machine in badF (fadd)", fn b, p -> Muro.Emit.C.render(b, "f", path: p) end},
+      {:rust, "c:machine in badF (fadd)", fn b, _p -> Muro.Emit.Rust.render(b, "f") end},
+      {:rattle, "c:machine in badF (fadd)", fn b, _p -> Muro.Emit.Rattle.render(b, "f") end},
+      {:zig, "c:machine in badF (fadd)", fn b, _p -> Muro.Emit.Zig.render(b, "f") end},
+      {:js, "c:machine in badF (fadd)", fn b, p -> Muro.Emit.JS.render(b, "f", path: p) end},
+      {:go, "go: machine in badF (fadd)", fn b, p -> Muro.Emit.Go.render(b, p) end},
+      {:lean, "lean: machine in badF (fadd)", fn b, p -> Muro.Emit.Lean.render(b, p) end},
+      {:haskell, "haskell: machine in badF (fadd)",
+       fn b, p -> Muro.Emit.Haskell.render(b, p) end},
+      {:v, "v: machine in badF (fadd)", fn b, p -> Muro.Emit.V.render(b, p) end},
+      {:cobol, "cobol: machine in badF (fadd)", fn b, p -> Muro.Emit.Cobol.render(b, p) end}
+    ]
+
+    with_temp_dir("f32_refuse_quotient_raw", fn dir ->
+      plain_p = Path.join(dir, "plain.muro")
+      same_p = Path.join(dir, "same.muro")
+      base_p = Path.join(dir, "base.muro")
+      cross_p = Path.join(dir, "cross.muro")
+      carried_p = Path.join(dir, "carried.muro")
+
+      File.write!(plain_p, f32_only)
+      File.write!(same_p, quot_decl <> "\n" <> f32_only)
+      File.write!(base_p, quot_decl)
+      File.write!(cross_p, ~s(import "base.muro"\n\n) <> f32_only)
+      File.write!(carried_p, quot_decl <> "\n" <> carried_body)
+
+      for path <- [plain_p, same_p, cross_p] do
+        {:ok, book} = Load.file(path)
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+
+        refute Muro.Emit.F32Refuse.carry?(erased)
+        refute Muro.Emit.F32Refuse.any_carried?(erased)
+        assert {:error, "c:machine in badF (fadd)"} = Muro.Emit.F32Refuse.prepare(erased, :nif)
+
+        for {bk, expected, emit_fn} <- refusing_backends do
+          assert {:error, ^expected} = emit_fn.(erased, path),
+                 "expected #{bk} on #{Path.basename(path)} to refuse with #{inspect(expected)}"
+        end
+
+        assert {:ok, "@ asm: machine in badF (fadd)\n"} = Muro.Emit.Asm.render(erased, "f")
+      end
+
+      # Genuine user `data` still carries `badF` even when a Form B quotient is also declared.
+      {:ok, carried_book} = Load.file(carried_p)
+      carried_erased = carried_book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+      assert Muro.Emit.F32Refuse.carry?(carried_erased)
+      assert {:ok, rs} = Muro.Emit.Rust.render(carried_erased, "carried")
+      assert rs =~ "// c:machine in badF (fadd)"
+      assert rs =~ "Box"
+      refute rs =~ "Twozdraw"
+    end)
+  end
+
+  test "JS clash detection runs after QuotientRaw pruning while preserving genuine clashes" do
+    quot_decl = """
+    quotient Foo : Type where
+      aFoo : Foo
+      bFoo : Foo
+      abEq : {aFoo ≡ bFoo : Foo}
+    """
+
+    with_temp_dir("js_clash_quotient_raw", fn dir ->
+      base_p = Path.join(dir, "base.muro")
+      cross_p = Path.join(dir, "cross.muro")
+      same_p = Path.join(dir, "same.muro")
+      used_clash_p = Path.join(dir, "used_clash.muro")
+
+      File.write!(base_p, quot_decl)
+      File.write!(cross_p, ~s(import "base.muro"\ndef Foo_raw : run Nat := 0\n))
+      File.write!(same_p, quot_decl <> "\ndef Foo_raw : run Nat := 0\n")
+
+      File.write!(
+        used_clash_p,
+        quot_decl <>
+          """
+          def useFoo : run Foo-raw := aFoo-raw
+          def Foo_raw : run Nat := 0
+          """
+      )
+
+      for path <- [cross_p, same_p] do
+        {:ok, book} = Load.file(path)
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        assert {:ok, mjs, dts} = Muro.Emit.JS.render(erased, "app", path: path)
+        assert mjs =~ "export function Foo_raw"
+        assert dts =~ "Foo_raw"
+        refute mjs =~ "Foo-raw"
+        refute dts =~ "Foo-raw"
+        assert {:ok, _outline} = Muro.Emit.JS.outline(erased, "app")
+      end
+
+      # When `Foo-raw` is genuinely retained by a live run, JS still reports the identifier clash.
+      {:ok, clash_book} = Load.file(used_clash_p)
+      clash_erased = clash_book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+      assert {:error, msg} = Muro.Emit.JS.render(clash_erased, "used_clash", path: used_clash_p)
+      assert msg =~ "Foo-raw and Foo_raw spell one JavaScript identifier"
+    end)
+  end
+
+  test "regression tests for Rust/Rattle glossaries, C#/F# test glossaries, C Opt hyphenated data, Asm skip, and case scrutinee visibility" do
+    # 1. Rust.glossary/1 and Rattle.glossary/1 apply F32Refuse.prepare/2 so carried F32 runs
+    #    mentioning `Two-raw` do not leave `Two-raw` in glossary types or constructors.
+    with_temp_muro(
+      "glossary_carried_f32",
+      """
+      quotient Two : Type where
+        aTwo : Two
+        bTwo : Two
+        abEq : {aTwo ≡ bTwo : Two}
+
+      data Box : Type where
+        box : Nat → Box
+
+      def f32UseRaw : run Π (+x : F32) → Two-raw → F32 :=
+        λ (+x : F32) → λ (_ : Two-raw) → fadd x x
+
+      def mkBox : run Nat → Box := λ (n : Nat) → box n
+      """,
+      fn path ->
+        {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+        erased = Muro.Grade.erase_book(emitted)
+
+        rs_gloss = Muro.Emit.Rust.glossary(erased)
+        rt_gloss = Muro.Emit.Rattle.glossary(erased)
+
+        refute Map.has_key?(rs_gloss.types, "Two-raw")
+        refute Map.has_key?(rs_gloss.ctor_fns, {"Two-raw", "aTwo-raw"})
+        assert Map.has_key?(rs_gloss.types, "Box")
+
+        refute Map.has_key?(rt_gloss.types, "Two-raw")
+        refute Map.has_key?(rt_gloss.ctor_fns, {"Two-raw", "aTwo-raw"})
+        assert Map.has_key?(rt_gloss.types, "Box")
+
+        assert {:ok, rs} = Muro.Emit.Rust.render(erased, "glossary_carried_f32")
+        assert {:ok, rt} = Muro.Emit.Rattle.render(erased, "glossary_carried_f32")
+        refute rs =~ "Twozdraw"
+        refute rt =~ "Twozdraw"
+      end
+    )
+
+    # 2. CSharpTest.glossary/1 and FSharpTest.glossary/1 prune unused quotient_raw carriers so
+    #    `aFoo-raw` does not claim `aFoo_raw` and rename user constructors to `aFoo_raw_2`.
+    with_temp_muro(
+      "dotnet_unused_quot_clash",
+      """
+      quotient Foo : Type where
+        aFoo : Foo
+        bFoo : Foo
+        abEq : {aFoo ≡ bFoo : Foo}
+
+      data Bar : Type where
+        aFoo_raw : Bar
+
+      def mkBar : run Bar := aFoo_raw
+      def eqBar : evidence {mkBar ≡ aFoo_raw : Bar} := refl
+      """,
+      fn path ->
+        assert {:ok, %{source: cs, tests: 1, skips: []}} = Muro.emit_csharp_test(path)
+        assert cs =~ "aFoo_raw"
+        refute cs =~ "aFoo_raw_2"
+
+        assert {:ok, %{source: fs, tests: 1, skips: []}} = Muro.emit_fsharp_test(path)
+        assert fs =~ "aFoo_raw"
+        refute fs =~ "aFoo_raw_2"
+      end
+    )
+
+    # 3. C backend handles `Opt` of hyphenated data payloads (both enum and boxed Form B carriers).
+    with_temp_muro(
+      "c_opt_hyphenated_data",
+      """
+      quotient Two : Type where
+        aTwo : Two
+        bTwo : Two
+        abEq : {aTwo ≡ bTwo : Two}
+
+      quotient Wrap : Type where
+        mkWrap : Nat → Wrap
+        wrapEq : Π (x : Nat) → {mkWrap x ≡ mkWrap x : Wrap}
+
+      def mkOptEnum : run Opt Two-raw := wsome aTwo-raw
+      def mkOptBox : run Opt Wrap-raw := wsome (mkWrap-raw 3)
+      """,
+      fn path ->
+        {:ok, book} = Load.file(path)
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        assert {:ok, {header, source}} = Muro.Emit.C.render(erased, "c_opt_hyphenated_data")
+        assert header =~ "struct muro__opt_d_Twozdraw"
+        assert header =~ "MURO__OPT_D_TWOZDRAW"
+        assert header =~ "struct muro__opt_d_Wrapzdraw"
+        assert header =~ "MURO__OPT_D_WRAPZDRAW"
+        assert source =~ "muro__opt_d_Twozdraw mkOptEnum("
+        assert source =~ "muro__opt_d_Wrapzdraw mkOptBox("
+      end
+    )
+
+    # 4. Asm `skip_unsupported: true` propagates pruned book from `decide/3` to `compile_kept`.
+    with_temp_muro(
+      "asm_skip_unused_quot",
+      """
+      quotient Two : Type where
+        aTwo : Two
+        bTwo : Two
+        abEq : {aTwo ≡ bTwo : Two}
+
+      def good : run Nat → Nat := λ (n : Nat) → suc n
+      def badStr : run String := "hello"
+      """,
+      fn path ->
+        {:ok, book} = Load.file(path)
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        assert {:ok, asm_src} = Muro.Emit.Asm.render(erased, "asm_skip", skip_unsupported: true)
+        assert asm_src =~ "good"
+        refute asm_src =~ "Two"
+
+        assert {:ok, {[], []}} =
+                 Muro.Emit.Asm.session_layout(erased, "asm_skip", skip_unsupported: true)
+      end
+    )
+
+    # 5. `Muro.Ast.Visibility.check_case_scrut` checks unbound scrutinee atoms (`:name`,
+    #    1-arg `:run`, multi-arg `:run`) against hidden cross-file quotient internals while
+    #    allowing local binder shadowing.
+    with_temp_dir("visibility_case_scrut", fn dir ->
+      base_p = Path.join(dir, "base.muro")
+
+      File.write!(
+        base_p,
+        """
+        quotient Two : Type where
+          aTwo : Two
+          bTwo : Two
+          abEq : {aTwo ≡ bTwo : Two}
+        """
+      )
+
+      scrut_probes = [
+        {"case_name",
+         """
+         import "base.muro"
+         data Flag : Type where
+           f0 : Flag
+           f1 : Flag
+
+         session S := send (x : Flag) (case aTwo-raw | f0 => end | f1 => end)
+         """},
+        {"case_run_one",
+         """
+         import "base.muro"
+         data Flag : Type where
+           f0 : Flag
+           f1 : Flag
+
+         def idFlag : run Flag → Flag := λ (x : Flag) → x
+         session S := send (x : Flag) (case (idFlag aTwo-raw) | f0 => end | f1 => end)
+         """},
+        {"case_run_multi_extra",
+         """
+         import "base.muro"
+         data Flag : Type where
+           f0 : Flag
+           f1 : Flag
+
+         def pickFlag : run Flag → Flag → Flag := λ (a : Flag) → λ (_ : Flag) → a
+         session S := send (x : Flag) (case (pickFlag aTwo-raw x) | f0 => end | f1 => end)
+         """},
+        {"case_run_multi_last",
+         """
+         import "base.muro"
+         data Flag : Type where
+           f0 : Flag
+           f1 : Flag
+
+         def pickFlag : run Flag → Flag → Flag := λ (a : Flag) → λ (_ : Flag) → a
+         session S := send (x : Flag) (case (pickFlag x aTwo-raw) | f0 => end | f1 => end)
+         """}
+      ]
+
+      for {label, src} <- scrut_probes do
+        p = Path.join(dir, "#{label}.muro")
+        File.write!(p, src)
+        assert {:error, msg} = Load.file(p), "expected #{label} to be refused"
+
+        assert msg =~ "aTwo-raw is internal to the file that declares its quotient",
+               "expected central visibility error for #{label}, got: #{inspect(msg)}"
+      end
+
+      # Local binder shadowing `aTwo-raw` in a session `case` scrutinee remains allowed.
+      shadow_p = Path.join(dir, "case_shadow.muro")
+
+      File.write!(
+        shadow_p,
+        """
+        import "base.muro"
+        data Flag : Type where
+          f0 : Flag
+          f1 : Flag
+
+        def idFlag : run Flag → Flag := λ (x : Flag) → x
+        session S := send (aTwo-raw : Flag) (case (idFlag aTwo-raw) | f0 => end | f1 => end)
+        """
+      )
+
+      assert {:ok, _} = Load.file(shadow_p)
+    end)
+  end
+
+  defp run_every_emitted_backend(path, stem) do
+    {:ok, book} = Load.file(path)
+    emitted = Prelude.for_emit(book)
+    erased = Muro.Grade.erase_book(emitted)
+
+    run_all_backends(path, stem)
+    |> Map.merge(%{
+      asm_skip: Muro.Emit.Asm.render(erased, stem, skip_unsupported: true),
+      family_json: Muro.emit_family_json(path),
+      mermaid: Muro.emit_mermaid(path),
+      pytest_checker: Muro.emit_pytest_checker(path)
+    })
+  end
+
   defp run_all_backends(path, stem) do
     {:ok, book} = Load.file(path)
     emitted = Prelude.for_emit(book)

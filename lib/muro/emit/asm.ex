@@ -781,7 +781,7 @@ defmodule Muro.Emit.Asm do
           other -> other
         end
 
-      {:ok, %{kept: kept, skips: skips, proto?: proto?, heap?: heap?}} ->
+      {:ok, %{book: book, kept: kept, skips: skips, proto?: proto?, heap?: heap?}} ->
         case compile_kept(book, kept, stem, mode, proto?, heap?) do
           {:ok, source} ->
             source = source |> apply_prefix(prefix) |> insert_skips(skips)
@@ -804,7 +804,7 @@ defmodule Muro.Emit.Asm do
           {:ok, {prefix_layouts(kept, prefix), omitted}}
         end
 
-      {:ok, %{kept: kept, proto?: proto?}} ->
+      {:ok, %{book: book, kept: kept, proto?: proto?}} ->
         names = names_of(book, kept)
         used = MapSet.new(@runtime ++ Map.values(names))
         {plans, omitted} = AsmSession.layout(book, stem <> ".muro", kept, names, used, proto?)
@@ -853,10 +853,13 @@ defmodule Muro.Emit.Asm do
                 err
 
               nil ->
+                pruned = Muro.Emit.QuotientRaw.prune(book, funs: kept)
+
                 {:ok,
                  %{
+                   book: pruned,
                    kept: kept,
-                   skips: ordered_skips(book, funs, skipped),
+                   skips: ordered_skips(pruned, funs, skipped),
                    proto?: proto?,
                    heap?: heap?
                  }}

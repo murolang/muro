@@ -141,13 +141,25 @@ defmodule Muro.Emit.Rust do
   def glossary(book) when is_list(book) do
     book =
       if Muro.Emit.QuotientRaw.any_raw?(book) do
-        gfold2_plans = Muro.Emit.Gfold2.plans(book)
-        erased = book |> Muro.Grade.erase_book() |> Muro.Emit.Gfold2.filter_book(gfold2_plans)
-        Muro.Emit.QuotientRaw.prune_for_ir(erased, refuse_f32: true, gfold2: gfold2_plans)
+        erased = Muro.Grade.erase_book(book)
+        gfold2_plans = Muro.Emit.Gfold2.plans(erased)
+
+        kept =
+          case Muro.Emit.F32Refuse.prepare(erased, :rust) do
+            {:ok, kept, _notes} -> kept
+            {:error, _} -> erased
+          end
+
+        kept = Muro.Emit.Gfold2.filter_book(kept, gfold2_plans)
+        Muro.Emit.QuotientRaw.prune_for_ir(kept, refuse_f32: true, gfold2: gfold2_plans)
       else
         book
       end
 
+    build_glossary(book)
+  end
+
+  defp build_glossary(book) do
     spell = &spell/1
     {types, taken} = type_names(book, MapSet.new(), spell)
     {ctor_fns, taken} = ctor_fn_names(book, taken, spell)
@@ -358,7 +370,7 @@ defmodule Muro.Emit.Rust do
     with {:ok, groups, step_map} <- Emit.partition_funs(funs, Emit.run_defs(book)) do
       user_funs = Enum.map(groups, fn {fun, _} -> fun end)
       steps = Enum.flat_map(groups, fn {_fun, ss} -> ss end)
-      gloss = glossary(book)
+      gloss = build_glossary(book)
       {step_names, taken} = name_steps(steps, gloss.taken)
       borrows = borrow_sets(user_funs)
       {ref_names, taken} = name_refs(user_funs, borrows, gloss.names, taken)

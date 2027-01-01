@@ -228,9 +228,10 @@ defmodule Muro.Emit.JS do
          {:ok, crosses} <- Host.crosses(book),
          :ok <- refuse_run_session(book),
          {:ok, image} <- Session.prepare(book, path, opts),
-         :ok <- clash_book(book, image),
+         :ok <- clash_book(book, image, ignore_raw: true),
          {:ok, funs} <- elaborate_named(book, gfold2_plans),
          book = Muro.Emit.QuotientRaw.prune(book, funs: funs),
+         :ok <- clash_book(book, image),
          {:ok, groups, _} <- Emit.partition_funs(funs, Emit.run_defs(book)) do
       h = helper_map()
       taken = MapSet.new(Map.values(h))
@@ -3553,11 +3554,14 @@ defmodule Muro.Emit.JS do
 
   # An omitted session does not claim its spelling. A stepper does,
   # in book order, the same way a run does.
-  defp clash_book(book, image) do
+  defp clash_book(book, image, opts \\ []) do
+    ignore_raw? = Keyword.get(opts, :ignore_raw, false)
     emitted = emitted_sessions(image)
 
     book
-    |> Enum.flat_map(fn entry -> spell_entry(entry) ++ session_spell(entry, emitted) end)
+    |> Enum.flat_map(fn entry ->
+      spell_entry(entry, ignore_raw?) ++ session_spell(entry, emitted)
+    end)
     |> clash_seen(%{})
   end
 
@@ -3573,11 +3577,13 @@ defmodule Muro.Emit.JS do
 
   defp session_spell(_entry, _emitted), do: []
 
-  defp spell_entry(%{kind: :data, name: name} = entry) when is_binary(name) do
+  defp spell_entry(%{kind: :data, quotient_raw: true}, true), do: []
+
+  defp spell_entry(%{kind: :data, name: name} = entry, _ignore_raw?) when is_binary(name) do
     [{entry, type_spell(name)}]
   end
 
-  defp spell_entry(%{name: name} = entry) when is_binary(name) do
+  defp spell_entry(%{name: name} = entry, _ignore_raw?) when is_binary(name) do
     kind = Map.get(entry, :kind, :def)
 
     if kind == :def and Map.get(entry, :mode) == :run do
@@ -3587,7 +3593,7 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp spell_entry(_entry), do: []
+  defp spell_entry(_entry, _ignore_raw?), do: []
 
   defp clash_seen([], _seen), do: :ok
 
