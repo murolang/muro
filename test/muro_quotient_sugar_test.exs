@@ -595,6 +595,55 @@ defmodule Muro.QuotientSugarTest do
                "expected #{label} error to name #{expected_name}, got: #{inspect(msg)}"
       end
 
+      # Per-declaration diagnostic isolation in `Load.survey` (`muro check --json`) and LSP:
+      # healthy sibling definitions stay `proved`, the offending declaration is `failed` with
+      # an exact LSP range (not 0:0), and cross-file hover/definition refuses hidden names.
+      iso_path = Path.join(dir, "survey_isolation.muro")
+
+      File.write!(iso_path, """
+      import "base.muro"
+
+      def healthyRun : run Nat := 42
+
+      def sneakMatch : run Nat :=
+        match mkRaw motive (λ _ → Nat)
+          | aTwo-raw => 0
+          | bTwo-raw => 1
+      """)
+
+      assert {:ok, iso_survey} = Load.survey(iso_path)
+      assert iso_survey.checked == true
+      iso_report = Report.document([iso_survey], "0.29.60")
+      [iso_file_doc] = iso_report["files"]
+      iso_defs = Map.new(iso_file_doc["definitions"], &{&1["name"], &1})
+      assert iso_defs["healthyRun"]["status"] == "proved"
+      assert iso_defs["sneakMatch"]["status"] == "failed"
+      assert hd(iso_defs["sneakMatch"]["messages"])["text"] =~ "aTwo-raw is internal"
+
+      iso_src = File.read!(iso_path)
+      iso_an = Analyze.analyze(iso_path, iso_src)
+      assert [lsp_diag] = iso_an.diagnostics
+      assert lsp_diag["range"]["start"]["line"] == 4
+      assert lsp_diag["message"] =~ "sneakMatch: aTwo-raw is internal"
+
+      {atwo_raw_off, _} = :binary.match(iso_src, "aTwo-raw")
+      atwo_raw_pos = Position.byte_to_lsp(iso_src, atwo_raw_off, iso_an.encoding)
+      assert Analyze.hover(iso_an, atwo_raw_pos) == nil
+      assert Analyze.definition(iso_an, atwo_raw_pos) == nil
+
+      # Even inside the defining file, `doc` refuses `quotient_internal` helpers omitted from `definitions`.
+      own_doc_path = Path.join(dir, "own_doc.muro")
+
+      File.write!(own_doc_path, """
+      quotient LocalQ : Type where
+        lpt : LocalQ
+
+      doc LocalQ--eval "internal helper"
+      """)
+
+      assert {:error, own_doc_err} = Load.file(own_doc_path)
+      assert own_doc_err =~ "doc LocalQ--eval: not a definition in scope"
+
       # Exhaustiveness: unknown declaration kinds or AST forms raise instead of bypassing.
       hidden = MapSet.new(["Two-raw", "aTwo-raw"])
 
@@ -1117,6 +1166,10 @@ defmodule Muro.QuotientSugarTest do
           | 0 => 0
           | suc quotient => plus quotient 1
 
+    def multiLineAppQuot : run (Nat → Nat) → Nat → Nat :=
+      λ (f : Nat → Nat) → λ (quotient : Nat) → f
+        quotient
+
     def EqN : spec Nat → Nat → Type := λ (a : Nat) → λ (b : Nat) → {a ≡ b : Nat}
     quotient Q1 := Nat / EqN
     quotient Q2 : Type where
@@ -1130,6 +1183,33 @@ defmodule Muro.QuotientSugarTest do
       assert {:ok, "3"} = Muro.Run.eval(path, "addQuotGlobalR", [])
       assert {:ok, "4"} = Muro.Run.eval(path, "matchQuot", ["4"])
     end)
+
+    with_temp_muro(
+      "quotient_ctor_compat",
+      """
+      data QuotBox : Type where
+        quotient : QuotBox
+
+      quotient QAfterCtor : Type where
+        qac : QAfterCtor
+      """,
+      fn path ->
+        assert {:ok, _} = Load.file(path)
+      end
+    )
+
+    with_temp_muro(
+      "quotient_payload_compat",
+      """
+      data quotient : Type where
+        mkQuotPayload : Nat → quotient
+
+      session sendQuotType := send quotient end
+      """,
+      fn path ->
+        assert {:ok, _} = Load.file(path)
+      end
+    )
   end
 
   test "quotient_algebra.muro emits cleanly with zero Form B raw carrier residue across every backend" do
@@ -1658,7 +1738,7 @@ defmodule Muro.QuotientSugarTest do
              "word" => "quotient",
              "kind" => "declaration",
              "lexer" => true,
-             "contexts" => ["book-entry", "declaration"]
+             "contexts" => ["declaration"]
            }
 
     assert "/" in Words.symbolic_operators()
@@ -1790,6 +1870,16 @@ defmodule Muro.QuotientSugarTest do
     refute Map.has_key?(defs_by_name, "BagH-ind")
     refute Map.has_key?(defs_by_name, "BagH-indPath")
     refute Map.has_key?(defs_by_name, "CMon--eval")
+
+    # Explorer graph omits `quotient_internal` nodes while keeping public quotient nodes and edges.
+    {:ok, qa_book} = Load.file(path)
+    graph = Muro.Explore.graph(qa_book)
+    graph_names = MapSet.new(graph.nodes, & &1.name)
+    assert MapSet.member?(graph_names, "Mod2")
+    assert MapSet.member?(graph_names, "BagH")
+    assert MapSet.member?(graph_names, "CMon")
+    assert MapSet.member?(graph_names, "CMon-rec")
+    refute Enum.any?(graph_names, &(String.contains?(&1, "--") or String.ends_with?(&1, "-raw")))
   end
 
   test "every emitted backend and Muro.Run.eval handle higher-kinded cyclic specs, (0, ω) proofs, and deep closed specs without crashes or dropped carriers" do

@@ -989,11 +989,18 @@ defmodule Muro.Lsp.Analyze do
   # -- Global name lookup ----------------------------------------------------
 
   defp lookup_global(name, tok_span, analysis) do
-    case find_decl_or_ctor(analysis.all_decls, name) do
+    visible = Enum.filter(analysis.all_decls, &visible_global_decl?(&1, analysis))
+
+    case find_decl_or_ctor(visible, name) do
       {:decl, decl} -> {:decl, decl, tok_span}
       {:ctor, data_decl, ctor} -> {:ctor, data_decl, ctor, tok_span}
       nil -> nil
     end
+  end
+
+  defp visible_global_decl?(d, analysis) do
+    not (Map.get(d, :quotient_internal, false) and
+           Map.get(d, :file) not in [nil, analysis.path])
   end
 
   defp find_decl_or_ctor(decls, name) do

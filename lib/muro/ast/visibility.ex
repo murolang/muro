@@ -32,14 +32,54 @@ defmodule Muro.Ast.Visibility do
 
             {:error, name} ->
               prefix = Print.loc_prefix(Map.get(d, :loc))
+              label = decl_label(d)
 
               {:halt,
-               {:error, "#{prefix}#{name} is internal to the file that declares its quotient"}}
+               {:error,
+                "#{prefix}#{label}#{name} is internal to the file that declares its quotient"}}
           end
         end
       end)
     end
   end
+
+  @doc """
+  Collect per-entry cross-file visibility errors across a stripped book (`:doc`
+  clauses already removed), keyed by 0-based book index:
+  `%{idx => "<name> is internal to the file that declares its quotient"}`.
+  """
+  def collect_book(book) when is_list(book) do
+    internals = Ast.internal_files(book)
+
+    if internals == %{} do
+      %{}
+    else
+      book
+      |> Enum.with_index()
+      |> Enum.reduce(%{}, fn {d, idx}, acc ->
+        hidden = Ast.hidden_internal_names(internals, Map.get(d, :file))
+
+        if MapSet.size(hidden) == 0 do
+          acc
+        else
+          case check_decl(d, hidden) do
+            :ok ->
+              acc
+
+            {:error, name} ->
+              Map.put(acc, idx, "#{name} is internal to the file that declares its quotient")
+          end
+        end
+      end)
+    end
+  end
+
+  @doc false
+  def decl_label(%{kind: :repr, name: name}) when is_binary(name), do: "repr #{name}: "
+  def decl_label(%{kind: :contract, family: fam}) when is_binary(fam), do: "contract #{fam}: "
+  def decl_label(%{kind: :doc, name: name}) when is_binary(name), do: "doc #{name}: "
+  def decl_label(%{name: name}) when is_binary(name), do: "#{name}: "
+  def decl_label(_), do: ""
 
   @doc """
   Check a single declaration `d` against the `hidden` set of quotient-internal
@@ -735,7 +775,8 @@ defmodule Muro.Ast.Visibility do
   defp check_formula(b, _bound, _hidden) when is_boolean(b), do: :ok
 
   defp check_formula({tag, _role}, _bound, _hidden)
-       when tag in [:empty, :full, :done, :stopped, :dead, :member], do: :ok
+       when tag in [:empty, :full, :done, :stopped, :dead, :member],
+       do: :ok
 
   defp check_formula({tag, step}, _bound, hidden) when tag in [:opened_once, :resolved_once],
     do: check_ref(step, hidden)

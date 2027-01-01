@@ -3171,7 +3171,7 @@ defmodule Muro.Parser do
     s = skip(s)
 
     unboxed_data?(s) or doc_clause_start?(s) or word_kw?(s, "def") or word_kw?(s, "data") or
-      word_kw?(s, "quotient") or
+      quotient_entry?(s) or
       word_kw?(s, "param") or word_kw?(s, "import") or word_kw?(s, "session") or
       word_kw?(s, "conform") or nu_start?(s) or place_entry?(s) or scheme_entry?(s) or
       move_entry?(s) or endpoint_entry?(s) or read_entry?(s) or meet_entry?(s) or
@@ -3444,8 +3444,8 @@ defmodule Muro.Parser do
     unboxed_data?(s) or doc_clause_start?(s) or Enum.any?(Words.book_words(), &word_kw?(s, &1)) or
       nu_start?(s) or place_entry?(s) or scheme_entry?(s) or move_entry?(s) or
       endpoint_entry?(s) or read_entry?(s) or meet_entry?(s) or temporal_entry?(s) or
-      family_entry?(s) or contract_entry?(s) or talk_start?(s) or choreography_start?(s) or
-      seat_start?(s) or link_start?(s) or repr_start?(s)
+      family_entry?(s) or contract_entry?(s) or quotient_entry?(s) or talk_start?(s) or
+      choreography_start?(s) or seat_start?(s) or link_start?(s) or repr_start?(s)
   end
 
   defp parse_talk_term(s) do
@@ -5206,6 +5206,32 @@ defmodule Muro.Parser do
   end
 
   defp quotient_start?(s), do: word_kw?(s, "quotient")
+
+  # `quotient name (p : P) ... :=` or `quotient name (p : P) ... :` is a
+  # book entry. `def quotient`, `quotient : Box`, and a multi-line argument
+  # `f\n  quotient` are not.
+  defp quotient_entry?(s) do
+    if word_kw?(s, "quotient") do
+      rest = s |> after_kw("quotient") |> skip()
+
+      case ident(rest) do
+        {:ok, _, rest} ->
+          case parse_param_binders(skip(rest)) do
+            {:ok, _, rest} ->
+              rest = skip(rest)
+              has_prefix?(rest, ":") and not has_prefix?(rest, "::")
+
+            _ ->
+              false
+          end
+
+        _ ->
+          false
+      end
+    else
+      false
+    end
+  end
 
   # Two surface quotient presentations:
   #   Form A: `quotient Name (p1 : P1) ... := Carrier / Rel`

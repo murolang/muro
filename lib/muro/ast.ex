@@ -948,10 +948,20 @@ defmodule Muro.Ast do
   """
   def book_to_db(book, opts \\ []) when is_list(book) and is_list(opts) do
     book = Muro.Doc.strip(book)
+    params_mode = Keyword.get(opts, :params, :closed)
 
-    with :ok <- unique_names(book),
-         :ok <- Muro.Ast.Visibility.check_book(book) do
-      book_to_db_entries(book, Keyword.get(opts, :params, :closed))
+    case Keyword.get(opts, :hidden, :refuse) do
+      :collect ->
+        with :ok <- unique_names(book),
+             {:ok, db} <- book_to_db_entries(book, params_mode, false) do
+          {:ok, db, Muro.Ast.Visibility.collect_book(book)}
+        end
+
+      _ ->
+        with :ok <- unique_names(book),
+             :ok <- Muro.Ast.Visibility.check_book(book) do
+          book_to_db_entries(book, params_mode, true)
+        end
     end
   end
 
@@ -962,12 +972,12 @@ defmodule Muro.Ast do
 
   defp drop_rule_docs(d), do: d
 
-  defp book_to_db_entries(book, params_mode) do
+  defp book_to_db_entries(book, params_mode, enforce_hidden?) do
     base_scope = book_scope(book)
-    internals = internal_files(book)
+    internals = if enforce_hidden?, do: internal_files(book), else: %{}
 
     Enum.reduce_while(book, {:ok, []}, fn d, {:ok, acc} ->
-      scope = scope_for(base_scope, d, internals)
+      scope = if enforce_hidden?, do: scope_for(base_scope, d, internals), else: base_scope
 
       result =
         cond do

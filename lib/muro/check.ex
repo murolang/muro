@@ -7844,7 +7844,7 @@ defmodule Muro.Check do
     db_opts = if Keyword.get(opts, :params) == :open, do: [params: :open], else: []
     doc_items = Muro.Doc.failures_at(named_book)
 
-    case Ast.book_to_db(named_book, db_opts) do
+    case Ast.book_to_db(named_book, [{:hidden, :collect} | db_opts]) do
       {:error, message} ->
         if doc_items == [] do
           {:error, message}
@@ -7853,7 +7853,7 @@ defmodule Muro.Check do
           {:failures, order_failures(errors, doc_items)}
         end
 
-      {:ok, book} ->
+      {:ok, book, hidden_errors} ->
         indexed = Enum.with_index(book)
 
         {late, defs} =
@@ -7872,11 +7872,15 @@ defmodule Muro.Check do
         # task exits. The table is unnamed (`named_table` is not set), so
         # two `check_sig` calls in the same VM do not clash.
         def_slots =
-          with_fold_memo(book, fn memo -> check_def_slots(book, defs, fuel, comps, memo) end)
+          with_fold_memo(book, fn memo ->
+            check_def_slots(book, defs, fuel, comps, memo, hidden_errors)
+          end)
 
         meetings = recorded_meetings(defs, def_slots)
-        temp_slots = temporal_slots(book, temps, meetings)
-        {fam_slots, verdicts} = family_slots(book, fams, temps, meetings, judge?(opts))
+        temp_slots = temporal_slots(book, temps, meetings, hidden_errors)
+
+        {fam_slots, verdicts} =
+          family_slots(book, fams, temps, meetings, judge?(opts), hidden_errors)
 
         slots =
           (def_slots ++ temp_slots ++ fam_slots)
@@ -8024,9 +8028,9 @@ defmodule Muro.Check do
   # that many times, so a book of independent definitions checked in
   # quadratic time. A group checks in book order, on one copy of the book,
   # and the results are joined in that same order.
-  defp check_def_slots(_book, [], _fuel, _comps, _memo), do: []
+  defp check_def_slots(_book, [], _fuel, _comps, _memo, _hidden_errors), do: []
 
-  defp check_def_slots(book, defs, fuel, comps, memo) do
+  defp check_def_slots(book, defs, fuel, comps, memo, hidden_errors) do
     chunks = def_chunks(defs)
 
     chunks
@@ -8036,7 +8040,15 @@ defmodule Muro.Check do
         Process.put(@memo_key, {:for, book, memo})
 
         for {d, i} <- chunk do
-          {i, check_def(book, d, fuel)}
+          case Map.fetch(hidden_errors, i) do
+            {:ok, msg} ->
+              {i,
+               {:error,
+                "#{Print.loc_prefix(Map.get(d, :loc))}#{Muro.Ast.Visibility.decl_label(d)}#{msg}"}}
+
+            :error ->
+              {i, check_def(book, d, fuel)}
+          end
         end
       end,
       ordered: true,
@@ -8073,13 +8085,14 @@ defmodule Muro.Check do
     |> Map.new()
   end
 
-  defp temporal_slots(_book, [], _meetings), do: []
+  defp temporal_slots(_book, [], _meetings, _hidden_errors), do: []
 
-  defp temporal_slots(book, temps, meetings) do
+  defp temporal_slots(book, temps, meetings, hidden_errors) do
     over_meet = Enum.reject(temps, fn {%{meeting: meeting}, _i} -> find_family(book, meeting) end)
 
     prepared =
       over_meet
+      |> Enum.reject(fn {_d, i} -> Map.has_key?(hidden_errors, i) end)
       |> Enum.map(fn {%{meeting: meeting}, _i} -> meeting end)
       |> Enum.uniq()
       |> Map.new(fn name ->
@@ -8089,15 +8102,21 @@ defmodule Muro.Check do
     meet_slots =
       Enum.map(over_meet, fn {d, i} ->
         outcome =
-          case relies_status(book, d) do
-            :ok ->
-              temporal_report(
-                d,
-                Muro.Temporal.judge_prepared(book, d, Map.fetch!(prepared, d.meeting))
-              )
-
-            {:error, msg} ->
+          case Map.fetch(hidden_errors, i) do
+            {:ok, msg} ->
               temporal_report(d, {:error, msg})
+
+            :error ->
+              case relies_status(book, d) do
+                :ok ->
+                  temporal_report(
+                    d,
+                    Muro.Temporal.judge_prepared(book, d, Map.fetch!(prepared, d.meeting))
+                  )
+
+                {:error, msg} ->
+                  temporal_report(d, {:error, msg})
+              end
           end
 
         {i, outcome}
@@ -8109,20 +8128,21 @@ defmodule Muro.Check do
   # One search for every well-formed formula on this family. The
   # formulas are walked first. An ill-formed formula does not build
   # the graph. `eventually` and `leads_to` read the same search.
-  defp family_prep(book, family, :ok, decls) do
+  defp family_prep(book, family, :ok, decls, hidden_errors) do
     if Muro.Family.Graph.search_mode() == :cone do
       Muro.Family.Graph.cone_prep(book, family)
     else
-      full_prep(book, family, decls)
+      full_prep(book, family, decls, hidden_errors)
     end
   end
 
-  defp family_prep(_book, _family, _status, _decls), do: :skip
+  defp family_prep(_book, _family, _status, _decls, _hidden_errors), do: :skip
 
-  defp full_prep(book, family, decls) do
+  defp full_prep(book, family, decls, hidden_errors) do
     formulas =
-      for {%{meeting: name, formula: formula} = d, _i} <- decls,
+      for {%{meeting: name, formula: formula} = d, i} <- decls,
           name == family.name,
+          not Map.has_key?(hidden_errors, i),
           relies_status(book, d) == :ok,
           do: formula
 
@@ -8139,7 +8159,7 @@ defmodule Muro.Check do
   # a book holds one family graph at a time. `judge?` false is
   # `muro emit --backend family-json --no-judge`: a formula is walked
   # and not decided, and the obligation is not searched.
-  defp family_slots(book, fams, temps, meetings, judge?) do
+  defp family_slots(book, fams, temps, meetings, judge?, hidden_errors) do
     by_family =
       temps
       |> Enum.flat_map(fn {%{meeting: name}, _i} = slot ->
@@ -8152,7 +8172,11 @@ defmodule Muro.Check do
 
     {slots, verdicts, _done} =
       Enum.reduce(fams, {[], %{}, MapSet.new()}, fn {d, i}, {slots, verdicts, done} ->
-        status = Muro.Family.check(book, d, recorded_status(meetings, d.meeting))
+        status =
+          case Map.fetch(hidden_errors, i) do
+            {:ok, msg} -> {:error, msg}
+            :error -> Muro.Family.check(book, d, recorded_status(meetings, d.meeting))
+          end
 
         # A second declaration of one name reads the formulas once.
         decls =
@@ -8160,8 +8184,8 @@ defmodule Muro.Check do
             do: [],
             else: Map.get(by_family, d.name, [])
 
-        prep = if judge?, do: family_prep(book, d, status, decls), else: :unjudged
-        {formula_slots, found} = formula_slots(book, d, status, prep, decls)
+        prep = if judge?, do: family_prep(book, d, status, decls, hidden_errors), else: :unjudged
+        {formula_slots, found} = formula_slots(book, d, status, prep, decls, hidden_errors)
         result = if status == :ok, do: Muro.Family.discharge(book, d, prep), else: status
         slot = {i, family_report(d, result)}
         if match?({:cone, _}, prep), do: Muro.Family.Graph.cone_release(prep)
@@ -8174,12 +8198,18 @@ defmodule Muro.Check do
     {Enum.reverse(slots), verdicts}
   end
 
-  defp formula_slots(book, family, status, prep, decls) do
+  defp formula_slots(book, family, status, prep, decls, hidden_errors) do
     Enum.map_reduce(decls, %{}, fn {d, i}, found ->
       verdict =
-        case relies_status(book, d) do
-          :ok -> judge(book, family, d.formula, status, prep)
-          {:error, msg} -> {:error, msg}
+        case Map.fetch(hidden_errors, i) do
+          {:ok, msg} ->
+            {:error, msg}
+
+          :error ->
+            case relies_status(book, d) do
+              :ok -> judge(book, family, d.formula, status, prep)
+              {:error, msg} -> {:error, msg}
+            end
         end
 
       found =

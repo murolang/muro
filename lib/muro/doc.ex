@@ -181,6 +181,7 @@ defmodule Muro.Doc do
   # does an import, a param, a move, a repr, or a contract.
   defp definition?(d) do
     is_binary(Map.get(d, :name)) and
+      not Map.get(d, :quotient_internal, false) and
       Map.get(d, :kind) not in [:doc, :import, :param, :move, :repr, :contract]
   end
 
