@@ -1,7 +1,7 @@
 defmodule Muro.SynthNumericTest do
   use ExUnit.Case, async: false
 
-  alias Muro.Synth.Numeric.{Book, BookGradedFaithful, Cegar, Cegis, Features, Host}
+  alias Muro.Synth.Numeric.{Book, BookGradedFaithful, Cegar, Cegis, Features, GpuEval, Host}
   alias Muro.Synth.Procedure
   alias Muro.Synth.Procedure.Numeric
 
@@ -43,15 +43,32 @@ defmodule Muro.SynthNumericTest do
   )
 
   @faithful_swimmer_theorems ~w(
+    c-classify-box-sound
     abs-move-sound
+    abs-shell-all-actions-safe
+    abs-shell-recovery-witness
+    abs-shell-reward-sound-0
+    abs-shell-reward-sound-1
+    abs-shell-reward-sound-2
+    abs-shell-reward-sound-3
+    abs-shell-reward-sound-4
     abs-safe-reward-sound
     abs-phase-action-reward-lo
     abs-phase-action-reward-hi
+    abs-shell-action-reward-lo-0
+    abs-shell-action-reward-lo-4
+    abs-shell-action-reward-hi-0
+    abs-shell-action-reward-hi-4
     abs-safe-action-reward-lo
     abs-safe-action-reward-hi
     safe-corner-exit-witness
     c-tier-safe-le-tube
+    c-core-coast-ub-lt-cert
+    c-qTierSolve-eq
+    c-qSolve-gate
+    c-qBestMove-gate
     c-abs-bellman-fixed
+    c-absSolve-eq
     concrete-const-return-ub
     concrete-init-beats-all-const-actions
   )
@@ -797,7 +814,7 @@ defmodule Muro.SynthNumericTest do
   end
 
   @tag timeout: 240_000
-  test "Swimmer numeric synthesis regenerates examples/rl_swimmer_synth_policy.muro, checks with zero axioms, validates WGSL via naga, and catches tampering" do
+  test "Swimmer numeric synthesis regenerates examples/rl_swimmer_synth_policy.muro and checks with zero axioms" do
     assert Muro.check_file(@swimmer_base) == :ok
     assert Muro.Check.axiom_lines() == []
 
@@ -826,33 +843,48 @@ defmodule Muro.SynthNumericTest do
     assert committed =~
              "def absToQ : evidence Π (s : AbsState) → QState :=\n  λ (s : AbsState) → qcls s"
 
-    assert committed =~ "qind AbsState AbsEquiv"
+    assert committed =~ "quotIndPath AbsState AbsEquiv"
+    assert committed =~ "quotIndPath2 AbsState AbsEquiv"
+    assert committed =~ "def safe-shell-0 : evidence Box :="
+    assert committed =~ "def safe-shell-4 : evidence Box := safe-box"
 
     assert committed =~
-             "def absSafeReward : evidence Nat :=\n  reward-box-lo safe-box (mkAct tZero tZero)"
+             "def absShellReward-0 : evidence Nat :=\n  reward-box-lo safe-shell-0 (mkAct tZero tZero)"
+
+    assert committed =~
+             "def absShellReward-4 : evidence Nat :=\n  reward-box-lo safe-shell-4 (mkAct tZero tZero)"
+
+    assert committed =~ "def absSafeReward : evidence Nat :=\n  absShellReward-4"
 
     assert committed =~ "policy-at (fst (embed s)) (snd (embed s))"
     assert committed =~ "tierToQAct (absTier (absMove s a))"
     refute committed =~ "c-action-eq"
 
     # Regenerate from scratch using the general synthesizer (zero seeding).
+    # CPU-only mode keeps this non-:gpu test deterministic and independent of cold wgpu builds;
+    # live GPU-batched Swimmer synthesis and bit-exact GPU-vs-CPU parity run in the :gpu suite.
     dir = tmp("swimmer_regen")
     out = Path.join(dir, "rl_swimmer_synth_policy.muro")
 
     assert {:exit, 0, "", report} =
-             Muro.CLI.Synth.run([@swimmer_env, "--on", "numeric", "--out", out, "--json"])
+             Muro.CLI.Synth.run([@swimmer_env, "--on", "numeric", "--out", out, "--json"],
+               gpu: false
+             )
 
     payload = report |> Enum.join("\n") |> JSON.decode!()
     assert payload["status"] == "certified"
     assert payload["certificate"] == "cegar-cshrl"
-    assert payload["cegar"]["period"] == 12
-    assert payload["cegar"]["cert_rate_num"] == 65_753
+    assert payload["cegar"]["period"] == 30
+    assert payload["cegar"]["cert_rate_num"] == 65_876
     assert payload["cegar"]["cert_rate_den"] == 1
-    assert payload["cegar"]["phi_max"] == 22_900
+    assert payload["cegar"]["phi_max"] == 29_436
 
     regenerated = File.read!(out)
     assert strip_paths(regenerated) == strip_paths(committed)
+  end
 
+  @tag timeout: 180_000
+  test "Swimmer policy book emits valid WGSL via naga and erases evidence in Elixir" do
     # Validate all emitted WGSL shaders (17 Swimmer physics kernels + batchSynthPolicy + batchNextPhase) via naga.
     wgsl_dir = tmp("swimmer_wgsl")
     assert {:ok, paths} = Muro.emit_wgsl(@swimmer_pol, out: wgsl_dir)
@@ -901,10 +933,16 @@ defmodule Muro.SynthNumericTest do
     {mod, _} = Enum.find(compiled, fn {m, _} -> m == SynthSwimmerErasureTest end)
     s0 = host.mk_state.([1_048_576, 1_048_576, 1_048_576, 1_048_576, 1_048_576])
 
-    for phi <- 0..11 do
+    for phi <- 0..29 do
       assert mod.synthPolicyU32(phi) == mod.actToU32(mod.policy_at(phi, s0))
       assert mod.nextPhaseU32(phi) == mod.next_phase(phi)
     end
+  end
+
+  @tag timeout: 120_000
+  test "Swimmer numeric synthesis catches GPU and rate-bound tampering" do
+    committed = File.read!(@swimmer_pol)
+    dir = tmp("swimmer_tamper")
 
     # Tampering with synthPolicyU32 action code must be refused by Muro's checker.
     tampered_gpu = Path.join(dir, "swimmer_tampered_gpu.muro")
@@ -933,8 +971,8 @@ defmodule Muro.SynthNumericTest do
         "import \"#{Path.expand(@swimmer_env)}\""
       )
       |> String.replace(
-        "def cert-rate-num : run Nat := 65753",
-        "def cert-rate-num : run Nat := 65900"
+        "def cert-rate-num : run Nat := 65876",
+        "def cert-rate-num : run Nat := 65950"
       )
     )
 
@@ -957,13 +995,14 @@ defmodule Muro.SynthNumericTest do
         "import \"#{Path.expand(@swimmer_env)}\""
       )
       |> String.replace(
-        "def cert-rate-num : run Nat := 65753",
+        "def cert-rate-num : run Nat := 65876",
         "def cert-rate-num : run Nat := 0"
       )
     )
 
     assert {:error, msg_zero} = Muro.check_file(tampered_zero)
     assert msg_zero =~ "c-tier-safe-le-tube"
+    assert msg_zero =~ "c-core-coast-ub-lt-cert"
     assert msg_zero =~ "const-cap-lt-cert"
 
     tampered_pol = Path.join(dir, "swimmer_tampered_abspolicy.muro")
@@ -976,14 +1015,133 @@ defmodule Muro.SynthNumericTest do
         "import \"#{Path.expand(@swimmer_env)}\""
       )
       |> String.replace(
-        "| qtSafe => (mkAct tZero tZero)",
-        "| qtSafe => (mkAct tPos tZero)"
+        "| qtSafe-4 => (mkAct tZero tZero)",
+        "| qtSafe-4 => (mkAct tPos tZero)"
       )
     )
 
     assert {:error, msg_pol} = Muro.check_file(tampered_pol)
     assert msg_pol =~ "abs-homo-policy-correct"
-    assert msg_pol =~ "abs-safe-reward-sound"
+    assert msg_pol =~ "abs-shell-reward-sound-4"
+  end
+
+  @tag timeout: 60_000
+  test "GpuEval checks Muro rollout kernels via naga, extracts generic DAGs, probes cold cache safely, and locks crate staging" do
+    # 1. Checked Muro rollout kernels (zero axioms, zero holes) emit naga-valid WGSL,
+    #    and zero hand-written WGSL strings remain in lib/muro/synth/numeric/gpu_eval.ex.
+    eval_path = GpuEval.eval_kernels_path()
+    assert Muro.check_file(eval_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, parsed_eval} = Muro.Parser.parse(File.read!(eval_path))
+    refute Enum.any?(parsed_eval, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed_eval)
+
+    eval_wgsl_dir = tmp("gpu_eval_kernels_wgsl")
+    assert {:ok, eval_paths} = Muro.emit_wgsl(eval_path, out: eval_wgsl_dir)
+    eval_wgsls = Enum.filter(eval_paths, &String.ends_with?(&1, ".wgsl"))
+    eval_basenames = Enum.map(eval_wgsls, &Path.basename(&1, ".wgsl")) |> Enum.sort()
+    assert eval_basenames == Enum.sort(GpuEval.eval_kernel_names())
+    naga_validate!(eval_wgsls)
+
+    gpu_eval_src = File.read!("lib/muro/synth/numeric/gpu_eval.ex")
+    refute gpu_eval_src =~ "@compute"
+    refute gpu_eval_src =~ "@workgroup_size"
+    refute gpu_eval_src =~ "var<storage"
+    refute gpu_eval_src =~ "SHADER_"
+
+    # 2. Generic DAG extraction on 5D Swimmer (zero hardcoded kernel names or omitted dims).
+    assert {:ok, sw_host} = Host.open(@swimmer_env)
+    assert {:ok, sw_plan} = GpuEval.extract_plan(sw_host)
+    assert sw_plan.num_dims == 5
+    assert sw_plan.num_state_fields == 5
+    assert length(sw_plan.dim_to_state) == 5
+    assert length(Enum.uniq(sw_plan.dim_to_state)) == 5
+    assert length(sw_plan.env_kernels) == 14
+    assert length(sw_plan.ops) == 22
+
+    # 3. Generic DAG extraction on an independent 2D wide-reward GPU book (proving no Swimmer hardcoding).
+    dir = tmp("gpu_eval_2d")
+    book_2d = Path.join(dir, "wide_2d.muro")
+    File.write!(book_2d, Muro.Test.GpuEvalFixture.wide_2d_book())
+    assert Muro.check_file(book_2d) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, host_2d} = Host.open(book_2d)
+    assert {:ok, plan_2d} = GpuEval.extract_plan(host_2d)
+    assert plan_2d.num_dims == 2
+    assert plan_2d.num_state_fields == 2
+    assert plan_2d.dim_to_state == [0, 1]
+
+    assert Enum.sort(Enum.map(plan_2d.env_kernels, &elem(&1, 0))) ==
+             ["batchNextX0", "batchNextX1", "batchRew"]
+
+    wgsl_2d_dir = Path.join(dir, "wgsl_2d")
+    assert {:ok, paths_2d} = Muro.emit_wgsl(book_2d, out: wgsl_2d_dir)
+    naga_validate!(Enum.filter(paths_2d, &String.ends_with?(&1, ".wgsl")))
+
+    # 4. Cold-cache pre-probe skips cargo build cleanly without blocking or timing out.
+    cold_dir = tmp("gpu_eval_cold")
+    prev_shared = System.get_env("MURO_TEST_SHARED_TMP")
+
+    try do
+      System.put_env("MURO_TEST_SHARED_TMP", cold_dir)
+      t0 = System.monotonic_time(:millisecond)
+      assert :unavailable = GpuEval.open(sw_host, driver_probe: fn -> false end)
+      assert :unavailable = GpuEval.open(sw_host, build_runner: false)
+      assert :unavailable = GpuEval.open(sw_host, gpu: false)
+      elapsed_ms = System.monotonic_time(:millisecond) - t0
+      assert elapsed_ms < 5_000
+      refute File.exists?(Path.join(cold_dir, "muro_gpu_target"))
+    after
+      if prev_shared,
+        do: System.put_env("MURO_TEST_SHARED_TMP", prev_shared),
+        else: System.delete_env("MURO_TEST_SHARED_TMP")
+    end
+
+    assert {:ok, osc_host} = Host.open(@oscillator)
+    assert :unavailable = GpuEval.open(osc_host)
+
+    # 5. Concurrent crate/cache locking and atomic directory publish.
+    lock_base = Path.join(dir, "shared_crate")
+    counter = :counters.new(2, [:atomics])
+
+    tasks =
+      for _ <- 1..2 do
+        Task.async(fn ->
+          GpuEval.with_file_lock(lock_base, fn ->
+            :counters.add(counter, 1, 1)
+            active = :counters.get(counter, 1)
+            if active > :counters.get(counter, 2), do: :counters.put(counter, 2, active)
+            Process.sleep(40)
+            :counters.sub(counter, 1, 1)
+            :locked_ok
+          end)
+        end)
+      end
+
+    assert Enum.map(tasks, &Task.await(&1, 10_000)) == [:locked_ok, :locked_ok]
+    assert :counters.get(counter, 2) == 1
+
+    # Stale lock held by a dead PID is recovered automatically.
+    stale_lock = lock_base <> ".lock"
+    File.mkdir_p!(stale_lock)
+    File.write!(Path.join(stale_lock, "pid"), "99999999")
+    assert :recovered = GpuEval.with_file_lock(lock_base, fn -> :recovered end, 5_000)
+
+    # Atomic publish replaces existing target directory cleanly.
+    stage_a = Path.join(dir, "stage_a")
+    stage_b = Path.join(dir, "stage_b")
+    target = Path.join(dir, "published")
+    File.mkdir_p!(stage_a)
+    File.write!(Path.join(stage_a, "v.txt"), "v1")
+    assert :ok = GpuEval.publish_dir(stage_a, target)
+    assert File.read!(Path.join(target, "v.txt")) == "v1"
+
+    File.mkdir_p!(stage_b)
+    File.write!(Path.join(stage_b, "v.txt"), "v2")
+    assert :ok = GpuEval.publish_dir(stage_b, target)
+    assert File.read!(Path.join(target, "v.txt")) == "v2"
   end
 
   @tag timeout: 180_000
@@ -1027,7 +1185,7 @@ defmodule Muro.SynthNumericTest do
     )
 
     assert {:error, msg_pol_at} = Muro.check_file(tampered_policy_at)
-    assert msg_pol_at =~ "c-abs-move-sound-1"
+    assert msg_pol_at =~ "c-abs-move-sound-3"
     assert msg_pol_at =~ "abs-homo-policy-correct"
     assert msg_pol_at =~ "c-abs-bellman-tier"
     assert msg_pol_at =~ "synth-policy-u32-agrees-all-phases"
@@ -1129,7 +1287,7 @@ defmodule Muro.SynthNumericTest do
         assert b1 != nil and b2 != nil
 
         assert pol_src =~
-                 "reward-box-lo-sound safe-box s a h1 h2\n\ndef abs-phase-action-reward-hi : evidence"
+                 "abs-shell-action-reward-lo-0\n\ndef abs-phase-action-reward-hi : evidence"
       else
         refute Enum.any?(parsed, &(&1[:name] == "abs-phase-action-reward-hi"))
         refute Enum.any?(parsed, &(&1[:name] == "abs-safe-action-reward-hi"))

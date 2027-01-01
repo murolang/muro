@@ -1009,6 +1009,8 @@ defmodule Muro.Synth.Numeric.Cegar do
   def verify_graded(host, pol, opts \\ []) do
     max_splits = Keyword.get(opts, :max_splits, 500)
     fuel = Keyword.get(opts, :fuel, :infinity)
+    emp_rate_num = Keyword.get(opts, :emp_rate_num)
+    max_refine_leaves = Keyword.get(opts, :max_refine_leaves, 480)
     period = policy_period(pol)
     p = host.target_rate_num
     q = host.target_rate_den
@@ -1036,7 +1038,148 @@ defmodule Muro.Synth.Numeric.Cegar do
     else
       {trees, next_id} = init_graded_trees(host, pol, period)
       cache = build_graded_cache(host, pol, period, trees)
-      graded_cegar_loop(host, pol, period, p, q, trees, next_id, cache, 0, max_splits, fuel)
+
+      case graded_cegar_loop(
+             host,
+             pol,
+             period,
+             p,
+             q,
+             trees,
+             next_id,
+             cache,
+             0,
+             max_splits,
+             fuel,
+             :infinity
+           ) do
+        {:certified_raw, raw} ->
+          best_raw =
+            if host.mode == :graded and is_integer(emp_rate_num) and
+                 raw.best_p < emp_rate_num do
+              refine_certified_rate(
+                host,
+                pol,
+                period,
+                q,
+                emp_rate_num,
+                max_refine_leaves,
+                max_splits,
+                raw,
+                3
+              )
+            else
+              raw
+            end
+
+          finalize_graded_result(host, pol, period, q, best_raw)
+
+        other ->
+          other
+      end
+    end
+  end
+
+  defp finalize_graded_result(host, pol, period, q, raw) do
+    phi_max = raw.best_pots |> Map.values() |> Enum.max(fn -> 0 end)
+
+    pruned_trees =
+      Map.new(0..(period - 1), fn phi ->
+        {phi, prune_pot_tree(Map.fetch!(raw.trees, phi), phi, raw.seen_nodes, raw.best_pots)}
+      end)
+
+    {witnesses, out_witness} =
+      collect_graded_witnesses(host, pol, period, pruned_trees)
+
+    {:safe,
+     %{
+       trees: pruned_trees,
+       period: period,
+       cert_rate_num: raw.best_p,
+       cert_rate_den: q,
+       phi_max: phi_max,
+       total_leaves: count_all_leaves(raw.leaves_by_phi),
+       reachable_leaves: MapSet.size(raw.seen_nodes),
+       splits: raw.splits,
+       witnesses: witnesses,
+       out_witness: out_witness,
+       fuel_left: raw.fuel
+     }}
+  end
+
+  defp refine_certified_rate(_host, _pol, _period, _q, _emp_p, _max_leaves, _max_splits, raw, 0),
+    do: raw
+
+  defp refine_certified_rate(host, pol, period, q, emp_p, max_leaves, max_splits, raw, rounds) do
+    gap = emp_p - raw.best_p
+    cur_leaves = MapSet.size(raw.seen_nodes)
+
+    cond do
+      gap <= 20 or cur_leaves >= max_leaves or raw.splits >= max_splits ->
+        raw
+
+      true ->
+        goal_p = raw.best_p + max(1, div(gap * 2, 3))
+        refine_host = %{host | target_rate_num: goal_p}
+
+        case graded_cegar_loop(
+               refine_host,
+               pol,
+               period,
+               goal_p,
+               q,
+               raw.trees,
+               raw.next_id,
+               raw.cache,
+               raw.splits,
+               max_splits,
+               raw.fuel,
+               max_leaves
+             ) do
+          {:certified_raw, raw2} when raw2.best_p > raw.best_p ->
+            refine_certified_rate(
+              host,
+              pol,
+              period,
+              q,
+              emp_p,
+              max_leaves,
+              max_splits,
+              raw2,
+              rounds - 1
+            )
+
+          _ ->
+            # Try a gentler midpoint target once if the aggressive target overshot.
+            mid_p = raw.best_p + max(1, div(gap, 3))
+
+            if mid_p > raw.best_p and mid_p < goal_p do
+              mid_host = %{host | target_rate_num: mid_p}
+
+              case graded_cegar_loop(
+                     mid_host,
+                     pol,
+                     period,
+                     mid_p,
+                     q,
+                     raw.trees,
+                     raw.next_id,
+                     raw.cache,
+                     raw.splits,
+                     max_splits,
+                     raw.fuel,
+                     max_leaves
+                   ) do
+                {:certified_raw, raw2} when raw2.best_p > raw.best_p ->
+                  raw2
+
+                _ ->
+                  raw
+              end
+            else
+              raw
+            end
+        end
     end
   end
 
@@ -1308,11 +1451,37 @@ defmodule Muro.Synth.Numeric.Cegar do
     end)
   end
 
-  defp graded_cegar_loop(_host, _pol, _period, _p, _q, _trees, _nid, _cache, splits, _max, 0) do
+  defp graded_cegar_loop(
+         _host,
+         _pol,
+         _period,
+         _p,
+         _q,
+         _trees,
+         _nid,
+         _cache,
+         splits,
+         _max,
+         0,
+         _max_leaves
+       ) do
     {:out_of_fuel, %{splits: splits}}
   end
 
-  defp graded_cegar_loop(host, pol, period, p, q, trees, next_id, cache, splits, max_splits, fuel) do
+  defp graded_cegar_loop(
+         host,
+         pol,
+         period,
+         p,
+         q,
+         trees,
+         next_id,
+         cache,
+         splits,
+         max_splits,
+         fuel,
+         max_leaves
+       ) do
     leaves_by_phi =
       Map.new(0..(period - 1), fn phi ->
         {phi, collect_id_leaves(Map.fetch!(trees, phi), %{})}
@@ -1340,7 +1509,8 @@ defmodule Muro.Synth.Numeric.Cegar do
           fb_cache,
           splits,
           max_splits,
-          fuel
+          fuel,
+          max_leaves
         )
 
       {:unsafe, bad_node, parents} ->
@@ -1392,140 +1562,149 @@ defmodule Muro.Synth.Numeric.Cegar do
                     cache2,
                     splits + 1,
                     max_splits,
-                    next_fuel
+                    next_fuel,
+                    max_leaves
                   )
               end
             end
         end
 
       {:graph, seen_nodes, edges} ->
-        nodes_list = MapSet.to_list(seen_nodes)
+        if max_leaves != :infinity and MapSet.size(seen_nodes) > max_leaves do
+          {:budget_exhausted, %{splits: splits, leaves: MapSet.size(seen_nodes), fuel_left: fuel}}
+        else
+          nodes_list = MapSet.to_list(seen_nodes)
 
-        case bellman_ford_potentials(nodes_list, edges, p, q) do
-          {:ok, base_pots} ->
-            {best_p, best_pots} = tighten_certified_rate(nodes_list, edges, p, q, base_pots)
-            phi_max = best_pots |> Map.values() |> Enum.max(fn -> 0 end)
+          case bellman_ford_potentials(nodes_list, edges, p, q) do
+            {:ok, base_pots} ->
+              {best_p, best_pots} = tighten_certified_rate(nodes_list, edges, p, q, base_pots)
 
-            pruned_trees =
-              Map.new(0..(period - 1), fn phi ->
-                {phi, prune_pot_tree(Map.fetch!(trees, phi), phi, seen_nodes, best_pots)}
-              end)
+              {:certified_raw,
+               %{
+                 best_p: best_p,
+                 best_pots: best_pots,
+                 trees: trees,
+                 next_id: next_id,
+                 cache: cache,
+                 seen_nodes: seen_nodes,
+                 leaves_by_phi: leaves_by_phi,
+                 splits: splits,
+                 fuel: fuel
+               }}
 
-            {witnesses, out_witness} =
-              collect_graded_witnesses(host, pol, period, pruned_trees)
+            {:bad_cycle, cycle_nodes} ->
+              # Concretize on init_box and on the cycle cells themselves.
+              case check_cycle_concrete_cex(host, pol, cycle_nodes, leaves_by_phi) do
+                {:real_cex, detail} ->
+                  {:real_cex,
+                   Map.merge(detail, %{
+                     splits: splits,
+                     path_len: length(cycle_nodes),
+                     fuel_left: fuel
+                   })}
 
-            {:safe,
-             %{
-               trees: pruned_trees,
-               period: period,
-               cert_rate_num: best_p,
-               cert_rate_den: q,
-               phi_max: phi_max,
-               total_leaves: count_all_leaves(leaves_by_phi),
-               reachable_leaves: MapSet.size(seen_nodes),
-               splits: splits,
-               witnesses: witnesses,
-               out_witness: out_witness,
-               fuel_left: fuel
-             }}
+                :spurious ->
+                  case pick_cycle_refinement(
+                         host,
+                         pol,
+                         cycle_nodes,
+                         leaves_by_phi,
+                         cache,
+                         max_splits - splits
+                       ) do
+                    :unsplittable ->
+                      {:budget_exhausted,
+                       %{splits: splits, leaves: count_all_leaves(leaves_by_phi), fuel_left: fuel}}
 
-          {:bad_cycle, cycle_nodes} ->
-            # Concretize on init_box and on the cycle cells themselves.
-            case check_cycle_concrete_cex(host, pol, cycle_nodes, leaves_by_phi) do
-              {:real_cex, detail} ->
-                {:real_cex,
-                 Map.merge(detail, %{
-                   splits: splits,
-                   path_len: length(cycle_nodes),
-                   fuel_left: fuel
-                 })}
+                    :budget ->
+                      {:budget_exhausted,
+                       %{splits: splits, leaves: count_all_leaves(leaves_by_phi), fuel_left: fuel}}
 
-              :spurious ->
-                case pick_cycle_refinement(
-                       host,
-                       pol,
-                       cycle_nodes,
-                       leaves_by_phi,
-                       cache,
-                       max_splits - splits
-                     ) do
-                  :unsplittable ->
-                    {:budget_exhausted,
-                     %{splits: splits, leaves: count_all_leaves(leaves_by_phi), fuel_left: fuel}}
+                    {:sync_split, targets, dim, cut} ->
+                      step_count = length(targets)
 
-                  :budget ->
-                    {:budget_exhausted,
-                     %{splits: splits, leaves: count_all_leaves(leaves_by_phi), fuel_left: fuel}}
+                      cond do
+                        fuel != :infinity and fuel < step_count ->
+                          {:out_of_fuel, %{splits: splits}}
 
-                  {:sync_split, targets, dim, cut} ->
-                    step_count = length(targets)
+                        max_leaves != :infinity and
+                            MapSet.size(seen_nodes) + step_count > max_leaves ->
+                          {:budget_exhausted,
+                           %{splits: splits, leaves: MapSet.size(seen_nodes), fuel_left: fuel}}
 
-                    if fuel != :infinity and fuel < step_count do
-                      {:out_of_fuel, %{splits: splits}}
-                    else
-                      {trees2, next_id2, cache2} =
-                        Enum.reduce(targets, {trees, next_id, cache}, fn node, {ts, nid, ch} ->
+                        true ->
+                          {trees2, next_id2, cache2} =
+                            Enum.reduce(targets, {trees, next_id, cache}, fn node,
+                                                                             {ts, nid, ch} ->
+                              apply_graded_split(
+                                host,
+                                pol,
+                                ts,
+                                leaves_by_phi,
+                                ch,
+                                nid,
+                                node,
+                                dim,
+                                cut
+                              )
+                            end)
+
+                          next_fuel = if fuel == :infinity, do: :infinity, else: fuel - step_count
+
+                          graded_cegar_loop(
+                            host,
+                            pol,
+                            period,
+                            p,
+                            q,
+                            trees2,
+                            next_id2,
+                            cache2,
+                            splits + step_count,
+                            max_splits,
+                            next_fuel,
+                            max_leaves
+                          )
+                      end
+
+                    {:single_split, node, dim, cut} ->
+                      if max_leaves != :infinity and MapSet.size(seen_nodes) + 1 > max_leaves do
+                        {:budget_exhausted,
+                         %{splits: splits, leaves: MapSet.size(seen_nodes), fuel_left: fuel}}
+                      else
+                        {trees2, next_id2, cache2} =
                           apply_graded_split(
                             host,
                             pol,
-                            ts,
+                            trees,
                             leaves_by_phi,
-                            ch,
-                            nid,
+                            cache,
+                            next_id,
                             node,
                             dim,
                             cut
                           )
-                        end)
 
-                      next_fuel = if fuel == :infinity, do: :infinity, else: fuel - step_count
+                        next_fuel = if fuel == :infinity, do: :infinity, else: fuel - 1
 
-                      graded_cegar_loop(
-                        host,
-                        pol,
-                        period,
-                        p,
-                        q,
-                        trees2,
-                        next_id2,
-                        cache2,
-                        splits + step_count,
-                        max_splits,
-                        next_fuel
-                      )
-                    end
-
-                  {:single_split, node, dim, cut} ->
-                    {trees2, next_id2, cache2} =
-                      apply_graded_split(
-                        host,
-                        pol,
-                        trees,
-                        leaves_by_phi,
-                        cache,
-                        next_id,
-                        node,
-                        dim,
-                        cut
-                      )
-
-                    next_fuel = if fuel == :infinity, do: :infinity, else: fuel - 1
-
-                    graded_cegar_loop(
-                      host,
-                      pol,
-                      period,
-                      p,
-                      q,
-                      trees2,
-                      next_id2,
-                      cache2,
-                      splits + 1,
-                      max_splits,
-                      next_fuel
-                    )
-                end
-            end
+                        graded_cegar_loop(
+                          host,
+                          pol,
+                          period,
+                          p,
+                          q,
+                          trees2,
+                          next_id2,
+                          cache2,
+                          splits + 1,
+                          max_splits,
+                          next_fuel,
+                          max_leaves
+                        )
+                      end
+                  end
+              end
+          end
         end
     end
   end
@@ -1669,7 +1848,7 @@ defmodule Muro.Synth.Numeric.Cegar do
     if hi <= p do
       {p, base_pots}
     else
-      binary_search_rate(nodes, edges, p, hi, q, p, base_pots, 10)
+      binary_search_rate(nodes, edges, p, hi, q, p, base_pots, 18)
     end
   end
 

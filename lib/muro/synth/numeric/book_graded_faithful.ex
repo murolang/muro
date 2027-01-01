@@ -1,32 +1,42 @@
 defmodule Muro.Synth.Numeric.BookGradedFaithful do
   @moduledoc false
 
-  # Builds a faithful 3-tier walled-quotient CSH-RL
+  # Builds a faithful multi-shell walled-quotient CSH-RL
   # (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
   # abstraction and concrete dominance certificate for eligible phase-pure
   # graded numeric books (such as Swimmer).
   #
-  # Compared to the 2-state fallback abstraction in `BookGraded`:
-  #   * All actions keep real concrete `step` / `step-box` transitions and
-  #     real concrete reward lower and upper bounds (`reward-box-lo` /
-  #     `reward-box-hi`) instead of sending non-policy actions to failure
-  #     with reward 0 by fiat.
-  #   * The abstract-to-quotient map is built with Muro's walled
-  #     set-quotients (`Quot`, `qcls`, `qeq`, `qrec`, `qind` from
-  #     `std:path.muro`): `QState := Quot AbsState AbsEquiv` and
-  #     `QNat := Quot Nat NatEq`.
-  #   * `absPolicy` delegates directly to deployed `policy-at` on tube
-  #     states; `absMove` calls concrete `step` on tube witnesses and
-  #     `step-box` on `safe-box`; `absActToQ` is derived from `absMove`
-  #     with no reference to `absPolicy`.
+  # Compared to the 2-state fallback abstraction in `BookGraded` and the
+  # earlier single-`absSafe` abstraction:
+  #   * Off-tube states inside `safe-box` are partitioned into a nested chain
+  #     of `K` contracting concrete shells `safe-shell-0 ⊂ ... ⊂ safe-shell-(K-1) = safe-box`
+  #     derived directly by iterating concrete `step-box` under the safe-keeping
+  #     action (`mkAct tZero tZero` on Swimmer), each with its own concrete
+  #     `reward-box-lo` reward bound (`absShellReward-0 > ... > absShellReward-(K-1)`)
+  #     and real 9-action concrete transitions via `classify-box (step-box ...)`.
+  #   * On inner shells, non-zero torque actions stay safely inside `safe-box`
+  #     (moving to outer safe shells rather than collapsing to `absOut`), while
+  #     coasting recovers inward along the concrete contraction chain
+  #     (`absSafe-4 -> absSafe-3 -> absSafe-2`), giving genuine multi-step
+  #     Bellman value iteration (`qTierSolve`, `absSolve`, `tierIter`).
+  #   * The abstract-to-quotient map is built with Muro's walled set-quotients
+  #     (`Quot`, `qcls`, `qeq`, `qrec`, `qind` from `std:path.muro`):
+  #     `QState := Quot AbsState AbsEquiv` and `QNat := Quot Nat NatEq`.
+  #   * `absPolicy` delegates directly to deployed `policy-at` on tube states
+  #     and `safe_keep_act` on off-tube shells; `absMove` calls concrete `step`
+  #     on tube witnesses and concrete `step-box` through `classify-box` on
+  #     phase hulls and off-tube shells; `absActToQ` is derived solely from
+  #     `absMove` with no reference to `absPolicy`.
   #   * `abs-move-sound` proves concrete transition soundness for every
-  #     `(AbsState, Action)` pair; `safe-corner-exit-witness` witnesses
+  #     `(AbsState, Action)` pair; `abs-shell-all-actions-safe` proves all
+  #     actions stay safe on inner shells; `abs-shell-recovery-witness`
+  #     witnesses inward contraction; `safe-corner-exit-witness` witnesses
   #     genuine concrete exits from `safe-box` for non-safe-keeping actions.
   #   * When the environment provides `reward-box-hi` / `reward-box-hi-sound`
-  #     and every constant action contracts into an invariant box whose
-  #     horizon upper bound is strictly below the certified gait lower bound,
-  #     `concrete-init-beats-all-const-actions` proves strict concrete
-  #     horizon return dominance over every constant action from `init-box`.
+  #     and every constant action contracts into an invariant box whose horizon
+  #     upper bound is strictly below the certified gait lower bound,
+  #     `concrete-init-beats-all-const-actions` proves strict concrete horizon
+  #     return dominance over every constant action from `init-box`.
 
   alias Muro.Synth.Numeric.{Book, Cegar, Features}
 
@@ -43,12 +53,18 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
          true <- all_phase_actions_stay_in_safe_box?(host, phase_hulls, period),
          true <- all_phase_witnesses_separate_actions?(host, cegar, entries, period),
          {:ok, safe_keep_actions, safe_exit_actions} <- partition_safe_box_actions(host),
-         {:ok, safe_keep_act, safe_reward} <-
+         {:ok, safe_keep_act, _outer_reward} <-
            pick_safe_keep_action(host, safe_keep_actions, cegar),
-         {:ok, safe_witness} <- find_safe_witness(host, Map.fetch!(cegar.trees, 0)),
+         {:ok, shells} <- discover_safe_shells(host, cegar, safe_keep_act),
          {:ok, out_witness} <- find_out_witness(host) do
       safe_corner_exits = find_safe_corner_exits(host, safe_exit_actions)
       const_chains = find_const_action_chains(host, cegar)
+
+      core_box = hd(shells).box
+
+      core_coast_ub_lt_cert? =
+        host.has_reward_box_hi and
+          host.reward_box_hi.(core_box, safe_keep_act) < cegar.cert_rate_num
 
       {:ok,
        %{
@@ -58,8 +74,8 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
          safe_keep_act: safe_keep_act,
          safe_keep_actions: safe_keep_actions,
          safe_exit_actions: safe_exit_actions,
-         safe_reward: safe_reward,
-         safe_witness: safe_witness,
+         shells: shells,
+         core_coast_ub_lt_cert?: core_coast_ub_lt_cert?,
          out_witness: out_witness,
          safe_corner_exits: safe_corner_exits,
          const_chains: const_chains
@@ -75,11 +91,85 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
     entries = plan.entries
     actions = host.actions
     safe_keep_act = plan.safe_keep_act
-    safe_state = "(mk-state #{Features.muro_nlist(plan.safe_witness)})"
+    shells = plan.shells
+    k_shells = length(shells)
+    outer_idx = k_shells - 1
     out_state = "(mk-state #{Features.muro_nlist(plan.out_witness)})"
 
-    abs_ctors =
+    # Tier list in descending value order: qtTube, qtSafe-0..qtSafe-(K-1), qtOut.
+    tiers =
+      ["qtTube"] ++
+        Enum.map(0..(k_shells - 1), &"qtSafe-#{&1}") ++
+        ["qtOut"]
+
+    qactions =
+      ["qToTube"] ++
+        Enum.map(0..(k_shells - 1), &"qToSafe-#{&1}") ++
+        ["qToOut"]
+
+    tier_idx_map =
+      tiers
+      |> Enum.reverse()
+      |> Enum.with_index()
+      |> Map.new()
+
+    tier_best_next_map =
+      Map.merge(
+        %{"qtTube" => "qtTube", "qtOut" => "qtOut"},
+        Map.new(shells, fn sh -> {"qtSafe-#{sh.idx}", "qtSafe-#{sh.best_next}"} end)
+      )
+
+    tier_to_qact = fn t ->
+      case t do
+        "qtTube" -> "qToTube"
+        "qtOut" -> "qToOut"
+        "qtSafe-" <> rest -> "qToSafe-" <> rest
+      end
+    end
+
+    # Shell box definitions & containment witnesses
+    shell_box_defs =
+      Enum.map_join(shells, "\n", fn sh ->
+        if sh.idx == outer_idx do
+          "def safe-shell-#{sh.idx} : evidence Box := safe-box"
+        else
+          "def safe-shell-#{sh.idx} : evidence Box := #{Book.render_box(sh.box)}"
+        end
+      end)
+
+    shell_in_safe_defs =
+      Enum.map_join(shells, "\n", fn sh ->
+        "def safe-shell-in-safe-#{sh.idx} : evidence {box-sub-bool safe-shell-#{sh.idx} safe-box ≡ true : Bool} := refl"
+      end)
+
+    shell_reward_defs =
+      Enum.map_join(shells, "\n", fn sh ->
+        "def absShellReward-#{sh.idx} : evidence Nat :=\n  reward-box-lo safe-shell-#{sh.idx} #{safe_keep_act}"
+      end)
+
+    abs_phase_ctors =
       Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} -> "  #{cname} : AbsState" end)
+
+    abs_shell_ctors =
+      Enum.map_join(shells, "\n", fn sh -> "  absSafe-#{sh.idx} : AbsState" end)
+
+    qtier_ctors =
+      Enum.map_join(tiers, "\n", fn t -> "  #{t} : QTier" end)
+
+    qaction_ctors =
+      Enum.map_join(qactions, "\n", fn qa -> "  #{qa} : QAction" end)
+
+    abs_tier_phase_arms =
+      Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
+        "      | #{cname} => qtTube"
+      end)
+
+    abs_tier_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => qtSafe-#{sh.idx}"
+      end)
+
+    project_off_tube_body = build_project_off_tube(k_shells, 0)
 
     project_body =
       render_nat_dispatch(
@@ -89,24 +179,44 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         fn k ->
           cname = "absPhase-#{k}"
 
-          "(match (in-tree-bool inv-tree-#{k} s) motive (λ _ → AbsState) | true => #{cname} | false => (match (c-in-box-at-bool 0 safe-box s) motive (λ _ → AbsState) | true => absSafe | false => absOut))"
+          "(match (in-tree-bool inv-tree-#{k} s) motive (λ _ → AbsState) | true => #{cname} | false => project-off-tube s)"
         end,
-        "(match (c-in-box-at-bool 0 safe-box s) motive (λ _ → AbsState) | true => absSafe | false => absOut)"
+        "project-off-tube s"
       )
 
-    embed_arms =
+    embed_phase_arms =
       Enum.map_join(entries, "\n", fn {phi, cname, _act, coords} ->
         "      | #{cname} => (#{phi}, mk-state #{Features.muro_nlist(coords)})"
       end)
 
-    abs_tier_arms =
-      Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
-        "      | #{cname} => qtTube"
+    embed_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => (0, mk-state #{Features.muro_nlist(sh.witness)})"
       end)
 
-    abs_section_arms =
+    abs_policy_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | qtSafe-#{sh.idx} => #{safe_keep_act}"
+      end)
+
+    abs_reward_phase_arms =
+      Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
+        "      | #{cname} => cert-rate-num"
+      end)
+
+    abs_reward_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => absShellReward-#{sh.idx}"
+      end)
+
+    abs_section_phase_arms =
       Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
         "      | #{cname} => refl"
+      end)
+
+    abs_section_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => refl"
       end)
 
     policy_factor_body =
@@ -117,7 +227,7 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         fn k ->
           cname = "absPhase-#{k}"
 
-          "λ (h : InTree inv-tree-#{k} s) → rewrite (c-in-tree-bool-of-in inv-tree-#{k} s h) motive (λ fl → {absPolicy (match fl motive (λ _ → AbsState) | true => #{cname} | false => (match (c-in-box-at-bool 0 safe-box s) motive (λ _ → AbsState) | true => absSafe | false => absOut)) ≡ policy-at #{k} s : Action}) in refl"
+          "λ (h : InTree inv-tree-#{k} s) → rewrite (c-in-tree-bool-of-in inv-tree-#{k} s h) motive (λ fl → {absPolicy (match fl motive (λ _ → AbsState) | true => #{cname} | false => project-off-tube s) ≡ policy-at #{k} s : Action}) in refl"
         end,
         fn k_expr ->
           "λ (h : Empty) → matchEmpty h motive (λ _ → {absPolicy (project #{k_expr} s) ≡ policy-at #{k_expr} s : Action})"
@@ -129,26 +239,150 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         "(f #{act_key})"
       end)
 
-    abs_move_arms =
+    with_action_eq_body =
+      render_action_match(
+        host.action_spec,
+        "a",
+        fn a_var -> "{c-with-action A #{a_var} f ≡ f #{a_var} : A}" end,
+        fn _act_key -> "refl" end
+      )
+
+    classify_box_body = build_classify_box(k_shells, 0)
+
+    abs_move_phase_arms =
       Enum.map_join(entries, "\n", fn {phi, cname, _act, _coords} ->
         nxt_phi = rem(phi + 1, period)
 
-        "      | #{cname} => c-with-action AbsState a (λ (+ ax : Action) → project #{nxt_phi} (fst (step (snd (embed #{cname})) ax)))"
+        "      | #{cname} => c-with-action AbsState a (λ (+ ax : Action) → match (in-tree-bool inv-tree-#{nxt_phi} (fst (step (snd (embed #{cname})) ax))) motive (λ _ → AbsState) | true => absPhase-#{nxt_phi} | false => classify-box (step-box (phase-hull-at #{phi}) ax))"
       end)
 
-    abs_reward_arms =
-      Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
-        "      | #{cname} => cert-rate-num"
+    abs_move_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => c-with-action AbsState a (λ (+ ax : Action) → classify-box (step-box safe-shell-#{sh.idx} ax))"
       end)
 
-    qmove_fixed_arms =
-      Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
-        "              | #{cname} => refl"
+    # Phase hulls + concrete soundness + reward bounds + shell properties + corner exits
+    hull_defs = build_phase_hull_defs(host, plan)
+    move_sound_defs = build_abs_move_sound_defs(host, plan)
+    reward_bound_defs = build_action_reward_bound_defs(host, plan)
+    shell_prop_defs = build_shell_property_defs(host, plan)
+    corner_exit_defs = build_safe_corner_exit_defs(plan)
+
+    # Quotient tier operations & lattice lemmas
+    tier_idx_arms =
+      Enum.map_join(tiers, "\n", fn t -> "      | #{t} => #{Map.fetch!(tier_idx_map, t)}" end)
+
+    tier_reward_arms =
+      Enum.map_join(tiers, "\n", fn
+        "qtTube" -> "      | qtTube => cert-rate-num"
+        "qtOut" -> "      | qtOut => 0"
+        "qtSafe-" <> idx_s -> "      | qtSafe-#{idx_s} => absShellReward-#{idx_s}"
       end)
 
-    tier_move_best_arms =
-      Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
-        "      | #{cname} => reflP QState (qcls absPhase-0)"
+    tier_rep_arms =
+      Enum.map_join(tiers, "\n", fn
+        "qtTube" -> "      | qtTube => absPhase-0"
+        "qtOut" -> "      | qtOut => absOut"
+        "qtSafe-" <> idx_s -> "      | qtSafe-#{idx_s} => absSafe-#{idx_s}"
+      end)
+
+    tier_best_next_arms =
+      Enum.map_join(tiers, "\n", fn t ->
+        "      | #{t} => #{Map.fetch!(tier_best_next_map, t)}"
+      end)
+
+    tier_to_qact_arms =
+      Enum.map_join(tiers, "\n", fn t -> "      | #{t} => #{tier_to_qact.(t)}" end)
+
+    qact_to_tier_arms =
+      Enum.map_join(Enum.zip(qactions, tiers), "\n", fn {qa, t} -> "      | #{qa} => #{t}" end)
+
+    tier_max_body = build_tier_max(tiers, tier_idx_map)
+    tier_min_body = build_tier_min(tiers, tier_idx_map)
+
+    tier_shell_le_defs =
+      if k_shells >= 2 do
+        Enum.map_join(0..(k_shells - 2), "\n", fn j ->
+          "def c-tier-shell-le-#{j} : evidence Le absShellReward-#{j + 1} absShellReward-#{j} := tt"
+        end)
+      else
+        ""
+      end
+
+    tier_reward_mono_body = build_tier_reward_mono(tiers, tier_idx_map, k_shells)
+    tier_best_next_mono_body = build_tier_best_next_mono(tiers, tier_idx_map, tier_best_next_map)
+
+    tier_best_next_max_body =
+      build_tier_pair_refl(
+        tiers,
+        "tierMax (tierBestNext T1) (tierBestNext T2)",
+        "tierBestNext (tierMax T1 T2)"
+      )
+
+    tier_max_eq_r_body = build_tier_max_eq_r(tiers, tier_idx_map)
+    tier_max_eq_l_body = build_tier_max_eq_l(tiers, tier_idx_map)
+    tier_min_le_l_body = build_tier_min_le_l(tiers, tier_idx_map)
+    tier_min_tube_l_arms = Enum.map_join(tiers, "\n", fn t -> "      | #{t} => refl" end)
+    tier_min_self_arms = Enum.map_join(tiers, "\n", fn t -> "      | #{t} => refl" end)
+    tier_min_of_max_body = build_tier_min_of_max(tiers, tier_idx_map)
+    tier_max_comm_body = build_tier_pair_refl(tiers, "tierMax T1 T2", "tierMax T2 T1")
+    tier_max_tube_r_arms = Enum.map_join(tiers, "\n", fn t -> "      | #{t} => refl" end)
+    tier_elim_arms = Enum.map_join(tiers, "\n", fn t -> "      | #{t} => f #{t}" end)
+    qact_tier_inv_arms = Enum.map_join(tiers, "\n", fn t -> "      | #{t} => refl" end)
+
+    qtier_solve_suc =
+      fold_max_expr(Enum.map(qactions, fn qa -> "(qTierSolve m (tierMove t #{qa}))" end))
+
+    qtier_bellman_lhs =
+      fold_tier_max_expr(Enum.map(qactions, fn qa -> "(tierMove t #{qa})" end))
+
+    qtier_bellman_arms =
+      Enum.map_join(tiers, "\n", fn t -> "      | #{t} => refl" end)
+
+    qtier_solve_rewrites =
+      qactions
+      |> Enum.with_index()
+      |> Enum.map_join("\n", fn {qa, i} ->
+        terms =
+          qactions
+          |> Enum.with_index()
+          |> Enum.map(fn {qaj, j} ->
+            cond do
+              j < i -> "(tierReward (tierIter m (tierMove t #{qaj})))"
+              j == i -> "z#{i}"
+              true -> "(qTierSolve m (tierMove t #{qaj}))"
+            end
+          end)
+
+        "          rewrite (c-qTierSolve-eq m (tierMove t #{qa}))\n" <>
+          "            motive (λ z#{i} → {#{fold_max_expr(terms)} ≡ tierReward (tierIter m (tierBestNext t)) : Nat}) in"
+      end)
+
+    qtier_to_tier_body = build_qtier_bellman_to_tier(qactions, 0)
+
+    # Abstract-to-quotient homomorphism lemmas
+    shell_tier_le_defs =
+      Enum.map_join(shells, "\n\n", fn sh ->
+        t_best = "qtSafe-#{sh.best_next}"
+
+        act_match =
+          render_action_match(
+            host.action_spec,
+            "a",
+            fn a_var ->
+              "{tierMax (absTier (absMove absSafe-#{sh.idx} #{a_var})) #{t_best} ≡ #{t_best} : QTier}"
+            end,
+            fn _act_key -> "refl" end
+          )
+
+        """
+        def c-absMove-shell-tier-le-#{sh.idx} : evidence
+            Π (+ a : Action) →
+            {tierMax (absTier (absMove absSafe-#{sh.idx} a)) #{t_best} ≡ #{t_best} : QTier} :=
+          λ (+ a : Action) →
+            #{act_match}
+        """
+        |> String.trim_trailing()
       end)
 
     abs_homo_trans_phase_arms =
@@ -156,39 +390,77 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         "      | #{cname} => c-abs-homo-trans-tube (absMove #{cname} a)"
       end)
 
-    abs_homo_reward_arms =
+    abs_homo_trans_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        t_best = "qtSafe-#{sh.best_next}"
+
+        "      | absSafe-#{sh.idx} => quotEqPath AbsState AbsEquiv (absMove absSafe-#{sh.idx} a) (tierRep (tierMove qtSafe-#{sh.idx} (absActToQ absSafe-#{sh.idx} a))) (c-abs-homo-trans-shell (absMove absSafe-#{sh.idx} a) #{t_best} (c-absMove-shell-tier-le-#{sh.idx} a))"
+      end)
+
+    abs_homo_reward_phase_arms =
       Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
         "      | #{cname} => reflP QNat (qcls cert-rate-num)"
       end)
 
-    abs_reward_of_tier_arms =
+    abs_homo_reward_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => reflP QNat (qcls absShellReward-#{sh.idx})"
+      end)
+
+    abs_reward_of_tier_phase_arms =
       Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
         "      | #{cname} => refl"
       end)
 
-    abs_homo_policy_arms =
+    abs_reward_of_tier_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => refl"
+      end)
+
+    abs_homo_policy_phase_arms =
       Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
         "      | #{cname} => refl"
+      end)
+
+    abs_homo_policy_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => refl"
+      end)
+
+    qmove_best_eq_phase_arms =
+      Enum.map_join(entries, "\n", fn {_phi, cname, _act, _coords} ->
+        "      | #{cname} => reflP QState (qcls absPhase-0)"
+      end)
+
+    qmove_best_eq_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => reflP QState (qcls absSafe-#{sh.best_next})"
       end)
 
     abs_solve_suc =
       fold_max_expr(Enum.map(actions, fn a -> "(absSolve m (absMove s #{a}))" end))
 
     abs_bellman_lhs =
-      fold_max_expr(Enum.map(actions, fn a -> "(absReward (absMove s #{a}))" end))
+      fold_max_expr(
+        Enum.map(actions, fn a -> "(tierReward (tierIter m (absTier (absMove s #{a}))))" end)
+      )
 
     abs_bellman_tier_lhs =
       fold_tier_max_expr(Enum.map(actions, fn a -> "(absTier (absMove s #{a}))" end))
 
-    abs_bellman_to_tier_body = build_bellman_to_tier(actions, 0)
+    abs_bellman_to_tier_body = build_abs_bellman_to_tier(actions, 0)
 
-    abs_bellman_tier_arms =
+    abs_bellman_tier_phase_arms =
       Enum.map_join(entries, "\n", fn {_phi, cname, pol_act, _coords} ->
         pf = build_bellman_phase_tier(cname, actions, pol_act)
         "      | #{cname} => #{pf}"
       end)
 
-    safe_bellman_tier_pf = build_bellman_safe_tier(actions, safe_keep_act)
+    abs_bellman_tier_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        pf = build_bellman_shell_tier(sh.idx, "qtSafe-#{sh.best_next}", actions, safe_keep_act)
+        "      | absSafe-#{sh.idx} => #{pf}"
+      end)
 
     abs_solve_rewrites =
       actions
@@ -199,14 +471,14 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
           |> Enum.with_index()
           |> Enum.map(fn {aj, j} ->
             cond do
-              j < i -> "(absReward (absMove s #{aj}))"
+              j < i -> "(tierReward (tierIter m (absTier (absMove s #{aj}))))"
               j == i -> "z#{i}"
               true -> "(absSolve m (absMove s #{aj}))"
             end
           end)
 
-        "          rewrite (c-absSolve-eq-reward m (absMove s #{a}))\n" <>
-          "            motive (λ z#{i} → {#{fold_max_expr(terms)} ≡ absReward s : Nat}) in"
+        "          rewrite (c-absSolve-eq m (absMove s #{a}))\n" <>
+          "            motive (λ z#{i} → {#{fold_max_expr(terms)} ≡ tierReward (tierIter m (tierBestNext (absTier s))) : Nat}) in"
       end)
 
     proj_tier_body =
@@ -217,47 +489,61 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         fn k ->
           cname = "absPhase-#{k}"
 
-          "λ (h : InTree inv-tree-#{k} s) → rewrite (c-in-tree-bool-of-in inv-tree-#{k} s h) motive (λ fl → {absTier (match fl motive (λ _ → AbsState) | true => #{cname} | false => (match (c-in-box-at-bool 0 safe-box s) motive (λ _ → AbsState) | true => absSafe | false => absOut)) ≡ qtTube : QTier}) in refl"
+          "λ (h : InTree inv-tree-#{k} s) → rewrite (c-in-tree-bool-of-in inv-tree-#{k} s h) motive (λ fl → {absTier (match fl motive (λ _ → AbsState) | true => #{cname} | false => project-off-tube s) ≡ qtTube : QTier}) in refl"
         end,
         fn k_expr ->
           "λ (h : Empty) → matchEmpty h motive (λ _ → {absTier (project #{k_expr} s) ≡ qtTube : QTier})"
         end
       )
 
-    # Phase hulls + concrete soundness for all actions
-    hull_defs = build_phase_hull_defs(host, plan)
-    move_sound_defs = build_abs_move_sound_defs(host, plan)
-    reward_bound_defs = build_action_reward_bound_defs(host, plan)
-    corner_exit_defs = build_safe_corner_exit_defs(plan)
     const_dom_defs = build_const_dominance_defs(host, cegar, plan)
+
+    core_ub_def =
+      if plan.core_coast_ub_lt_cert? do
+        """
+        def c-core-coast-ub-lt-cert : evidence
+            Le (suc (reward-box-hi safe-shell-0 #{safe_keep_act})) cert-rate-num := tt
+        """
+        |> String.trim_trailing()
+      else
+        ""
+      end
+
+    shell_summary =
+      Enum.map_join(shells, ", ", fn sh ->
+        "absSafe-#{sh.idx} (rlo=#{sh.rlo}, best->absSafe-#{sh.best_next})"
+      end)
 
     section =
       """
       -- ---------------------------------------------------------------------------
-      -- 6. Faithful 3-Tier Walled-Quotient CSH-RL Abstraction, Homomorphism,
-      --    Optimality, Action Bounds & Concrete Dominance
+      -- 6. Faithful Multi-Shell Walled-Quotient CSH-RL Abstraction, Homomorphism,
+      --    Multi-Step Bellman Optimality, Action Bounds & Concrete Dominance
       --    (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
       --
       -- Faithful abstraction scope:
-      --   * AbsState has three tiers: the certified gait tube absPhase-0..#{period - 1}
-      --     (rate cert-rate-num), the safe-box coasting tier absSafe (concrete
-      --     reward lower bound absSafeReward := reward-box-lo safe-box #{safe_keep_act}),
-      --     and absOut (reward 0).
+      --   * AbsState has #{period} tube phases (absPhase-0..#{period - 1}, tier qtTube,
+      --     rate cert-rate-num), #{k_shells} contracting concrete off-tube shells
+      --     inside safe-box (#{shell_summary}), and absOut (reward 0).
       --   * Every declared action keeps its real concrete step / step-box
-      --     transition and real concrete reward-box-lo / reward-box-hi bounds
-      --     (abs-move-sound, abs-phase-action-reward-lo, abs-safe-action-reward-lo).
+      --     transition (via classify-box) and real concrete reward-box-lo /
+      --     reward-box-hi bounds (abs-move-sound, abs-phase-action-reward-lo/hi,
+      --     abs-shell-action-reward-lo/hi, abs-safe-action-reward-lo/hi).
       --   * The quotient QState := Quot AbsState AbsEquiv and value carrier
       --     QNat := Quot Nat NatEq are built with Muro's walled set-quotients
       --     (Quot, qcls, qeq, qrec, qind).
-      --   * absPolicy calls deployed policy-at directly on tube states, absMove
-      --     calls concrete step directly on tube witnesses and step-box on
-      --     absSafe, and absActToQ is defined solely from absMove.
-      --   * Optimality (abs-policy-cshrl-optimal, abs-policy-dominates-all-policies)
-      --     is proved on this 3-tier quotient abstraction, and when constant
-      --     actions contract into invariant boxes, concrete-init-beats-all-const-actions
-      --     proves strict concrete horizon return dominance over every constant
-      --     action from init-box. Global optimality over arbitrary longer-period
-      --     or state-dependent concrete policies is NOT claimed.
+      --   * absPolicy calls deployed policy-at directly on tube states and
+      --     #{safe_keep_act} on off-tube shells; absMove calls concrete step on
+      --     tube witnesses and concrete step-box on phase hulls and off-tube
+      --     shells; absActToQ is defined solely from absMove.
+      --   * Multi-step Bellman value iteration (qTierSolve, absSolve, tierIter),
+      --     CoindHomo (abs-coindHomo), CoinductiveHomomorphism
+      --     (abs-coinductiveHomomorphism), and dominance (abs-policy-cshrl-optimal,
+      --     abs-policy-dominates-all-policies) are proved on this refined
+      --     #{k_shells + 2}-tier quotient abstraction, and
+      --     concrete-init-beats-all-const-actions proves strict concrete horizon
+      --     return dominance over every constant action from init-box. Global
+      --     optimality over arbitrary concrete policies is NOT claimed.
       -- ---------------------------------------------------------------------------
 
       ν BisimP (A : Type) (x : Stream A) (y : Stream A) : Type where
@@ -305,6 +591,28 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
                 (match a motive (λ (x : Nat) → Π (_ : Le x (suc (plus b1 c))) → Le (minus x (suc b1)) c)
                   | 0 => λ (_ : Unit) → tt
                   | suc a1 => λ (h : Le a1 (plus b1 c)) → c-minus-le-of-le-plus b1 a1 c h)
+
+      def c-nat-gate : evidence Π (g : Nat) → Π (v : Nat) → Nat :=
+        λ (g : Nat) → λ (v : Nat) →
+          match g motive (λ _ → Nat)
+            | 0 => 0
+            | suc _ => v
+
+      def c-nat-gate-mono : evidence
+          Π (+ a : Nat) → Π (+ b : Nat) → Π (+ c : Nat) → Π (+ d : Nat) →
+          Π (+ _ : Π (_ : Le a b) → Le c d) →
+          {minus c d ≡ c-nat-gate (minus a b) (minus c d) : Nat} :=
+        λ (+ a : Nat) → λ (+ b : Nat) → λ (+ c : Nat) → λ (+ d : Nat) →
+        λ (+ hm : Π (_ : Le a b) → Le c d) →
+          match (c-le-total a b) motive (λ _ → {minus c d ≡ c-nat-gate (minus a b) (minus c d) : Nat})
+            | cinl hab =>
+                rewrite (c-minus-eq-zero-of-le a b hab)
+                  motive (λ z → {minus c d ≡ c-nat-gate z (minus c d) : Nat}) in
+                c-minus-eq-zero-of-le c d (hm hab)
+            | cinr hba =>
+                rewrite (c-minus-suc-suc-le a b hba)
+                  motive (λ z → {minus c d ≡ c-nat-gate z (minus c d) : Nat}) in
+                refl
 
       def c-minus-tri : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (+ c : Nat) →
                                  {minus (minus a c) (plus (minus a b) (minus b c)) ≡ 0 : Nat} :=
@@ -397,6 +705,23 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
             (λ (a : Nat) → λ (b1 : Nat) → λ (b2 : Nat) → λ (p : {b1 ≡ b2 : Nat}) →
               cong Nat Nat (λ (z : Nat) → minus a z) b1 b2 p)
             x y
+
+      def qGate : evidence Π (g : QNat) → Π (v : QNat) → QNat :=
+        λ (g : QNat) → λ (v : QNat) →
+          quotMap2 Nat NatEq Nat NatEq Nat NatEq c-nat-gate
+            (λ (a1 : Nat) → λ (a2 : Nat) → λ (b : Nat) → λ (p : {a1 ≡ a2 : Nat}) →
+              cong Nat Nat (λ (z : Nat) → c-nat-gate z b) a1 a2 p)
+            (λ (a : Nat) → λ (b1 : Nat) → λ (b2 : Nat) → λ (p : {b1 ≡ b2 : Nat}) →
+              cong Nat Nat (λ (z : Nat) → c-nat-gate a z) b1 b2 p)
+            g v
+
+      def qGate-zero-l : evidence Π (v : QNat) → {qGate (qcls 0) v ≡ qcls 0 : (_ : I) → QNat} :=
+        λ (v : QNat) →
+          quotIndPath Nat NatEq QNat (quotPathIsProp Nat NatEq)
+            (λ (u : QNat) → qGate (qcls 0) u)
+            (λ (_ : QNat) → qcls 0)
+            (λ (_ : Nat) → reflP QNat (qcls 0))
+            v
 
       def QLe : spec Π (x : QNat) → Π (y : QNat) → Type :=
         λ (x : QNat) → λ (y : QNat) → {qSub x y ≡ qcls 0 : (_ : I) → QNat}
@@ -645,27 +970,37 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
                   | gt => λ (hr : InTree right s) → c-in-tree-bool-of-in right s hr) ht
             | cfail => λ (+ s : State) → λ (h : Empty) → matchEmpty h motive (λ _ → {false ≡ true : Bool})
 
+      -- Concrete contracting off-tube shells partitioning safe-box (innermost to outermost)
+      #{shell_box_defs}
+
+      #{shell_in_safe_defs}
+
+      #{shell_reward_defs}
+
+      def absSafeReward : evidence Nat :=
+        absShellReward-#{outer_idx}
+
       data AbsState : Type where
-      #{abs_ctors}
-        absSafe : AbsState
+      #{abs_phase_ctors}
+      #{abs_shell_ctors}
         absOut : AbsState
 
       data QTier : Type where
-        qtTube : QTier
-        qtSafe : QTier
-        qtOut  : QTier
+      #{qtier_ctors}
 
       data QAction : Type where
-        qToTube : QAction
-        qToSafe : QAction
-        qToOut  : QAction
+      #{qaction_ctors}
 
       def absTier : evidence Π (s : AbsState) → QTier :=
         λ (s : AbsState) →
           match s motive (λ _ → QTier)
-      #{abs_tier_arms}
-            | absSafe => qtSafe
+      #{abs_tier_phase_arms}
+      #{abs_tier_shell_arms}
             | absOut => qtOut
+
+      def project-off-tube : evidence Π (+ s : State) → AbsState :=
+        λ (+ s : State) →
+          #{project_off_tube_body}
 
       def project : evidence Π (+ phi : Nat) → Π (+ s : State) → AbsState :=
         λ (+ phi : Nat) → λ (+ s : State) →
@@ -674,46 +1009,52 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
       def embed : evidence Π (+ q : AbsState) → Nat × State :=
         λ (+ q : AbsState) →
           match q motive (λ _ → Nat × State)
-      #{embed_arms}
-            | absSafe => (0, #{safe_state})
+      #{embed_phase_arms}
+      #{embed_shell_arms}
             | absOut => (0, #{out_state})
 
       def absPolicy : evidence Π (+ s : AbsState) → Action :=
         λ (+ s : AbsState) →
           match (absTier s) motive (λ _ → Action)
             | qtTube => policy-at (fst (embed s)) (snd (embed s))
-            | qtSafe => #{safe_keep_act}
+      #{abs_policy_shell_arms}
             | qtOut => #{safe_keep_act}
-
-      def absSafeReward : evidence Nat :=
-        reward-box-lo safe-box #{safe_keep_act}
 
       def absReward : evidence Π (+ s : AbsState) → Nat :=
         λ (+ s : AbsState) →
           match s motive (λ _ → Nat)
-      #{abs_reward_arms}
-            | absSafe => absSafeReward
+      #{abs_reward_phase_arms}
+      #{abs_reward_shell_arms}
             | absOut => 0
 
       def c-with-action : evidence Π (- A : Type) → Π (+ a : Action) → Π (+ f : Π (+ x : Action) → A) → A :=
         λ (- A : Type) → λ (+ a : Action) → λ (+ f : Π (+ x : Action) → A) →
           #{with_action_body}
 
+      def c-with-action-eq : evidence
+          Π (- A : Type) → Π (+ a : Action) → Π (+ f : Π (+ x : Action) → A) →
+          {c-with-action A a f ≡ f a : A} :=
+        λ (- A : Type) → λ (+ a : Action) → λ (+ f : Π (+ x : Action) → A) →
+          #{with_action_eq_body}
+
+      def classify-box : evidence Π (+ b : Box) → AbsState :=
+        λ (+ b : Box) →
+          #{classify_box_body}
+
+      #{hull_defs}
+
       def absMove : evidence Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
         λ (+ s : AbsState) → λ (+ a : Action) →
           match s motive (λ _ → AbsState)
-      #{abs_move_arms}
-            | absSafe =>
-                (match (box-sub-bool (step-box safe-box a) safe-box) motive (λ _ → AbsState)
-                  | true => absSafe
-                  | false => absOut)
+      #{abs_move_phase_arms}
+      #{abs_move_shell_arms}
             | absOut => absOut
 
       def abs-section : evidence Π (q : AbsState) → {project (fst (embed q)) (snd (embed q)) ≡ q : AbsState} :=
         λ (q : AbsState) →
           match q motive (λ (x : AbsState) → {project (fst (embed x)) (snd (embed x)) ≡ x : AbsState})
-      #{abs_section_arms}
-            | absSafe => refl
+      #{abs_section_phase_arms}
+      #{abs_section_shell_arms}
             | absOut => refl
 
       def policy-factors-through-abs : evidence
@@ -721,8 +1062,6 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
           {absPolicy (project phi s) ≡ policy-at phi s : Action} :=
         λ (+ phi : Nat) → λ (+ s : State) →
       #{indent_lines(policy_factor_body, 4)}
-
-      #{hull_defs}
 
       #{move_sound_defs}
 
@@ -740,58 +1079,223 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         λ (s : AbsState) → qcls s
 
       def qTube : evidence QState := qcls absPhase-0
-      def qSafe : evidence QState := qcls absSafe
+      def qSafe : evidence QState := qcls absSafe-#{outer_idx}
       def qOut  : evidence QState := qcls absOut
+
+      def tierIdx : evidence Π (t : QTier) → Nat :=
+        λ (t : QTier) →
+          match t motive (λ _ → Nat)
+      #{tier_idx_arms}
 
       def tierReward : evidence Π (t : QTier) → Nat :=
         λ (t : QTier) →
           match t motive (λ _ → Nat)
-            | qtTube => cert-rate-num
-            | qtSafe => absSafeReward
-            | qtOut => 0
+      #{tier_reward_arms}
 
       def tierRep : evidence Π (t : QTier) → AbsState :=
         λ (t : QTier) →
           match t motive (λ _ → AbsState)
-            | qtTube => absPhase-0
-            | qtSafe => absSafe
-            | qtOut => absOut
+      #{tier_rep_arms}
 
-      def tierMove : evidence Π (t : QTier) → Π (qa : QAction) → QTier :=
-        λ (t : QTier) → λ (qa : QAction) →
+      def tierBestNext : evidence Π (t : QTier) → QTier :=
+        λ (t : QTier) →
           match t motive (λ _ → QTier)
-            | qtTube =>
-                (match qa motive (λ _ → QTier)
-                  | qToTube => qtTube
-                  | qToSafe => qtSafe
-                  | qToOut => qtOut)
-            | qtSafe =>
-                (match qa motive (λ _ → QTier)
-                  | qToTube => qtSafe
-                  | qToSafe => qtSafe
-                  | qToOut => qtOut)
-            | qtOut => qtOut
+      #{tier_best_next_arms}
+
+      def tierIter : evidence Π (n : Nat) → Π (t : QTier) → QTier :=
+        λ (n : Nat) →
+          match n motive (λ _ → QTier → QTier)
+            | 0 => λ (t : QTier) → t
+            | suc m => λ (t : QTier) → tierIter m (tierBestNext t)
 
       def tierToQAct : evidence Π (t : QTier) → QAction :=
         λ (t : QTier) →
           match t motive (λ _ → QAction)
-            | qtTube => qToTube
-            | qtSafe => qToSafe
-            | qtOut => qToOut
+      #{tier_to_qact_arms}
 
       def qActToTier : evidence Π (qa : QAction) → QTier :=
         λ (qa : QAction) →
           match qa motive (λ _ → QTier)
-            | qToTube => qtTube
-            | qToSafe => qtSafe
-            | qToOut => qtOut
+      #{qact_to_tier_arms}
 
       def tierBestAct : evidence Π (t : QTier) → QAction :=
+        λ (t : QTier) → tierToQAct (tierBestNext t)
+
+      def tierMax : evidence Π (t1 : QTier) → Π (t2 : QTier) → QTier :=
+        λ (t1 : QTier) → λ (t2 : QTier) →
+          #{tier_max_body}
+
+      def tierMin : evidence Π (t1 : QTier) → Π (t2 : QTier) → QTier :=
+        λ (t1 : QTier) → λ (t2 : QTier) →
+          #{tier_min_body}
+
+      def tierMove : evidence Π (t : QTier) → Π (qa : QAction) → QTier :=
+        λ (t : QTier) → λ (qa : QAction) →
+          tierMin (tierBestNext t) (qActToTier qa)
+
+      #{shell_prop_defs}
+
+      def c-tier-safe-le-tube : evidence Le absShellReward-0 cert-rate-num := tt
+
+      #{tier_shell_le_defs}
+
+      #{core_ub_def}
+
+      def c-tier-reward-mono : evidence
+          Π (t1 : QTier) → Π (t2 : QTier) → Π (_ : Le (tierIdx t1) (tierIdx t2)) →
+          Le (tierReward t1) (tierReward t2) :=
+        λ (t1 : QTier) → λ (t2 : QTier) →
+          #{tier_reward_mono_body}
+
+      def c-tierBestNext-mono : evidence
+          Π (t1 : QTier) → Π (t2 : QTier) → Π (_ : Le (tierIdx t1) (tierIdx t2)) →
+          Le (tierIdx (tierBestNext t1)) (tierIdx (tierBestNext t2)) :=
+        λ (t1 : QTier) → λ (t2 : QTier) →
+          #{tier_best_next_mono_body}
+
+      def c-tierIter-mono : evidence
+          Π (n : Nat) → Π (t1 : QTier) → Π (t2 : QTier) → Π (_ : Le (tierIdx t1) (tierIdx t2)) →
+          Le (tierIdx (tierIter n t1)) (tierIdx (tierIter n t2)) :=
+        λ (n : Nat) →
+          match n motive (λ (k : Nat) → Π (t1 : QTier) → Π (t2 : QTier) →
+            Π (_ : Le (tierIdx t1) (tierIdx t2)) → Le (tierIdx (tierIter k t1)) (tierIdx (tierIter k t2)))
+            | 0 => λ (t1 : QTier) → λ (t2 : QTier) → λ (h : Le (tierIdx t1) (tierIdx t2)) → h
+            | suc m => λ (t1 : QTier) → λ (t2 : QTier) → λ (h : Le (tierIdx t1) (tierIdx t2)) →
+                c-tierIter-mono m (tierBestNext t1) (tierBestNext t2) (c-tierBestNext-mono t1 t2 h)
+
+      def c-tierBestNext-tierMax : evidence
+          Π (t1 : QTier) → Π (t2 : QTier) →
+          {tierMax (tierBestNext t1) (tierBestNext t2) ≡ tierBestNext (tierMax t1 t2) : QTier} :=
+        λ (t1 : QTier) → λ (t2 : QTier) →
+          #{tier_best_next_max_body}
+
+      def c-tierIter-tierMax : evidence
+          Π (n : Nat) → Π (t1 : QTier) → Π (t2 : QTier) →
+          {tierMax (tierIter n t1) (tierIter n t2) ≡ tierIter n (tierMax t1 t2) : QTier} :=
+        λ (n : Nat) →
+          match n motive (λ (k : Nat) → Π (t1 : QTier) → Π (t2 : QTier) →
+            {tierMax (tierIter k t1) (tierIter k t2) ≡ tierIter k (tierMax t1 t2) : QTier})
+            | 0 => λ (t1 : QTier) → λ (t2 : QTier) → refl
+            | suc m => λ (t1 : QTier) → λ (t2 : QTier) →
+                c-eq-trans QTier
+                  (tierMax (tierIter m (tierBestNext t1)) (tierIter m (tierBestNext t2)))
+                  (tierIter m (tierMax (tierBestNext t1) (tierBestNext t2)))
+                  (tierIter m (tierBestNext (tierMax t1 t2)))
+                  (c-tierIter-tierMax m (tierBestNext t1) (tierBestNext t2))
+                  (cong QTier QTier (tierIter m)
+                    (tierMax (tierBestNext t1) (tierBestNext t2))
+                    (tierBestNext (tierMax t1 t2))
+                    (c-tierBestNext-tierMax t1 t2))
+
+      def c-tierMax-eq-r : evidence
+          Π (t1 : QTier) → Π (t2 : QTier) → Π (_ : Le (tierIdx t1) (tierIdx t2)) →
+          {tierMax t1 t2 ≡ t2 : QTier} :=
+        λ (t1 : QTier) → λ (t2 : QTier) →
+          #{tier_max_eq_r_body}
+
+      def c-tierMax-eq-l : evidence
+          Π (t1 : QTier) → Π (t2 : QTier) → Π (_ : Le (tierIdx t2) (tierIdx t1)) →
+          {tierMax t1 t2 ≡ t1 : QTier} :=
+        λ (t1 : QTier) → λ (t2 : QTier) →
+          #{tier_max_eq_l_body}
+
+      def c-tierReward-max : evidence
+          Π (+ t1 : QTier) → Π (+ t2 : QTier) →
+          {max (tierReward t1) (tierReward t2) ≡ tierReward (tierMax t1 t2) : Nat} :=
+        λ (+ t1 : QTier) → λ (+ t2 : QTier) →
+          match (c-le-total (tierIdx t1) (tierIdx t2)) motive
+            (λ _ → {max (tierReward t1) (tierReward t2) ≡ tierReward (tierMax t1 t2) : Nat})
+            | cinl h12 =>
+                let (h12a, h12b) = c-le-copy (tierIdx t1) (tierIdx t2) h12 in
+                rewrite (c-tierMax-eq-r t1 t2 h12a)
+                  motive (λ z → {max (tierReward t1) (tierReward t2) ≡ tierReward z : Nat}) in
+                c-max-le-right (tierReward t1) (tierReward t2) (c-tier-reward-mono t1 t2 h12b)
+            | cinr h21s =>
+                let (h21a, h21b) = c-le-copy (tierIdx t2) (tierIdx t1)
+                  (le-trans (tierIdx t2) (suc (tierIdx t2)) (tierIdx t1) (c-le-suc-step (tierIdx t2)) h21s) in
+                rewrite (c-tierMax-eq-l t1 t2 h21a)
+                  motive (λ z → {max (tierReward t1) (tierReward t2) ≡ tierReward z : Nat}) in
+                c-eq-trans Nat (max (tierReward t1) (tierReward t2)) (max (tierReward t2) (tierReward t1)) (tierReward t1)
+                  (c-max-comm (tierReward t1) (tierReward t2))
+                  (c-max-le-right (tierReward t2) (tierReward t1) (c-tier-reward-mono t2 t1 h21b))
+
+      def c-tierReward-iter-max : evidence
+          Π (+ n : Nat) → Π (+ t1 : QTier) → Π (+ t2 : QTier) →
+          {max (tierReward (tierIter n t1)) (tierReward (tierIter n t2))
+           ≡ tierReward (tierIter n (tierMax t1 t2)) : Nat} :=
+        λ (+ n : Nat) → λ (+ t1 : QTier) → λ (+ t2 : QTier) →
+          c-eq-trans Nat
+            (max (tierReward (tierIter n t1)) (tierReward (tierIter n t2)))
+            (tierReward (tierMax (tierIter n t1) (tierIter n t2)))
+            (tierReward (tierIter n (tierMax t1 t2)))
+            (c-tierReward-max (tierIter n t1) (tierIter n t2))
+            (cong QTier Nat tierReward
+              (tierMax (tierIter n t1) (tierIter n t2))
+              (tierIter n (tierMax t1 t2))
+              (c-tierIter-tierMax n t1 t2))
+
+      def c-tierMin-le-l : evidence
+          Π (t1 : QTier) → Π (t2 : QTier) →
+          Le (tierIdx (tierMin t1 t2)) (tierIdx t1) :=
+        λ (t1 : QTier) → λ (t2 : QTier) →
+          #{tier_min_le_l_body}
+
+      def c-tierMin-tube-l : evidence Π (t : QTier) → {tierMin qtTube t ≡ t : QTier} :=
         λ (t : QTier) →
-          match t motive (λ _ → QAction)
-            | qtTube => qToTube
-            | qtSafe => qToSafe
-            | qtOut => qToOut
+          match t motive (λ (tx : QTier) → {tierMin qtTube tx ≡ tx : QTier})
+      #{tier_min_tube_l_arms}
+
+      def c-tierMin-self : evidence Π (t : QTier) → {tierMin t t ≡ t : QTier} :=
+        λ (t : QTier) →
+          match t motive (λ (tx : QTier) → {tierMin tx tx ≡ tx : QTier})
+      #{tier_min_self_arms}
+
+      def c-tierMin-of-tierMax : evidence
+          Π (x : QTier) → Π (b : QTier) → Π (_ : {tierMax x b ≡ b : QTier}) →
+          {x ≡ tierMin b x : QTier} :=
+        λ (x : QTier) → λ (b : QTier) →
+          #{tier_min_of_max_body}
+
+      def c-tier-elim : evidence Π (- P : QTier → Type) → Π (t : QTier) → Π (+ f : Π (+ v : QTier) → P v) → P t :=
+        λ (- P : QTier → Type) → λ (t : QTier) → λ (+ f : Π (+ v : QTier) → P v) →
+          match t motive (λ (tx : QTier) → P tx)
+      #{tier_elim_arms}
+
+      def c-tierMax-comm : evidence Π (t1 : QTier) → Π (t2 : QTier) → {tierMax t1 t2 ≡ tierMax t2 t1 : QTier} :=
+        λ (t1 : QTier) → λ (t2 : QTier) →
+          #{tier_max_comm_body}
+
+      def c-tierMax-le-comb : evidence
+          Π (+ b : QTier) → Π (+ t1 : QTier) → Π (+ t2 : QTier) →
+          Π (_ : {tierMax t1 b ≡ b : QTier}) →
+          Π (_ : {tierMax t2 b ≡ b : QTier}) →
+          {tierMax (tierMax t1 t2) b ≡ b : QTier} :=
+        λ (+ b : QTier) → λ (+ t1 : QTier) → λ (+ t2 : QTier) →
+        λ (h1 : {tierMax t1 b ≡ b : QTier}) → λ (h2 : {tierMax t2 b ≡ b : QTier}) →
+          match (c-le-total (tierIdx t1) (tierIdx t2)) motive (λ _ → {tierMax (tierMax t1 t2) b ≡ b : QTier})
+            | cinl h12 =>
+                rewrite h1 motive (λ _ → {tierMax (tierMax t1 t2) b ≡ b : QTier}) in
+                rewrite (c-tierMax-eq-r t1 t2 h12)
+                  motive (λ z → {tierMax z b ≡ b : QTier}) in h2
+            | cinr h21s =>
+                rewrite h2 motive (λ _ → {tierMax (tierMax t1 t2) b ≡ b : QTier}) in
+                rewrite (c-tierMax-eq-l t1 t2
+                           (le-trans (tierIdx t2) (suc (tierIdx t2)) (tierIdx t1) (c-le-suc-step (tierIdx t2)) h21s))
+                  motive (λ z → {tierMax z b ≡ b : QTier}) in h1
+
+      def c-tierMax-tube-r : evidence Π (t : QTier) → {tierMax t qtTube ≡ qtTube : QTier} :=
+        λ (t : QTier) →
+          match t motive (λ (tx : QTier) → {tierMax tx qtTube ≡ qtTube : QTier})
+      #{tier_max_tube_r_arms}
+
+      def qTierIdx : evidence Π (q : QState) → QNat :=
+        λ (q : QState) →
+          qrec AbsState AbsEquiv QNat (quotIsSet Nat NatEq)
+            (λ (s : AbsState) → qcls (tierIdx (absTier s)))
+            (λ (s1 : AbsState) → λ (s2 : AbsState) → λ (rel : AbsEquiv s1 s2) →
+              quotEqPath Nat NatEq (tierIdx (absTier s1)) (tierIdx (absTier s2))
+                (cong QTier Nat tierIdx (absTier s1) (absTier s2) rel))
+            q
 
       def qReward : evidence Π (q : QState) → QNat :=
         λ (q : QState) →
@@ -810,67 +1314,22 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
               cong QTier QTier (λ (t : QTier) → absTier (tierRep (tierMove t qa))) (absTier s1) (absTier s2) rel)
             q
 
-      def c-tier-safe-le-tube : evidence Le absSafeReward cert-rate-num := tt
-
-      def c-qMove-le-self : evidence Π (q : QState) → Π (+ qa : QAction) →
-                                     QLe (qReward (qMove q qa)) (qReward q) :=
-        λ (q : QState) → λ (+ qa : QAction) →
-          quotIndPath AbsState AbsEquiv QNat (quotPathIsProp Nat NatEq)
-            (λ (x : QState) → qSub (qReward (qMove x qa)) (qReward x))
-            (λ (_ : QState) → qcls 0)
-            (λ (s : AbsState) →
-              qLe-of-le (tierReward (absTier (tierRep (tierMove (absTier s) qa)))) (tierReward (absTier s))
-                (match (absTier s) motive (λ (tx : QTier) →
-                   Le (tierReward (absTier (tierRep (tierMove tx qa)))) (tierReward tx))
-                  | qtTube =>
-                      (match qa motive (λ (ax : QAction) → Le (tierReward (absTier (tierRep (tierMove qtTube ax)))) cert-rate-num)
-                        | qToTube => le-refl cert-rate-num
-                        | qToSafe => c-tier-safe-le-tube
-                        | qToOut => tt)
-                  | qtSafe =>
-                      (match qa motive (λ (ax : QAction) → Le (tierReward (absTier (tierRep (tierMove qtSafe ax)))) absSafeReward)
-                        | qToTube => le-refl absSafeReward
-                        | qToSafe => le-refl absSafeReward
-                        | qToOut => tt)
-                  | qtOut => tt))
-            q
-
-      def c-qMove-best-fixed : evidence Π (q : QState) →
-          {qMove q qToTube ≡ q : (_ : I) → QState} :=
+      def qBestMove : evidence Π (q : QState) → QState :=
         λ (q : QState) →
-          qind AbsState AbsEquiv (λ (x : QState) → {qMove x qToTube ≡ x : (_ : I) → QState})
-            (λ (x : QState) → propPathsPathIsSet QState (quotPathIsProp AbsState AbsEquiv) (qMove x qToTube) x)
-            (λ (s : AbsState) →
-              wrapHcomP QState (qMove (qcls s) qToTube) (qcls s)
-                (quotEqPath AbsState AbsEquiv (tierRep (tierMove (absTier s) qToTube)) s
-                  (match s motive (λ (st : AbsState) → AbsEquiv (tierRep (tierMove (absTier st) qToTube)) st)
-      #{qmove_fixed_arms}
-                    | absSafe => refl
-                    | absOut => refl)))
+          quotMap AbsState AbsEquiv AbsState AbsEquiv
+            (λ (s : AbsState) → tierRep (tierBestNext (absTier s)))
             (λ (s1 : AbsState) → λ (s2 : AbsState) → λ (rel : AbsEquiv s1 s2) →
-              quotRespSquare AbsState AbsEquiv QState (quotPathIsProp AbsState AbsEquiv)
-                (λ (x : QState) → qMove x qToTube) (λ (x : QState) → x)
-                s1 s2 rel
-                (quotEqPath AbsState AbsEquiv (tierRep (tierMove (absTier s1) qToTube)) s1
-                  (match s1 motive (λ (st : AbsState) → AbsEquiv (tierRep (tierMove (absTier st) qToTube)) st)
-      #{qmove_fixed_arms}
-                    | absSafe => refl
-                    | absOut => refl))
-                (quotEqPath AbsState AbsEquiv (tierRep (tierMove (absTier s2) qToTube)) s2
-                  (match s2 motive (λ (st : AbsState) → AbsEquiv (tierRep (tierMove (absTier st) qToTube)) st)
-      #{qmove_fixed_arms}
-                    | absSafe => refl
-                    | absOut => refl)))
+              cong QTier QTier (λ (t : QTier) → absTier (tierRep (tierBestNext t))) (absTier s1) (absTier s2) rel)
             q
+
+      def QStateLe : spec Π (q1 : QState) → Π (q2 : QState) → Type :=
+        λ (q1 : QState) → λ (q2 : QState) → QLe (qTierIdx q1) (qTierIdx q2)
 
       def qTierSolve : evidence Π (+ n : Nat) → Π (t : QTier) → Nat :=
         λ (+ n : Nat) →
           match n motive (λ _ → Π (t : QTier) → Nat)
             | 0 => λ (t : QTier) → tierReward t
-            | suc m => λ (t : QTier) →
-                max (qTierSolve m (tierMove t qToTube))
-                    (max (qTierSolve m (tierMove t qToSafe))
-                         (qTierSolve m (tierMove t qToOut)))
+            | suc m => λ (t : QTier) → #{qtier_solve_suc}
 
       def qSolve : evidence Π (+ n : Nat) → Π (q : QState) → QNat :=
         λ (+ n : Nat) → λ (q : QState) →
@@ -881,63 +1340,187 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
                 (cong QTier Nat (qTierSolve n) (absTier s1) (absTier s2) rel))
             q
 
-      def c-qTierSolve-eq-reward : evidence Π (+ n : Nat) → Π (t : QTier) → {qTierSolve n t ≡ tierReward t : Nat} :=
+      def c-qTier-bellman-tier : evidence
+          Π (t : QTier) → {#{qtier_bellman_lhs} ≡ tierBestNext t : QTier} :=
+        λ (t : QTier) →
+          match t motive (λ (tx : QTier) →
+            {#{String.replace(qtier_bellman_lhs, "tierMove t ", "tierMove tx ")} ≡ tierBestNext tx : QTier})
+      #{qtier_bellman_arms}
+
+      def c-qTier-bellman-to-tier : evidence
+          Π (+ m : Nat) → Π (+ t : QTier) →
+          {#{fold_max_expr(Enum.map(qactions, fn qa -> "(tierReward (tierIter m (tierMove t #{qa})))" end))}
+           ≡ tierReward (tierIter m #{qtier_bellman_lhs}) : Nat} :=
+        λ (+ m : Nat) → λ (+ t : QTier) →
+          #{qtier_to_tier_body}
+
+      def c-qTierSolve-eq : evidence
+          Π (+ n : Nat) → Π (+ t : QTier) → {qTierSolve n t ≡ tierReward (tierIter n t) : Nat} :=
         λ (+ n : Nat) →
-          match n motive (λ (k : Nat) → Π (t : QTier) → {qTierSolve k t ≡ tierReward t : Nat})
-            | 0 => λ (t : QTier) → refl
-            | suc m => λ (t : QTier) →
-                match t motive (λ (tx : QTier) →
-                  {max (qTierSolve m (tierMove tx qToTube))
-                       (max (qTierSolve m (tierMove tx qToSafe))
-                            (qTierSolve m (tierMove tx qToOut))) ≡ tierReward tx : Nat})
-                  | qtTube =>
-                      rewrite (c-qTierSolve-eq-reward m qtTube)
-                        motive (λ z → {max z (max (qTierSolve m qtSafe) (qTierSolve m qtOut)) ≡ cert-rate-num : Nat}) in
-                      rewrite (c-qTierSolve-eq-reward m qtSafe)
-                        motive (λ z → {max cert-rate-num (max z (qTierSolve m qtOut)) ≡ cert-rate-num : Nat}) in
-                      rewrite (c-qTierSolve-eq-reward m qtOut)
-                        motive (λ z → {max cert-rate-num (max absSafeReward z) ≡ cert-rate-num : Nat}) in
-                      rewrite (c-max-comm absSafeReward 0)
-                        motive (λ z → {max cert-rate-num z ≡ cert-rate-num : Nat}) in
-                      rewrite (c-max-comm cert-rate-num absSafeReward)
-                        motive (λ z → {z ≡ cert-rate-num : Nat}) in
-                      c-max-le-right absSafeReward cert-rate-num c-tier-safe-le-tube
-                  | qtSafe =>
-                      rewrite (c-qTierSolve-eq-reward m qtSafe)
-                        motive (λ z → {max z (max z (qTierSolve m qtOut)) ≡ absSafeReward : Nat}) in
-                      rewrite (c-qTierSolve-eq-reward m qtOut)
-                        motive (λ z → {max absSafeReward (max absSafeReward z) ≡ absSafeReward : Nat}) in
-                      rewrite (c-max-comm absSafeReward 0)
-                        motive (λ z → {max absSafeReward z ≡ absSafeReward : Nat}) in
-                      c-max-idem-eq absSafeReward
-                  | qtOut =>
-                      rewrite (c-qTierSolve-eq-reward m qtOut)
-                        motive (λ z → {max z (max z z) ≡ 0 : Nat}) in
-                      refl
+          match n motive (λ (k : Nat) → Π (+ t : QTier) → {qTierSolve k t ≡ tierReward (tierIter k t) : Nat})
+            | 0 => λ (+ t : QTier) → refl
+            | suc m => λ (+ t : QTier) →
+      #{qtier_solve_rewrites}
+                c-eq-trans Nat
+                  #{fold_max_expr(Enum.map(qactions, fn qa -> "(tierReward (tierIter m (tierMove t #{qa})))" end))}
+                  (tierReward (tierIter m #{qtier_bellman_lhs}))
+                  (tierReward (tierIter m (tierBestNext t)))
+                  (c-qTier-bellman-to-tier m t)
+                  (cong QTier Nat (λ (z : QTier) → tierReward (tierIter m z))
+                    #{qtier_bellman_lhs} (tierBestNext t) (c-qTier-bellman-tier t))
 
-      def qSolve-eq-qReward : evidence Π (+ n : Nat) → Π (q : QState) →
-          {qSolve n q ≡ qReward q : (_ : I) → QNat} :=
-        λ (+ n : Nat) → λ (q : QState) →
-          quotIndPath AbsState AbsEquiv QNat (quotPathIsProp Nat NatEq)
-            (λ (x : QState) → qSolve n x)
-            (λ (x : QState) → qReward x)
-            (λ (s : AbsState) →
-              quotEqPath Nat NatEq (qTierSolve n (absTier s)) (tierReward (absTier s))
-                (c-qTierSolve-eq-reward n (absTier s)))
-            q
-
-      def QStateLe : spec Π (q1 : QState) → Π (q2 : QState) → Type :=
-        λ (q1 : QState) → λ (q2 : QState) → QLe (qReward q1) (qReward q2)
+      def c-qSolve-gate : evidence
+          Π (+ n : Nat) → Π (q1 : QState) → Π (q2 : QState) →
+          {qSub (qSolve n q1) (qSolve n q2)
+           ≡ qGate (qSub (qTierIdx q1) (qTierIdx q2)) (qSub (qSolve n q1) (qSolve n q2)) : (_ : I) → QNat} :=
+        λ (+ n : Nat) → λ (q1 : QState) → λ (q2 : QState) →
+          quotIndPath2 AbsState AbsEquiv AbsState AbsEquiv QNat (quotPathIsProp Nat NatEq)
+            (λ (x : QState) → λ (y : QState) → qSub (qSolve n x) (qSolve n y))
+            (λ (x : QState) → λ (y : QState) → qGate (qSub (qTierIdx x) (qTierIdx y)) (qSub (qSolve n x) (qSolve n y)))
+            (λ (s1 : AbsState) → λ (s2 : AbsState) →
+              c-tier-elim
+                (λ (tx1 : QTier) →
+                  {qcls (minus (qTierSolve n tx1) (qTierSolve n (absTier s2)))
+                   ≡ qcls (c-nat-gate (minus (tierIdx tx1) (tierIdx (absTier s2)))
+                       (minus (qTierSolve n tx1) (qTierSolve n (absTier s2)))) : (_ : I) → QNat})
+                (absTier s1)
+                (λ (+ t1 : QTier) →
+                  c-tier-elim
+                    (λ (tx2 : QTier) →
+                      {qcls (minus (qTierSolve n t1) (qTierSolve n tx2))
+                       ≡ qcls (c-nat-gate (minus (tierIdx t1) (tierIdx tx2))
+                           (minus (qTierSolve n t1) (qTierSolve n tx2))) : (_ : I) → QNat})
+                    (absTier s2)
+                    (λ (+ t2 : QTier) →
+                      quotEqPath Nat NatEq
+                        (minus (qTierSolve n t1) (qTierSolve n t2))
+                        (c-nat-gate (minus (tierIdx t1) (tierIdx t2))
+                          (minus (qTierSolve n t1) (qTierSolve n t2)))
+                        (c-nat-gate-mono
+                          (tierIdx t1) (tierIdx t2)
+                          (qTierSolve n t1) (qTierSolve n t2)
+                          (λ (h : Le (tierIdx t1) (tierIdx t2)) →
+                            rewrite (c-qTierSolve-eq n t1)
+                              motive (λ z1 → Le z1 (qTierSolve n t2)) in
+                            rewrite (c-qTierSolve-eq n t2)
+                              motive (λ z2 → Le (tierReward (tierIter n t1)) z2) in
+                            c-tier-reward-mono (tierIter n t1) (tierIter n t2)
+                              (c-tierIter-mono n t1 t2 h))))))
+            q1 q2
 
       def c-qSolve-mono : evidence Π (+ n : Nat) → Π (q1 : QState) → Π (q2 : QState) →
                                    Π (_ : QStateLe q1 q2) → QLe (qSolve n q1) (qSolve n q2) :=
         λ (+ n : Nat) → λ (q1 : QState) → λ (q2 : QState) → λ (hr : QStateLe q1 q2) →
-          qLe-trans (qSolve n q1) (qReward q1) (qSolve n q2)
-            (qLe-of-path (qSolve n q1) (qReward q1) (qSolve-eq-qReward n q1))
-            (qLe-trans (qReward q1) (qReward q2) (qSolve n q2)
-              hr
-              (qLe-of-path (qReward q2) (qSolve n q2)
-                (symP QNat (qSolve n q2) (qReward q2) (qSolve-eq-qReward n q2))))
+          transP QNat
+            (qSub (qSolve n q1) (qSolve n q2))
+            (qGate (qSub (qTierIdx q1) (qTierIdx q2)) (qSub (qSolve n q1) (qSolve n q2)))
+            (qcls 0)
+            (c-qSolve-gate n q1 q2)
+            (transP QNat
+              (qGate (qSub (qTierIdx q1) (qTierIdx q2)) (qSub (qSolve n q1) (qSolve n q2)))
+              (qGate (qcls 0) (qSub (qSolve n q1) (qSolve n q2)))
+              (qcls 0)
+              (congP QNat QNat (λ (g : QNat) → qGate g (qSub (qSolve n q1) (qSolve n q2)))
+                (qSub (qTierIdx q1) (qTierIdx q2)) (qcls 0) hr)
+              (qGate-zero-l (qSub (qSolve n q1) (qSolve n q2))))
+
+      def c-qReward-mono : evidence Π (q1 : QState) → Π (q2 : QState) →
+                                    Π (_ : QStateLe q1 q2) → QLe (qReward q1) (qReward q2) :=
+        λ (q1 : QState) → λ (q2 : QState) → λ (hr : QStateLe q1 q2) →
+          c-qSolve-mono 0 q1 q2 hr
+
+      def c-qMove-le-best : evidence Π (q : QState) → Π (+ qa : QAction) →
+                                     QStateLe (qMove q qa) (qBestMove q) :=
+        λ (q : QState) → λ (+ qa : QAction) →
+          quotIndPath AbsState AbsEquiv QNat (quotPathIsProp Nat NatEq)
+            (λ (x : QState) → qSub (qTierIdx (qMove x qa)) (qTierIdx (qBestMove x)))
+            (λ (_ : QState) → qcls 0)
+            (λ (s : AbsState) →
+              c-tier-elim
+                (λ (tx : QTier) →
+                  {qcls (minus (tierIdx (absTier (tierRep (tierMove tx qa))))
+                               (tierIdx (absTier (tierRep (tierBestNext tx))))) ≡ qcls 0 : (_ : I) → QNat})
+                (absTier s)
+                (λ (+ t : QTier) →
+                  qLe-of-le
+                    (tierIdx (absTier (tierRep (tierMove t qa))))
+                    (tierIdx (absTier (tierRep (tierBestNext t))))
+                    (rewrite (c-tier-rep-tier (tierMove t qa))
+                       motive (λ z1 → Le (tierIdx z1) (tierIdx (absTier (tierRep (tierBestNext t))))) in
+                     rewrite (c-tier-rep-tier (tierBestNext t))
+                       motive (λ z2 → Le (tierIdx (tierMove t qa)) (tierIdx z2)) in
+                     c-tierMin-le-l (tierBestNext t) (qActToTier qa))))
+            q
+
+      def c-qBestMove-gate : evidence
+          Π (q1 : QState) → Π (q2 : QState) →
+          {qSub (qTierIdx (qBestMove q1)) (qTierIdx (qBestMove q2))
+           ≡ qGate (qSub (qTierIdx q1) (qTierIdx q2)) (qSub (qTierIdx (qBestMove q1)) (qTierIdx (qBestMove q2))) : (_ : I) → QNat} :=
+        λ (q1 : QState) → λ (q2 : QState) →
+          quotIndPath2 AbsState AbsEquiv AbsState AbsEquiv QNat (quotPathIsProp Nat NatEq)
+            (λ (x : QState) → λ (y : QState) → qSub (qTierIdx (qBestMove x)) (qTierIdx (qBestMove y)))
+            (λ (x : QState) → λ (y : QState) → qGate (qSub (qTierIdx x) (qTierIdx y)) (qSub (qTierIdx (qBestMove x)) (qTierIdx (qBestMove y))))
+            (λ (s1 : AbsState) → λ (s2 : AbsState) →
+              c-tier-elim
+                (λ (tx1 : QTier) →
+                  {qcls (minus (tierIdx (absTier (tierRep (tierBestNext tx1))))
+                               (tierIdx (absTier (tierRep (tierBestNext (absTier s2))))))
+                   ≡ qcls (c-nat-gate (minus (tierIdx tx1) (tierIdx (absTier s2)))
+                       (minus (tierIdx (absTier (tierRep (tierBestNext tx1))))
+                              (tierIdx (absTier (tierRep (tierBestNext (absTier s2))))))) : (_ : I) → QNat})
+                (absTier s1)
+                (λ (+ t1 : QTier) →
+                  c-tier-elim
+                    (λ (tx2 : QTier) →
+                      {qcls (minus (tierIdx (absTier (tierRep (tierBestNext t1))))
+                                   (tierIdx (absTier (tierRep (tierBestNext tx2)))))
+                       ≡ qcls (c-nat-gate (minus (tierIdx t1) (tierIdx tx2))
+                           (minus (tierIdx (absTier (tierRep (tierBestNext t1))))
+                                  (tierIdx (absTier (tierRep (tierBestNext tx2)))))) : (_ : I) → QNat})
+                    (absTier s2)
+                    (λ (+ t2 : QTier) →
+                      quotEqPath Nat NatEq
+                        (minus (tierIdx (absTier (tierRep (tierBestNext t1))))
+                               (tierIdx (absTier (tierRep (tierBestNext t2)))))
+                        (c-nat-gate (minus (tierIdx t1) (tierIdx t2))
+                          (minus (tierIdx (absTier (tierRep (tierBestNext t1))))
+                                 (tierIdx (absTier (tierRep (tierBestNext t2))))))
+                        (c-nat-gate-mono
+                          (tierIdx t1) (tierIdx t2)
+                          (tierIdx (absTier (tierRep (tierBestNext t1))))
+                          (tierIdx (absTier (tierRep (tierBestNext t2))))
+                          (λ (h : Le (tierIdx t1) (tierIdx t2)) →
+                            rewrite (c-tier-rep-tier (tierBestNext t1))
+                              motive (λ z1 → Le (tierIdx z1) (tierIdx (absTier (tierRep (tierBestNext t2))))) in
+                            rewrite (c-tier-rep-tier (tierBestNext t2))
+                              motive (λ z2 → Le (tierIdx (tierBestNext t1)) (tierIdx z2)) in
+                            c-tierBestNext-mono t1 t2 h)))))
+            q1 q2
+
+      def c-qBestMove-mono : evidence
+          Π (q1 : QState) → Π (q2 : QState) → Π (_ : QStateLe q1 q2) →
+          QStateLe (qBestMove q1) (qBestMove q2) :=
+        λ (q1 : QState) → λ (q2 : QState) → λ (hr : QStateLe q1 q2) →
+          transP QNat
+            (qSub (qTierIdx (qBestMove q1)) (qTierIdx (qBestMove q2)))
+            (qGate (qSub (qTierIdx q1) (qTierIdx q2)) (qSub (qTierIdx (qBestMove q1)) (qTierIdx (qBestMove q2))))
+            (qcls 0)
+            (c-qBestMove-gate q1 q2)
+            (transP QNat
+              (qGate (qSub (qTierIdx q1) (qTierIdx q2)) (qSub (qTierIdx (qBestMove q1)) (qTierIdx (qBestMove q2))))
+              (qGate (qcls 0) (qSub (qTierIdx (qBestMove q1)) (qTierIdx (qBestMove q2))))
+              (qcls 0)
+              (congP QNat QNat (λ (g : QNat) → qGate g (qSub (qTierIdx (qBestMove q1)) (qTierIdx (qBestMove q2))))
+                (qSub (qTierIdx q1) (qTierIdx q2)) (qcls 0) hr)
+              (qGate-zero-l (qSub (qTierIdx (qBestMove q1)) (qTierIdx (qBestMove q2)))))
+
+      def c-qMove-mono-top : evidence
+          Π (q1 : QState) → Π (q2 : QState) → Π (+ qa : QAction) →
+          Π (_ : QStateLe q1 q2) → QStateLe (qMove q1 qa) (qBestMove q2) :=
+        λ (q1 : QState) → λ (q2 : QState) → λ (+ qa : QAction) → λ (hr : QStateLe q1 q2) →
+          qLe-trans (qTierIdx (qMove q1 qa)) (qTierIdx (qBestMove q1)) (qTierIdx (qBestMove q2))
+            (c-qMove-le-best q1 qa)
+            (c-qBestMove-mono q1 q2 hr)
 
       def qActionAt : evidence Π (q : QState) → Π (+ a : QAction) → Π (n : Nat) → QNat :=
         λ (q : QState) → λ (+ a : QAction) → λ (n : Nat) →
@@ -974,29 +1557,16 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         λ (+ a : QAction) → λ (+ b : QAction) → λ (q : QState) → λ (hr : qRank q a b) →
           c-q-coindHomo-at a b q hr 0
 
-      def c-qMove-best-top : evidence Π (q : QState) → Π (+ qa : QAction) → qRank q qa qToTube :=
-        λ (q : QState) → λ (+ qa : QAction) →
-          qLe-trans (qReward (qMove q qa)) (qReward q) (qReward (qMove q qToTube))
-            (c-qMove-le-self q qa)
-            (qLe-of-path (qReward q) (qReward (qMove q qToTube))
-              (congP QState QNat qReward q (qMove q qToTube)
-                (symP QState (qMove q qToTube) q (c-qMove-best-fixed q))))
-
-      def c-qMove-mono-top : evidence
-          Π (q1 : QState) → Π (q2 : QState) → Π (+ qa : QAction) →
-          Π (_ : QStateLe q1 q2) → QStateLe (qMove q1 qa) (qMove q2 qToTube) :=
-        λ (q1 : QState) → λ (q2 : QState) → λ (+ qa : QAction) → λ (hr : QStateLe q1 q2) →
-          qLe-trans (qReward (qMove q1 qa)) (qReward q1) (qReward (qMove q2 qToTube))
-            (c-qMove-le-self q1 qa)
-            (qLe-trans (qReward q1) (qReward q2) (qReward (qMove q2 qToTube))
-              hr
-              (qLe-of-path (qReward q2) (qReward (qMove q2 qToTube))
-                (congP QState QNat qReward q2 (qMove q2 qToTube)
-                  (symP QState (qMove q2 qToTube) q2 (c-qMove-best-fixed q2)))))
-
       def absActToQ : evidence Π (+ s : AbsState) → Π (+ a : Action) → QAction :=
         λ (+ s : AbsState) → λ (+ a : Action) →
           tierToQAct (absTier (absMove s a))
+
+      def c-qActToTier-tierToQAct : evidence Π (t : QTier) → {qActToTier (tierToQAct t) ≡ t : QTier} :=
+        λ (t : QTier) →
+          match t motive (λ (tx : QTier) → {qActToTier (tierToQAct tx) ≡ tx : QTier})
+      #{qact_tier_inv_arms}
+
+      #{shell_tier_le_defs}
 
       def c-abs-homo-trans-tube : evidence
           Π (+ m : AbsState) →
@@ -1004,10 +1574,21 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         λ (+ m : AbsState) →
           quotEqPath AbsState AbsEquiv m
             (tierRep (tierMove qtTube (tierToQAct (absTier m))))
-            (match (absTier m) motive (λ (tx : QTier) → {tx ≡ absTier (tierRep (tierMove qtTube (tierToQAct tx))) : QTier})
-              | qtTube => refl
-              | qtSafe => refl
-              | qtOut => refl)
+            (rewrite (c-tier-rep-tier (tierMove qtTube (tierToQAct (absTier m))))
+               motive (λ z → {absTier m ≡ z : QTier}) in
+             rewrite (c-qActToTier-tierToQAct (absTier m))
+               motive (λ z → {absTier m ≡ tierMin qtTube z : QTier}) in
+             sym QTier (tierMin qtTube (absTier m)) (absTier m) (c-tierMin-tube-l (absTier m)))
+
+      def c-abs-homo-trans-shell : evidence
+          Π (+ m : AbsState) → Π (+ b : QTier) → Π (_ : {tierMax (absTier m) b ≡ b : QTier}) →
+          {absTier m ≡ absTier (tierRep (tierMin b (qActToTier (tierToQAct (absTier m))))) : QTier} :=
+        λ (+ m : AbsState) → λ (+ b : QTier) → λ (hle : {tierMax (absTier m) b ≡ b : QTier}) →
+          rewrite (c-tier-rep-tier (tierMin b (qActToTier (tierToQAct (absTier m)))))
+            motive (λ z → {absTier m ≡ z : QTier}) in
+          rewrite (c-qActToTier-tierToQAct (absTier m))
+            motive (λ z → {absTier m ≡ tierMin b z : QTier}) in
+          c-tierMin-of-tierMax (absTier m) b hle
 
       def abs-homo-trans : evidence
           Π (+ s : AbsState) → Π (+ a : Action) →
@@ -1016,66 +1597,59 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
           match s motive (λ (st : AbsState) →
             {absToQ (absMove st a) ≡ qMove (absToQ st) (absActToQ st a) : (_ : I) → QState})
       #{abs_homo_trans_phase_arms}
-            | absSafe =>
-                (match (box-sub-bool (step-box safe-box a) safe-box) motive (λ (fl : Bool) →
-                   {absToQ (match fl motive (λ _ → AbsState) | true => absSafe | false => absOut)
-                    ≡ qMove qSafe (tierToQAct (absTier (match fl motive (λ _ → AbsState) | true => absSafe | false => absOut))) : (_ : I) → QState})
-                  | true => reflP QState qSafe
-                  | false => reflP QState qOut)
+      #{abs_homo_trans_shell_arms}
             | absOut => reflP QState qOut
 
       def abs-homo-reward : evidence Π (+ s : AbsState) → {qcls (absReward s) ≡ qReward (absToQ s) : (_ : I) → QNat} :=
         λ (+ s : AbsState) →
           match s motive (λ (st : AbsState) → {qcls (absReward st) ≡ qReward (absToQ st) : (_ : I) → QNat})
-      #{abs_homo_reward_arms}
-            | absSafe => reflP QNat (qcls absSafeReward)
+      #{abs_homo_reward_phase_arms}
+      #{abs_homo_reward_shell_arms}
             | absOut => reflP QNat (qcls 0)
 
       def c-absReward-of-tier : evidence Π (+ s : AbsState) → {absReward s ≡ tierReward (absTier s) : Nat} :=
         λ (+ s : AbsState) →
           match s motive (λ (st : AbsState) → {absReward st ≡ tierReward (absTier st) : Nat})
-      #{abs_reward_of_tier_arms}
-            | absSafe => refl
+      #{abs_reward_of_tier_phase_arms}
+      #{abs_reward_of_tier_shell_arms}
             | absOut => refl
-
-      def c-qActToTier-tierToQAct : evidence Π (t : QTier) → {qActToTier (tierToQAct t) ≡ t : QTier} :=
-        λ (t : QTier) →
-          match t motive (λ (tx : QTier) → {qActToTier (tierToQAct tx) ≡ tx : QTier})
-            | qtTube => refl
-            | qtSafe => refl
-            | qtOut => refl
 
       def abs-homo-policy-correct : evidence
           Π (+ s : AbsState) → {absActToQ s (absPolicy s) ≡ tierBestAct (absTier s) : QAction} :=
         λ (+ s : AbsState) →
           match s motive (λ (st : AbsState) → {absActToQ st (absPolicy st) ≡ tierBestAct (absTier st) : QAction})
-      #{abs_homo_policy_arms}
-            | absSafe => refl
+      #{abs_homo_policy_phase_arms}
+      #{abs_homo_policy_shell_arms}
             | absOut => refl
 
       def c-absMove-policy-tier : evidence
           Π (+ s : AbsState) →
-          {absTier (absMove s (absPolicy s)) ≡ qActToTier (tierBestAct (absTier s)) : QTier} :=
+          {absTier (absMove s (absPolicy s)) ≡ tierBestNext (absTier s) : QTier} :=
         λ (+ s : AbsState) →
           c-eq-trans QTier
             (absTier (absMove s (absPolicy s)))
             (qActToTier (absActToQ s (absPolicy s)))
-            (qActToTier (tierBestAct (absTier s)))
+            (tierBestNext (absTier s))
             (sym QTier (qActToTier (tierToQAct (absTier (absMove s (absPolicy s)))))
               (absTier (absMove s (absPolicy s)))
               (c-qActToTier-tierToQAct (absTier (absMove s (absPolicy s)))))
-            (cong QAction QTier qActToTier
-              (absActToQ s (absPolicy s)) (tierBestAct (absTier s))
-              (abs-homo-policy-correct s))
+            (c-eq-trans QTier
+              (qActToTier (absActToQ s (absPolicy s)))
+              (qActToTier (tierBestAct (absTier s)))
+              (tierBestNext (absTier s))
+              (cong QAction QTier qActToTier
+                (absActToQ s (absPolicy s)) (tierBestAct (absTier s))
+                (abs-homo-policy-correct s))
+              (c-qActToTier-tierToQAct (tierBestNext (absTier s))))
 
-      def c-tierMove-best-eq-tube : evidence
+      def c-qMove-best-eq : evidence
           Π (+ s : AbsState) →
-          {qMove (absToQ s) (tierBestAct (absTier s)) ≡ qMove (absToQ s) qToTube : (_ : I) → QState} :=
+          {qMove (absToQ s) (tierBestAct (absTier s)) ≡ qBestMove (absToQ s) : (_ : I) → QState} :=
         λ (+ s : AbsState) →
           match s motive (λ (st : AbsState) →
-            {qMove (absToQ st) (tierBestAct (absTier st)) ≡ qMove (absToQ st) qToTube : (_ : I) → QState})
-      #{tier_move_best_arms}
-            | absSafe => reflP QState qSafe
+            {qMove (absToQ st) (tierBestAct (absTier st)) ≡ qBestMove (absToQ st) : (_ : I) → QState})
+      #{qmove_best_eq_phase_arms}
+      #{qmove_best_eq_shell_arms}
             | absOut => reflP QState qOut
 
       def absSolve : evidence Π (+ n : Nat) → Π (+ s : AbsState) → Nat :=
@@ -1099,133 +1673,47 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
       def absSuccessorValue : evidence Π (+ s : AbsState) → Π (+ a : Action) → Stream QNat :=
         λ (+ s : AbsState) → λ (+ a : Action) → absValue (absMove s a)
 
-      def tierMax : evidence Π (t1 : QTier) → Π (t2 : QTier) → QTier :=
-        λ (t1 : QTier) → λ (t2 : QTier) →
-          match t1 motive (λ _ → QTier)
-            | qtTube => qtTube
-            | qtSafe =>
-                (match t2 motive (λ _ → QTier)
-                  | qtTube => qtTube
-                  | qtSafe => qtSafe
-                  | qtOut => qtSafe)
-            | qtOut => t2
-
-      def c-tierReward-max : evidence
-          Π (t1 : QTier) → Π (t2 : QTier) →
-          {max (tierReward t1) (tierReward t2) ≡ tierReward (tierMax t1 t2) : Nat} :=
-        λ (t1 : QTier) → λ (t2 : QTier) →
-          match t1 motive (λ (a : QTier) → {max (tierReward a) (tierReward t2) ≡ tierReward (tierMax a t2) : Nat})
-            | qtTube =>
-                (match t2 motive (λ (b : QTier) → {max cert-rate-num (tierReward b) ≡ cert-rate-num : Nat})
-                  | qtTube => c-max-idem-eq cert-rate-num
-                  | qtSafe =>
-                      c-eq-trans Nat (max cert-rate-num absSafeReward) (max absSafeReward cert-rate-num) cert-rate-num
-                        (c-max-comm cert-rate-num absSafeReward)
-                        (c-max-le-right absSafeReward cert-rate-num c-tier-safe-le-tube)
-                  | qtOut =>
-                      c-eq-trans Nat (max cert-rate-num 0) (max 0 cert-rate-num) cert-rate-num
-                        (c-max-comm cert-rate-num 0) refl)
-            | qtSafe =>
-                (match t2 motive (λ (b : QTier) → {max absSafeReward (tierReward b) ≡ tierReward (tierMax qtSafe b) : Nat})
-                  | qtTube => c-max-le-right absSafeReward cert-rate-num c-tier-safe-le-tube
-                  | qtSafe => c-max-idem-eq absSafeReward
-                  | qtOut =>
-                      c-eq-trans Nat (max absSafeReward 0) (max 0 absSafeReward) absSafeReward
-                        (c-max-comm absSafeReward 0) refl)
-            | qtOut => refl
-
-      def c-absReward-max-tier : evidence
-          Π (+ s : AbsState) → Π (+ t : QTier) →
-          {max (absReward s) (tierReward t) ≡ tierReward (tierMax (absTier s) t) : Nat} :=
-        λ (+ s : AbsState) → λ (+ t : QTier) →
-          rewrite (c-absReward-of-tier s)
-            motive (λ z → {max z (tierReward t) ≡ tierReward (tierMax (absTier s) t) : Nat}) in
-          c-tierReward-max (absTier s) t
-
-      def c-tierMax-tube-r : evidence Π (t : QTier) → {tierMax t qtTube ≡ qtTube : QTier} :=
-        λ (t : QTier) →
-          match t motive (λ (tx : QTier) → {tierMax tx qtTube ≡ qtTube : QTier})
-            | qtTube => refl
-            | qtSafe => refl
-            | qtOut => refl
-
-      def c-absMove-safe-tier-le : evidence
-          Π (+ a : Action) → {tierMax (absTier (absMove absSafe a)) qtSafe ≡ qtSafe : QTier} :=
-        λ (+ a : Action) →
-          match (box-sub-bool (step-box safe-box a) safe-box) motive (λ (fl : Bool) →
-            {tierMax (absTier (match fl motive (λ _ → AbsState) | true => absSafe | false => absOut)) qtSafe ≡ qtSafe : QTier})
-            | true => refl
-            | false => refl
-
-      def c-tierMax-le-safe-comm : evidence
-          Π (t : QTier) → Π (_ : {tierMax t qtSafe ≡ qtSafe : QTier}) →
-          {tierMax qtSafe t ≡ qtSafe : QTier} :=
-        λ (t : QTier) →
-          match t motive (λ (tx : QTier) → Π (_ : {tierMax tx qtSafe ≡ qtSafe : QTier}) → {tierMax qtSafe tx ≡ qtSafe : QTier})
-            | qtTube => λ (h : {qtTube ≡ qtSafe : QTier}) → h
-            | qtSafe => λ (_ : {qtSafe ≡ qtSafe : QTier}) → refl
-            | qtOut => λ (_ : {qtSafe ≡ qtSafe : QTier}) → refl
-
-      def c-tierMax-le-safe-comb : evidence
-          Π (t1 : QTier) → Π (t2 : QTier) →
-          Π (_ : {tierMax t1 qtSafe ≡ qtSafe : QTier}) →
-          Π (_ : {tierMax t2 qtSafe ≡ qtSafe : QTier}) →
-          {tierMax (tierMax t1 t2) qtSafe ≡ qtSafe : QTier} :=
-        λ (t1 : QTier) →
-          match t1 motive (λ (x : QTier) → Π (t2 : QTier) →
-            Π (_ : {tierMax x qtSafe ≡ qtSafe : QTier}) →
-            Π (_ : {tierMax t2 qtSafe ≡ qtSafe : QTier}) →
-            {tierMax (tierMax x t2) qtSafe ≡ qtSafe : QTier})
-            | qtTube => λ (t2 : QTier) → λ (h1 : {qtTube ≡ qtSafe : QTier}) → λ (_ : {tierMax t2 qtSafe ≡ qtSafe : QTier}) → h1
-            | qtSafe => λ (t2 : QTier) →
-                (match t2 motive (λ (y : QTier) → Π (_ : {qtSafe ≡ qtSafe : QTier}) →
-                  Π (_ : {tierMax y qtSafe ≡ qtSafe : QTier}) →
-                  {tierMax (tierMax qtSafe y) qtSafe ≡ qtSafe : QTier})
-                  | qtTube => λ (_ : {qtSafe ≡ qtSafe : QTier}) → λ (h2 : {qtTube ≡ qtSafe : QTier}) → h2
-                  | qtSafe => λ (_ : {qtSafe ≡ qtSafe : QTier}) → λ (_ : {qtSafe ≡ qtSafe : QTier}) → refl
-                  | qtOut => λ (_ : {qtSafe ≡ qtSafe : QTier}) → λ (_ : {qtSafe ≡ qtSafe : QTier}) → refl)
-            | qtOut => λ (t2 : QTier) → λ (_ : {qtSafe ≡ qtSafe : QTier}) → λ (h2 : {tierMax t2 qtSafe ≡ qtSafe : QTier}) → h2
-
       def c-abs-bellman-to-tier : evidence
-          Π (+ s : AbsState) → {#{abs_bellman_lhs} ≡ tierReward #{abs_bellman_tier_lhs} : Nat} :=
-        λ (+ s : AbsState) →
+          Π (+ m : Nat) → Π (+ s : AbsState) →
+          {#{abs_bellman_lhs} ≡ tierReward (tierIter m #{abs_bellman_tier_lhs}) : Nat} :=
+        λ (+ m : Nat) → λ (+ s : AbsState) →
           #{abs_bellman_to_tier_body}
 
       def c-abs-bellman-tier : evidence
-          Π (+ s : AbsState) → {#{abs_bellman_tier_lhs} ≡ absTier s : QTier} :=
+          Π (+ s : AbsState) → {#{abs_bellman_tier_lhs} ≡ tierBestNext (absTier s) : QTier} :=
         λ (+ s : AbsState) →
           match s motive (λ (st : AbsState) →
-            {#{String.replace(abs_bellman_tier_lhs, "absMove s ", "absMove st ")} ≡ absTier st : QTier})
-      #{abs_bellman_tier_arms}
-            | absSafe => #{safe_bellman_tier_pf}
+            {#{String.replace(abs_bellman_tier_lhs, "absMove s ", "absMove st ")} ≡ tierBestNext (absTier st) : QTier})
+      #{abs_bellman_tier_phase_arms}
+      #{abs_bellman_tier_shell_arms}
             | absOut => refl
 
       def c-abs-bellman-fixed : evidence
-          Π (+ s : AbsState) → {#{abs_bellman_lhs} ≡ absReward s : Nat} :=
-        λ (+ s : AbsState) →
-          c-eq-trans Nat #{abs_bellman_lhs} (tierReward (absTier s)) (absReward s)
-            (c-eq-trans Nat #{abs_bellman_lhs} (tierReward #{abs_bellman_tier_lhs}) (tierReward (absTier s))
-              (c-abs-bellman-to-tier s)
-              (cong QTier Nat tierReward #{abs_bellman_tier_lhs} (absTier s) (c-abs-bellman-tier s)))
-            (sym Nat (absReward s) (tierReward (absTier s)) (c-absReward-of-tier s))
+          Π (+ m : Nat) → Π (+ s : AbsState) →
+          {#{abs_bellman_lhs} ≡ tierReward (tierIter (suc m) (absTier s)) : Nat} :=
+        λ (+ m : Nat) → λ (+ s : AbsState) →
+          c-eq-trans Nat #{abs_bellman_lhs} (tierReward (tierIter m #{abs_bellman_tier_lhs})) (tierReward (tierIter m (tierBestNext (absTier s))))
+            (c-abs-bellman-to-tier m s)
+            (cong QTier Nat (λ (z : QTier) → tierReward (tierIter m z))
+              #{abs_bellman_tier_lhs} (tierBestNext (absTier s)) (c-abs-bellman-tier s))
 
-      def c-absSolve-eq-reward : evidence Π (+ n : Nat) → Π (+ s : AbsState) → {absSolve n s ≡ absReward s : Nat} :=
+      def c-absSolve-eq : evidence
+          Π (+ n : Nat) → Π (+ s : AbsState) → {absSolve n s ≡ tierReward (tierIter n (absTier s)) : Nat} :=
         λ (+ n : Nat) →
-          match n motive (λ (k : Nat) → Π (+ s : AbsState) → {absSolve k s ≡ absReward s : Nat})
-            | 0 => λ (+ s : AbsState) → refl
+          match n motive (λ (k : Nat) → Π (+ s : AbsState) → {absSolve k s ≡ tierReward (tierIter k (absTier s)) : Nat})
+            | 0 => λ (+ s : AbsState) → c-absReward-of-tier s
             | suc m => λ (+ s : AbsState) →
       #{abs_solve_rewrites}
-                c-abs-bellman-fixed s
+                c-abs-bellman-fixed m s
 
       def abs-homo-solve-eq : evidence
           Π (+ n : Nat) → Π (+ s : AbsState) →
           {qcls (absSolve n s) ≡ qSolve n (absToQ s) : (_ : I) → QNat} :=
         λ (+ n : Nat) → λ (+ s : AbsState) →
-          transP QNat (qcls (absSolve n s)) (qcls (absReward s)) (qSolve n (absToQ s))
-            (quotEqPath Nat NatEq (absSolve n s) (absReward s) (c-absSolve-eq-reward n s))
-            (transP QNat (qcls (absReward s)) (qReward (absToQ s)) (qSolve n (absToQ s))
-              (abs-homo-reward s)
-              (symP QNat (qSolve n (absToQ s)) (qReward (absToQ s)) (qSolve-eq-qReward n (absToQ s))))
+          quotEqPath Nat NatEq (absSolve n s) (qTierSolve n (absTier s))
+            (c-eq-trans Nat (absSolve n s) (tierReward (tierIter n (absTier s))) (qTierSolve n (absTier s))
+              (c-absSolve-eq n s)
+              (sym Nat (qTierSolve n (absTier s)) (tierReward (tierIter n (absTier s))) (c-qTierSolve-eq n (absTier s))))
 
       def abs-homo-actionAt-eq : evidence
           Π (+ s : AbsState) → Π (+ a : Action) → Π (n : Nat) →
@@ -1306,20 +1794,20 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
           rewrite (abs-homo-policy-correct s)
             motive (λ qa → qRank (absToQ s) (absActToQ s a) qa) in
           qLe-trans
-            (qReward (qMove (absToQ s) (absActToQ s a)))
-            (qReward (qMove (absToQ s) qToTube))
-            (qReward (qMove (absToQ s) (tierBestAct (absTier s))))
-            (c-qMove-best-top (absToQ s) (absActToQ s a))
+            (qTierIdx (qMove (absToQ s) (absActToQ s a)))
+            (qTierIdx (qBestMove (absToQ s)))
+            (qTierIdx (qMove (absToQ s) (tierBestAct (absTier s))))
+            (c-qMove-le-best (absToQ s) (absActToQ s a))
             (qLe-of-path
-              (qReward (qMove (absToQ s) qToTube))
-              (qReward (qMove (absToQ s) (tierBestAct (absTier s))))
-              (congP QState QNat qReward
-                (qMove (absToQ s) qToTube)
+              (qTierIdx (qBestMove (absToQ s)))
+              (qTierIdx (qMove (absToQ s) (tierBestAct (absTier s))))
+              (congP QState QNat qTierIdx
+                (qBestMove (absToQ s))
                 (qMove (absToQ s) (tierBestAct (absTier s)))
                 (symP QState
                   (qMove (absToQ s) (tierBestAct (absTier s)))
-                  (qMove (absToQ s) qToTube)
-                  (c-tierMove-best-eq-tube s))))
+                  (qBestMove (absToQ s))
+                  (c-qMove-best-eq s))))
 
       def abs-policy-cshrl-optimal : evidence
           Π (+ s : AbsState) → Π (+ a : Action) →
@@ -1352,42 +1840,42 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
             (qLe-trans (qcls (absReward s)) (qReward (absToQ s)) (qcls (absReward t))
                (qLe-of-path (qcls (absReward s)) (qReward (absToQ s)) (abs-homo-reward s))
                (qLe-trans (qReward (absToQ s)) (qReward (absToQ t)) (qcls (absReward t))
-                 hr
+                 (c-qReward-mono (absToQ s) (absToQ t) hr)
                  (qLe-of-path (qReward (absToQ t)) (qcls (absReward t))
                    (symP QNat (qcls (absReward t)) (qReward (absToQ t)) (abs-homo-reward t)))),
              c-abs-dominates-from other (absMove s (other s)) (absMove t (absPolicy t))
                (qLe-trans
-                 (qReward (absToQ (absMove s (other s))))
-                 (qReward (qMove (absToQ s) (absActToQ s (other s))))
-                 (qReward (absToQ (absMove t (absPolicy t))))
+                 (qTierIdx (absToQ (absMove s (other s))))
+                 (qTierIdx (qMove (absToQ s) (absActToQ s (other s))))
+                 (qTierIdx (absToQ (absMove t (absPolicy t))))
                  (qLe-of-path
-                   (qReward (absToQ (absMove s (other s))))
-                   (qReward (qMove (absToQ s) (absActToQ s (other s))))
-                   (congP QState QNat qReward
+                   (qTierIdx (absToQ (absMove s (other s))))
+                   (qTierIdx (qMove (absToQ s) (absActToQ s (other s))))
+                   (congP QState QNat qTierIdx
                      (absToQ (absMove s (other s)))
                      (qMove (absToQ s) (absActToQ s (other s)))
                      (abs-homo-trans s (other s))))
                  (qLe-trans
-                   (qReward (qMove (absToQ s) (absActToQ s (other s))))
-                   (qReward (qMove (absToQ t) qToTube))
-                   (qReward (absToQ (absMove t (absPolicy t))))
+                   (qTierIdx (qMove (absToQ s) (absActToQ s (other s))))
+                   (qTierIdx (qBestMove (absToQ t)))
+                   (qTierIdx (absToQ (absMove t (absPolicy t))))
                    (c-qMove-mono-top (absToQ s) (absToQ t) (absActToQ s (other s)) hr)
                    (qLe-of-path
-                     (qReward (qMove (absToQ t) qToTube))
-                     (qReward (absToQ (absMove t (absPolicy t))))
-                     (congP QState QNat qReward
-                       (qMove (absToQ t) qToTube)
+                     (qTierIdx (qBestMove (absToQ t)))
+                     (qTierIdx (absToQ (absMove t (absPolicy t))))
+                     (congP QState QNat qTierIdx
+                       (qBestMove (absToQ t))
                        (absToQ (absMove t (absPolicy t)))
                        (transP QState
-                         (qMove (absToQ t) qToTube)
+                         (qBestMove (absToQ t))
                          (qMove (absToQ t) (absActToQ t (absPolicy t)))
                          (absToQ (absMove t (absPolicy t)))
                          (rewrite (abs-homo-policy-correct t)
-                            motive (λ qa → {qMove (absToQ t) qToTube ≡ qMove (absToQ t) qa : (_ : I) → QState}) in
+                            motive (λ qa → {qBestMove (absToQ t) ≡ qMove (absToQ t) qa : (_ : I) → QState}) in
                           symP QState
                             (qMove (absToQ t) (tierBestAct (absTier t)))
-                            (qMove (absToQ t) qToTube)
-                            (c-tierMove-best-eq-tube t))
+                            (qBestMove (absToQ t))
+                            (c-qMove-best-eq t))
                          (symP QState
                            (absToQ (absMove t (absPolicy t)))
                            (qMove (absToQ t) (absActToQ t (absPolicy t)))
@@ -1397,7 +1885,7 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
           Π (+ other : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) →
           Dom QNat QLe (qAbsReturns other s) (qAbsReturns absPolicy s) :=
         λ (+ other : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) →
-          c-abs-dominates-from other s s (qLe-refl (qReward (absToQ s)))
+          c-abs-dominates-from other s s (qLe-refl (qTierIdx (absToQ s)))
 
       def abs-policy-dominates-returns-sum : evidence
           Π (+ other : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) → Π (N : Nat) →
@@ -1445,10 +1933,10 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
                   (c-abs-tube-partial-sum m (absMove q (absPolicy q))
                     (c-eq-trans QTier
                       (absTier (absMove q (absPolicy q)))
-                      (qActToTier (tierBestAct (absTier q)))
+                      (tierBestNext (absTier q))
                       qtTube
                       (c-absMove-policy-tier q)
-                      (rewrite hq2 motive (λ tx → {qActToTier (tierBestAct tx) ≡ qtTube : QTier}) in refl)))
+                      (rewrite hq2 motive (λ tx → {tierBestNext tx ≡ qtTube : QTier}) in refl)))
 
       def concrete-init-tracks-abs-return : evidence
           Π (n : Nat) → Π (+ s : State) → Π (_ : InBox init-box s) →
@@ -1466,8 +1954,40 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
   end
 
   # ---------------------------------------------------------------------------
-  # Phase hulls, concrete transition soundness, reward bounds, exit witnesses
+  # Shell projection, classification, phase hulls, concrete move soundness,
+  # reward bounds, shell safety/recovery witnesses, and exit witnesses
   # ---------------------------------------------------------------------------
+
+  defp build_project_off_tube(k, j) when j == k - 1 do
+    "(match (c-in-box-at-bool 0 safe-shell-#{j} s) motive (λ _ → AbsState) | true => absSafe-#{j} | false => absOut)"
+  end
+
+  defp build_project_off_tube(k, j) do
+    rest = build_project_off_tube(k, j + 1)
+
+    "(match (c-in-box-at-bool 0 safe-shell-#{j} s) motive (λ _ → AbsState) | true => absSafe-#{j} | false => #{rest})"
+  end
+
+  defp build_classify_box(k, j) when j == k - 1 do
+    "(match (box-sub-bool b safe-shell-#{j}) motive (λ _ → AbsState) | true => absSafe-#{j} | false => absOut)"
+  end
+
+  defp build_classify_box(k, j) do
+    rest = build_classify_box(k, j + 1)
+
+    "(match (box-sub-bool b safe-shell-#{j}) motive (λ _ → AbsState) | true => absSafe-#{j} | false => #{rest})"
+  end
+
+  defp build_classify_box_sound(k, j) when j == k - 1 do
+    "(match (box-sub-bool b safe-shell-#{j}) motive (λ (fl : Bool) → Π (_ : {box-sub-bool b safe-shell-#{j} ≡ fl : Bool}) → InAbsState (match fl motive (λ _ → AbsState) | true => absSafe-#{j} | false => absOut) s) | true => (λ (hsub : {box-sub-bool b safe-shell-#{j} ≡ true : Bool}) → c-box-sub-at-sound safe-shell-#{j} b 0 s hb hsub) | false => (λ (_ : {box-sub-bool b safe-shell-#{j} ≡ false : Bool}) → tt)) refl"
+  end
+
+  defp build_classify_box_sound(k, j) do
+    rest_expr = build_classify_box(k, j + 1)
+    rest_pf = build_classify_box_sound(k, j + 1)
+
+    "(match (box-sub-bool b safe-shell-#{j}) motive (λ (fl : Bool) → Π (_ : {box-sub-bool b safe-shell-#{j} ≡ fl : Bool}) → InAbsState (match fl motive (λ _ → AbsState) | true => absSafe-#{j} | false => #{rest_expr}) s) | true => (λ (hsub : {box-sub-bool b safe-shell-#{j} ≡ true : Bool}) → c-box-sub-at-sound safe-shell-#{j} b 0 s hb hsub) | false => (λ (_ : {box-sub-bool b safe-shell-#{j} ≡ false : Bool}) → #{rest_pf})) refl"
+  end
 
   defp build_phase_hull_defs(_host, plan) do
     period = plan.period
@@ -1546,12 +2066,20 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
 
   defp build_abs_move_sound_defs(host, plan) do
     entries = plan.entries
-    safe_keep_set = MapSet.new(plan.safe_keep_actions)
+    shells = plan.shells
+    k_shells = length(shells)
 
-    in_abs_arms =
+    in_abs_phase_arms =
       Enum.map_join(entries, "\n", fn {phi, cname, _act, _coords} ->
         "      | #{cname} => InTree inv-tree-#{phi} s"
       end)
+
+    in_abs_shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        "      | absSafe-#{sh.idx} => InBox safe-shell-#{sh.idx} s"
+      end)
+
+    classify_sound_body = build_classify_box_sound(k_shells, 0)
 
     phase_helper_defs =
       Enum.map_join(entries, "\n\n", fn {phi, cname, pol_act, _coords} ->
@@ -1564,7 +2092,7 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
               if act_key == pol_act do
                 "(concrete-inv-step #{phi} s hq)"
               else
-                "(c-abs-move-phase-safe #{phi} #{act_key} s hq refl)"
+                "(c-abs-move-phase-classify #{phi} #{act_key} s hq)"
               end
             end
           )
@@ -1584,40 +2112,43 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         "      | #{cname} => c-abs-move-sound-#{phi} a s"
       end)
 
-    safe_act_match =
-      render_action_match(
-        host.action_spec,
-        "a",
-        fn a_var -> "InAbsState (absMove absSafe #{a_var}) (fst (step s #{a_var}))" end,
-        fn act_key ->
-          if MapSet.member?(safe_keep_set, act_key) do
-            "(let (h1, h2) = c-in-box-at-copy safe-box 0 s hq in c-box-sub-at-sound safe-box (step-box safe-box #{act_key}) 0 (fst (step s #{act_key})) (step-box-moves safe-box s #{act_key} h1 h2) refl)"
-          else
-            "tt"
-          end
-        end
-      )
+    shell_arms =
+      Enum.map_join(shells, "\n", fn sh ->
+        """
+              | absSafe-#{sh.idx} => λ (hq : InBox safe-shell-#{sh.idx} s) →
+                  rewrite (c-with-action-eq AbsState a (λ (+ ax : Action) → classify-box (step-box safe-shell-#{sh.idx} ax)))
+                    motive (λ z → InAbsState z (fst (step s a))) in
+                  let (h1, h2) = c-in-box-at-copy safe-shell-#{sh.idx} 0 s hq in
+                  c-classify-box-sound (step-box safe-shell-#{sh.idx} a) (fst (step s a))
+                    (step-box-moves safe-shell-#{sh.idx} s a h1
+                      (c-box-sub-at-sound safe-box safe-shell-#{sh.idx} 0 s h2 safe-shell-in-safe-#{sh.idx}))
+        """
+        |> String.trim_trailing()
+      end)
 
     """
     def InAbsState : spec Π (q : AbsState) → Π (+ s : State) → Type :=
       λ (q : AbsState) → λ (+ s : State) →
         match q motive (λ _ → Type)
-    #{in_abs_arms}
-          | absSafe => InBox safe-box s
+    #{in_abs_phase_arms}
+    #{in_abs_shell_arms}
           | absOut => Unit
 
-    def c-abs-move-phase-safe : evidence
+    def c-classify-box-sound : evidence
+        Π (+ b : Box) → Π (+ s : State) → Π (_ : InBox b s) →
+        InAbsState (classify-box b) s :=
+      λ (+ b : Box) → λ (+ s : State) → λ (hb : InBox b s) →
+        #{classify_sound_body}
+
+    def c-abs-move-phase-classify : evidence
         Π (+ phi : Nat) → Π (+ a : Action) → Π (+ s : State) →
         Π (_ : InTree (inv-tree-at phi) s) →
-        Π (_ : {box-sub-bool (step-box (phase-hull-at phi) a) safe-box ≡ true : Bool}) →
-        InBox safe-box (fst (step s a)) :=
+        InAbsState (classify-box (step-box (phase-hull-at phi) a)) (fst (step s a)) :=
       λ (+ phi : Nat) → λ (+ a : Action) → λ (+ s : State) →
       λ (hq : InTree (inv-tree-at phi) s) →
-      λ (hsub : {box-sub-bool (step-box (phase-hull-at phi) a) safe-box ≡ true : Bool}) →
         let (h1, h2) = c-in-tree-copy (inv-tree-at phi) s hq in
-        c-box-sub-at-sound safe-box (step-box (phase-hull-at phi) a) 0 (fst (step s a))
+        c-classify-box-sound (step-box (phase-hull-at phi) a) (fst (step s a))
           (step-box-moves (phase-hull-at phi) s a (c-in-tree-in-hull phi s h1) (concrete-inv-safe phi s h2))
-          hsub
 
     #{phase_helper_defs}
 
@@ -1627,7 +2158,7 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
       λ (+ q : AbsState) → λ (+ a : Action) → λ (+ s : State) →
         match q motive (λ (qx : AbsState) → Π (_ : InAbsState qx s) → InAbsState (absMove qx a) (fst (step s a)))
     #{phase_arms}
-          | absSafe => λ (hq : InBox safe-box s) → #{safe_act_match}
+    #{shell_arms}
           | absOut => λ (_ : Unit) → tt
     """
     |> String.trim_trailing()
@@ -1635,9 +2166,53 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
 
   defp build_action_reward_bound_defs(host, plan) do
     safe_keep_act = plan.safe_keep_act
+    shells = plan.shells
+    outer_idx = length(shells) - 1
+
+    shell_rew_sound_defs =
+      Enum.map_join(shells, "\n\n", fn sh ->
+        """
+        def abs-shell-reward-sound-#{sh.idx} : evidence
+            Π (+ s : State) → Π (_ : InBox safe-shell-#{sh.idx} s) →
+            Le (absReward absSafe-#{sh.idx}) (snd (step s (absPolicy absSafe-#{sh.idx}))) :=
+          λ (+ s : State) → λ (hs : InBox safe-shell-#{sh.idx} s) →
+            let (h1, h2) = c-in-box-at-copy safe-shell-#{sh.idx} 0 s hs in
+            reward-box-lo-sound safe-shell-#{sh.idx} s #{safe_keep_act} h1
+              (c-box-sub-at-sound safe-box safe-shell-#{sh.idx} 0 s h2 safe-shell-in-safe-#{sh.idx})
+        """
+        |> String.trim_trailing()
+      end)
+
+    shell_action_lo_defs =
+      Enum.map_join(shells, "\n\n", fn sh ->
+        """
+        def abs-shell-action-reward-lo-#{sh.idx} : evidence
+            Π (+ a : Action) → Π (+ s : State) → Π (_ : InBox safe-shell-#{sh.idx} s) →
+            Le (reward-box-lo safe-shell-#{sh.idx} a) (snd (step s a)) :=
+          λ (+ a : Action) → λ (+ s : State) → λ (hs : InBox safe-shell-#{sh.idx} s) →
+            let (h1, h2) = c-in-box-at-copy safe-shell-#{sh.idx} 0 s hs in
+            reward-box-lo-sound safe-shell-#{sh.idx} s a h1
+              (c-box-sub-at-sound safe-box safe-shell-#{sh.idx} 0 s h2 safe-shell-in-safe-#{sh.idx})
+        """
+        |> String.trim_trailing()
+      end)
 
     hi_defs =
       if host.has_reward_box_hi do
+        shell_action_hi_defs =
+          Enum.map_join(shells, "\n\n", fn sh ->
+            """
+            def abs-shell-action-reward-hi-#{sh.idx} : evidence
+                Π (+ a : Action) → Π (+ s : State) → Π (_ : InBox safe-shell-#{sh.idx} s) →
+                Le (snd (step s a)) (reward-box-hi safe-shell-#{sh.idx} a) :=
+              λ (+ a : Action) → λ (+ s : State) → λ (hs : InBox safe-shell-#{sh.idx} s) →
+                let (h1, h2) = c-in-box-at-copy safe-shell-#{sh.idx} 0 s hs in
+                reward-box-hi-sound safe-shell-#{sh.idx} s a h1
+                  (c-box-sub-at-sound safe-box safe-shell-#{sh.idx} 0 s h2 safe-shell-in-safe-#{sh.idx})
+            """
+            |> String.trim_trailing()
+          end)
+
         "\n\n" <>
           ("""
            def abs-phase-action-reward-hi : evidence
@@ -1648,12 +2223,12 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
                let (h1, h2) = c-in-tree-copy (inv-tree-at phi) s h in
                reward-box-hi-sound (phase-hull-at phi) s a (c-in-tree-in-hull phi s h1) (concrete-inv-safe phi s h2)
 
+           #{shell_action_hi_defs}
+
            def abs-safe-action-reward-hi : evidence
                Π (+ a : Action) → Π (+ s : State) → Π (_ : InBox safe-box s) →
                Le (snd (step s a)) (reward-box-hi safe-box a) :=
-             λ (+ a : Action) → λ (+ s : State) → λ (hs : InBox safe-box s) →
-               let (h1, h2) = c-in-box-at-copy safe-box 0 s hs in
-               reward-box-hi-sound safe-box s a h1 h2
+             abs-shell-action-reward-hi-#{outer_idx}
            """
            |> String.trim_trailing())
       else
@@ -1661,12 +2236,12 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
       end
 
     """
+    #{shell_rew_sound_defs}
+
     def abs-safe-reward-sound : evidence
         Π (+ s : State) → Π (_ : InBox safe-box s) →
-        Le absSafeReward (snd (step s (absPolicy absSafe))) :=
-      λ (+ s : State) → λ (hs : InBox safe-box s) →
-        let (h1, h2) = c-in-box-at-copy safe-box 0 s hs in
-        reward-box-lo-sound safe-box s #{safe_keep_act} h1 h2
+        Le absSafeReward (snd (step s (absPolicy absSafe-#{outer_idx}))) :=
+      abs-shell-reward-sound-#{outer_idx}
 
     def abs-phase-action-reward-lo : evidence
         Π (+ phi : Nat) → Π (+ a : Action) → Π (+ s : State) →
@@ -1676,14 +2251,77 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         let (h1, h2) = c-in-tree-copy (inv-tree-at phi) s h in
         reward-box-lo-sound (phase-hull-at phi) s a (c-in-tree-in-hull phi s h1) (concrete-inv-safe phi s h2)
 
+    #{shell_action_lo_defs}
+
     def abs-safe-action-reward-lo : evidence
         Π (+ a : Action) → Π (+ s : State) → Π (_ : InBox safe-box s) →
         Le (reward-box-lo safe-box a) (snd (step s a)) :=
-      λ (+ a : Action) → λ (+ s : State) → λ (hs : InBox safe-box s) →
-        let (h1, h2) = c-in-box-at-copy safe-box 0 s hs in
-        reward-box-lo-sound safe-box s a h1 h2#{hi_defs}
+      abs-shell-action-reward-lo-#{outer_idx}#{hi_defs}
     """
     |> String.trim_trailing()
+  end
+
+  defp build_shell_property_defs(host, plan) do
+    shells = plan.shells
+    safe_keep_act = plan.safe_keep_act
+
+    tier_rep_arms =
+      (["qtTube"] ++ Enum.map(shells, &"qtSafe-#{&1.idx}") ++ ["qtOut"])
+      |> Enum.map_join("\n", fn t -> "      | #{t} => refl" end)
+
+    tier_rep_def =
+      """
+      def c-tier-rep-tier : evidence Π (t : QTier) → {absTier (tierRep t) ≡ t : QTier} :=
+        λ (t : QTier) →
+          match t motive (λ (tx : QTier) → {absTier (tierRep tx) ≡ tx : QTier})
+      #{tier_rep_arms}
+      """
+      |> String.trim_trailing()
+
+    # Prove that for every inner shell where all declared actions stay inside safe-box,
+    # absMove never drops to absOut (i.e. tierIdx >= 1 for all actions).
+    all_safe_shells = Enum.filter(shells, & &1.all_actions_safe?)
+
+    all_safe_def =
+      if all_safe_shells != [] do
+        tys =
+          for sh <- all_safe_shells, a <- host.actions do
+            "Le 1 (tierIdx (absTier (absMove absSafe-#{sh.idx} #{a})))"
+          end
+
+        """
+        def abs-shell-all-actions-safe : evidence
+            #{fold_prod_type(tys)} :=
+          #{fold_pair_expr(List.duplicate("tt", length(tys)))}
+        """
+        |> String.trim_trailing()
+      else
+        ""
+      end
+
+    # Prove concrete multi-step inward contraction / recovery witnesses.
+    recovery_shells = Enum.filter(shells, fn sh -> sh.best_next < sh.idx end)
+
+    recovery_def =
+      if recovery_shells != [] do
+        tys =
+          Enum.map(recovery_shells, fn sh ->
+            "{absMove absSafe-#{sh.idx} #{safe_keep_act} ≡ absSafe-#{sh.best_next} : AbsState}"
+          end)
+
+        """
+        def abs-shell-recovery-witness : evidence
+            #{fold_prod_type(tys)} :=
+          #{fold_pair_expr(List.duplicate("refl", length(tys)))}
+        """
+        |> String.trim_trailing()
+      else
+        ""
+      end
+
+    [tier_rep_def, all_safe_def, recovery_def]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n\n")
   end
 
   defp build_safe_corner_exit_defs(%{safe_corner_exits: nil}), do: ""
@@ -1703,6 +2341,309 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
       #{fold_pair_expr(List.duplicate("refl", length(exits)))}
     """
     |> String.trim_trailing()
+  end
+
+  # ---------------------------------------------------------------------------
+  # QTier lattice & monotonicity proof builders
+  # ---------------------------------------------------------------------------
+
+  defp build_tier_max(tiers, idx_map) do
+    arms =
+      Enum.map_join(tiers, "\n", fn t1 ->
+        i1 = Map.fetch!(idx_map, t1)
+
+        inner_arms =
+          Enum.map_join(tiers, " ", fn t2 ->
+            i2 = Map.fetch!(idx_map, t2)
+            res = if i1 >= i2, do: t1, else: t2
+            "| #{t2} => #{res}"
+          end)
+
+        "      | #{t1} => (match t2 motive (λ _ → QTier) #{inner_arms})"
+      end)
+
+    "match t1 motive (λ _ → QTier)\n#{arms}"
+  end
+
+  defp build_tier_min(tiers, idx_map) do
+    arms =
+      Enum.map_join(tiers, "\n", fn t1 ->
+        i1 = Map.fetch!(idx_map, t1)
+
+        inner_arms =
+          Enum.map_join(tiers, " ", fn t2 ->
+            i2 = Map.fetch!(idx_map, t2)
+            res = if i1 <= i2, do: t1, else: t2
+            "| #{t2} => #{res}"
+          end)
+
+        "      | #{t1} => (match t2 motive (λ _ → QTier) #{inner_arms})"
+      end)
+
+    "match t1 motive (λ _ → QTier)\n#{arms}"
+  end
+
+  defp build_tier_reward_mono(tiers, idx_map, k_shells) do
+    # Build adjacent step proofs in ascending index order:
+    # idx 0 (qtOut) -> idx 1 (qtSafe-(K-1)) -> ... -> idx K (qtSafe-0) -> idx K+1 (qtTube).
+    arms =
+      Enum.map_join(tiers, "\n", fn t1 ->
+        i1 = Map.fetch!(idx_map, t1)
+
+        inner_arms =
+          Enum.map_join(tiers, "\n", fn t2 ->
+            i2 = Map.fetch!(idx_map, t2)
+
+            rhs =
+              if i1 <= i2 do
+                proof = chain_tier_reward_le(i1, i2, k_shells)
+                "λ (_ : Le #{i1} #{i2}) → #{proof}"
+              else
+                "λ (h : Le #{i1} #{i2}) → matchEmpty h motive (λ _ → Le (tierReward #{t1}) (tierReward #{t2}))"
+              end
+
+            "            | #{t2} => #{rhs}"
+          end)
+
+        "      | #{t1} =>\n          (match t2 motive (λ (b : QTier) → Π (_ : Le #{i1} (tierIdx b)) → Le (tierReward #{t1}) (tierReward b))\n#{inner_arms})"
+      end)
+
+    "match t1 motive (λ (a : QTier) → Π (_ : Le (tierIdx a) (tierIdx t2)) → Le (tierReward a) (tierReward t2))\n#{arms}"
+  end
+
+  defp tier_reward_expr_at(0, _k), do: "0"
+  defp tier_reward_expr_at(i, k) when i == k + 1, do: "cert-rate-num"
+  defp tier_reward_expr_at(i, k), do: "absShellReward-#{k - i}"
+
+  defp chain_tier_reward_le(0, _i2, _k), do: "tt"
+  defp chain_tier_reward_le(i, i, k), do: "le-refl #{tier_reward_expr_at(i, k)}"
+
+  defp chain_tier_reward_le(i1, i2, k) when i1 < i2 do
+    step_pf =
+      if i1 == k do
+        "c-tier-safe-le-tube"
+      else
+        "c-tier-shell-le-#{k - i1 - 1}"
+      end
+
+    if i1 + 1 == i2 do
+      step_pf
+    else
+      rest = chain_tier_reward_le(i1 + 1, i2, k)
+
+      "(le-trans #{tier_reward_expr_at(i1, k)} #{tier_reward_expr_at(i1 + 1, k)} #{tier_reward_expr_at(i2, k)} #{step_pf} #{rest})"
+    end
+  end
+
+  defp build_tier_best_next_mono(tiers, idx_map, best_next_map) do
+    arms =
+      Enum.map_join(tiers, "\n", fn t1 ->
+        i1 = Map.fetch!(idx_map, t1)
+        b1 = Map.fetch!(best_next_map, t1)
+        ib1 = Map.fetch!(idx_map, b1)
+
+        inner_arms =
+          Enum.map_join(tiers, " ", fn t2 ->
+            i2 = Map.fetch!(idx_map, t2)
+            b2 = Map.fetch!(best_next_map, t2)
+            ib2 = Map.fetch!(idx_map, b2)
+
+            if i1 <= i2 do
+              "| #{t2} => λ (_ : Le #{i1} #{i2}) → tt"
+            else
+              "| #{t2} => λ (h : Le #{i1} #{i2}) → matchEmpty h motive (λ _ → Le #{ib1} #{ib2})"
+            end
+          end)
+
+        "      | #{t1} => (match t2 motive (λ (b : QTier) → Π (_ : Le #{i1} (tierIdx b)) → Le #{ib1} (tierIdx (tierBestNext b))) #{inner_arms})"
+      end)
+
+    "match t1 motive (λ (a : QTier) → Π (_ : Le (tierIdx a) (tierIdx t2)) → Le (tierIdx (tierBestNext a)) (tierIdx (tierBestNext t2)))\n#{arms}"
+  end
+
+  defp build_tier_pair_refl(tiers, lhs, rhs) do
+    arms =
+      Enum.map_join(tiers, "\n", fn t1 ->
+        lhs1 = lhs |> String.replace("T1", t1) |> String.replace("T2", "b")
+        rhs1 = rhs |> String.replace("T1", t1) |> String.replace("T2", "b")
+        inner = Enum.map_join(tiers, " ", fn t2 -> "| #{t2} => refl" end)
+
+        "      | #{t1} => (match t2 motive (λ (b : QTier) → {#{lhs1} ≡ #{rhs1} : QTier}) #{inner})"
+      end)
+
+    lhs_t = lhs |> String.replace("T1", "a") |> String.replace("T2", "t2")
+    rhs_t = rhs |> String.replace("T1", "a") |> String.replace("T2", "t2")
+    "match t1 motive (λ (a : QTier) → {#{lhs_t} ≡ #{rhs_t} : QTier})\n#{arms}"
+  end
+
+  defp build_tier_max_eq_r(tiers, idx_map) do
+    arms =
+      Enum.map_join(tiers, "\n", fn t1 ->
+        i1 = Map.fetch!(idx_map, t1)
+
+        inner =
+          Enum.map_join(tiers, " ", fn t2 ->
+            i2 = Map.fetch!(idx_map, t2)
+
+            if i1 <= i2 do
+              "| #{t2} => λ (_ : Le #{i1} #{i2}) → refl"
+            else
+              "| #{t2} => λ (h : Le #{i1} #{i2}) → matchEmpty h motive (λ _ → {#{t1} ≡ #{t2} : QTier})"
+            end
+          end)
+
+        "      | #{t1} => (match t2 motive (λ (b : QTier) → Π (_ : Le #{i1} (tierIdx b)) → {tierMax #{t1} b ≡ b : QTier}) #{inner})"
+      end)
+
+    "match t1 motive (λ (a : QTier) → Π (_ : Le (tierIdx a) (tierIdx t2)) → {tierMax a t2 ≡ t2 : QTier})\n#{arms}"
+  end
+
+  defp build_tier_max_eq_l(tiers, idx_map) do
+    arms =
+      Enum.map_join(tiers, "\n", fn t1 ->
+        i1 = Map.fetch!(idx_map, t1)
+
+        inner =
+          Enum.map_join(tiers, " ", fn t2 ->
+            i2 = Map.fetch!(idx_map, t2)
+
+            if i2 <= i1 do
+              "| #{t2} => λ (_ : Le #{i2} #{i1}) → refl"
+            else
+              "| #{t2} => λ (h : Le #{i2} #{i1}) → matchEmpty h motive (λ _ → {#{t2} ≡ #{t1} : QTier})"
+            end
+          end)
+
+        "      | #{t1} => (match t2 motive (λ (b : QTier) → Π (_ : Le (tierIdx b) #{i1}) → {tierMax #{t1} b ≡ #{t1} : QTier}) #{inner})"
+      end)
+
+    "match t1 motive (λ (a : QTier) → Π (_ : Le (tierIdx t2) (tierIdx a)) → {tierMax a t2 ≡ a : QTier})\n#{arms}"
+  end
+
+  defp build_tier_min_le_l(tiers, idx_map) do
+    arms =
+      Enum.map_join(tiers, "\n", fn t1 ->
+        i1 = Map.fetch!(idx_map, t1)
+        inner = Enum.map_join(tiers, " ", fn t2 -> "| #{t2} => tt" end)
+
+        "      | #{t1} => (match t2 motive (λ (b : QTier) → Le (tierIdx (tierMin #{t1} b)) #{i1}) #{inner})"
+      end)
+
+    "match t1 motive (λ (a : QTier) → Le (tierIdx (tierMin a t2)) (tierIdx a))\n#{arms}"
+  end
+
+  defp build_tier_min_of_max(tiers, idx_map) do
+    arms =
+      Enum.map_join(tiers, "\n", fn tx ->
+        ix = Map.fetch!(idx_map, tx)
+
+        inner =
+          Enum.map_join(tiers, " ", fn tb ->
+            ib = Map.fetch!(idx_map, tb)
+
+            if ix <= ib do
+              "| #{tb} => λ (_ : {#{tb} ≡ #{tb} : QTier}) → refl"
+            else
+              "| #{tb} => λ (h : {#{tx} ≡ #{tb} : QTier}) → h"
+            end
+          end)
+
+        "      | #{tx} => (match b motive (λ (bx : QTier) → Π (_ : {tierMax #{tx} bx ≡ bx : QTier}) → {#{tx} ≡ tierMin bx #{tx} : QTier}) #{inner})"
+      end)
+
+    "match x motive (λ (xx : QTier) → Π (_ : {tierMax xx b ≡ b : QTier}) → {xx ≡ tierMin b xx : QTier})\n#{arms}"
+  end
+
+  # ---------------------------------------------------------------------------
+  # Symbolic tierMax-based Bellman fixed-point proof builders (O(k))
+  # ---------------------------------------------------------------------------
+
+  defp build_qtier_bellman_to_tier([_last], _idx), do: "refl"
+
+  defp build_qtier_bellman_to_tier([qa, last], _idx) do
+    "c-tierReward-iter-max m (tierMove t #{qa}) (tierMove t #{last})"
+  end
+
+  defp build_qtier_bellman_to_tier([qa | rest], idx) do
+    rest_tier = fold_tier_max_expr(Enum.map(rest, fn r -> "(tierMove t #{r})" end))
+    rest_pf = build_qtier_bellman_to_tier(rest, idx + 1)
+
+    "(rewrite #{rest_pf} motive (λ z#{idx} → {max (tierReward (tierIter m (tierMove t #{qa}))) z#{idx} ≡ tierReward (tierIter m (tierMax (tierMove t #{qa}) #{rest_tier})) : Nat}) in c-tierReward-iter-max m (tierMove t #{qa}) #{rest_tier})"
+  end
+
+  defp build_abs_bellman_to_tier([_last], _idx), do: "refl"
+
+  defp build_abs_bellman_to_tier([a, last], _idx) do
+    "c-tierReward-iter-max m (absTier (absMove s #{a})) (absTier (absMove s #{last}))"
+  end
+
+  defp build_abs_bellman_to_tier([a | rest], idx) do
+    rest_tier = fold_tier_max_expr(Enum.map(rest, fn r -> "(absTier (absMove s #{r}))" end))
+    rest_pf = build_abs_bellman_to_tier(rest, idx + 1)
+
+    "(rewrite #{rest_pf} motive (λ z#{idx} → {max (tierReward (tierIter m (absTier (absMove s #{a})))) z#{idx} ≡ tierReward (tierIter m (tierMax (absTier (absMove s #{a})) #{rest_tier})) : Nat}) in c-tierReward-iter-max m (absTier (absMove s #{a})) #{rest_tier})"
+  end
+
+  defp build_bellman_phase_tier(cname, actions, pol_act) do
+    j = Enum.find_index(actions, &(&1 == pol_act))
+    terms = Enum.map(actions, fn a -> "(absTier (absMove #{cname} #{a}))" end)
+
+    pf_from_j =
+      if j == length(actions) - 1 do
+        "(c-absMove-policy-tier #{cname})"
+      else
+        rest_j = fold_tier_max_expr(Enum.drop(terms, j + 1))
+
+        "(rewrite (c-absMove-policy-tier #{cname}) motive (λ z → {tierMax z #{rest_j} ≡ qtTube : QTier}) in refl)"
+      end
+
+    if j == 0 do
+      pf_from_j
+    else
+      Enum.reduce((j - 1)..0//-1, pf_from_j, fn i, acc ->
+        e_i = Enum.at(terms, i)
+
+        "(rewrite #{acc} motive (λ z#{i} → {tierMax #{e_i} z#{i} ≡ qtTube : QTier}) in c-tierMax-tube-r #{e_i})"
+      end)
+    end
+  end
+
+  defp build_bellman_shell_tier(sh_idx, t_best, actions, safe_keep_act) do
+    cname = "absSafe-#{sh_idx}"
+    le_fn = "c-absMove-shell-tier-le-#{sh_idx}"
+    j = Enum.find_index(actions, &(&1 == safe_keep_act))
+    terms = Enum.map(actions, fn a -> "(absTier (absMove #{cname} #{a}))" end)
+
+    pf_from_j =
+      if j == length(actions) - 1 do
+        "(c-absMove-policy-tier #{cname})"
+      else
+        tail_acts = Enum.drop(actions, j + 1)
+        rest_j = fold_tier_max_expr(Enum.drop(terms, j + 1))
+        pf_rest = build_shell_tail_le(cname, le_fn, t_best, tail_acts)
+
+        "(rewrite (c-absMove-policy-tier #{cname}) motive (λ z → {tierMax z #{rest_j} ≡ #{t_best} : QTier}) in c-eq-trans QTier (tierMax #{t_best} #{rest_j}) (tierMax #{rest_j} #{t_best}) #{t_best} (c-tierMax-comm #{t_best} #{rest_j}) #{pf_rest})"
+      end
+
+    if j == 0 do
+      pf_from_j
+    else
+      Enum.reduce((j - 1)..0//-1, pf_from_j, fn i, acc ->
+        e_i = Enum.at(terms, i)
+        a_i = Enum.at(actions, i)
+
+        "(rewrite #{acc} motive (λ z#{i} → {tierMax #{e_i} z#{i} ≡ #{t_best} : QTier}) in #{le_fn} #{a_i})"
+      end)
+    end
+  end
+
+  defp build_shell_tail_le(_cname, le_fn, _t_best, [a_last]), do: "(#{le_fn} #{a_last})"
+
+  defp build_shell_tail_le(cname, le_fn, t_best, [a | rest]) do
+    rest_expr =
+      fold_tier_max_expr(Enum.map(rest, fn r -> "(absTier (absMove #{cname} #{r}))" end))
+
+    "(c-tierMax-le-comb #{t_best} (absTier (absMove #{cname} #{a})) #{rest_expr} (#{le_fn} #{a}) #{build_shell_tail_le(cname, le_fn, t_best, rest)})"
   end
 
   # ---------------------------------------------------------------------------
@@ -2075,6 +3016,170 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
   # Planning helpers (executed at synthesis time in Elixir)
   # ---------------------------------------------------------------------------
 
+  defp discover_safe_shells(host, cegar, safe_keep_act) do
+    inv_tree_0 = Map.fetch!(cegar.trees, 0)
+
+    # Iterate `step-box` under `safe_keep_act` starting from `safe-box` to discover
+    # strictly contracting nested off-tube shells purely from concrete box dynamics.
+    max_iter = 20
+
+    iter_boxes =
+      Enum.reduce_while(1..max_iter, [host.safe_box], fn _, [cur | _] = acc ->
+        nxt = host.step_box.(cur, safe_keep_act)
+
+        if box_sub?(nxt, cur) and nxt != cur do
+          {:cont, [nxt | acc]}
+        else
+          {:halt, acc}
+        end
+      end)
+      |> Enum.reverse()
+
+    last_t = length(iter_boxes) - 1
+
+    # Candidate iterate indices (innermost to outermost):
+    # tight core (largest valid t up to 20), intermediate contracted shell (~mid),
+    # 2-step contraction B(2), 1-step contraction B(1), and outer B(0) = safe-box.
+    mid_t = div(last_t, 2)
+
+    candidate_indices =
+      [last_t, mid_t, 2, 1, 0]
+      |> Enum.filter(&(&1 >= 0 and &1 <= last_t))
+      |> Enum.uniq()
+      |> Enum.sort(:desc)
+
+    raw_boxes = Enum.map(candidate_indices, &Enum.at(iter_boxes, &1))
+
+    # Try full candidate list first; if any shell lacks a disjoint witness or fails
+    # monotonicity / reward ordering, drop inner shells gracefully down to `[safe_box]`.
+    subsets =
+      [
+        raw_boxes,
+        Enum.uniq([
+          Enum.at(iter_boxes, min(2, last_t)),
+          Enum.at(iter_boxes, min(1, last_t)),
+          host.safe_box
+        ]),
+        Enum.uniq([Enum.at(iter_boxes, min(1, last_t)), host.safe_box]),
+        [host.safe_box]
+      ]
+      |> Enum.uniq()
+
+    Enum.find_value(subsets, :error, fn box_list ->
+      validate_shell_chain(host, cegar, inv_tree_0, safe_keep_act, box_list)
+    end)
+  end
+
+  defp validate_shell_chain(host, cegar, inv_tree_0, safe_keep_act, box_list) do
+    k = length(box_list)
+    # Require outermost shell to be safe-box, strictly nested, and strictly decreasing rewards.
+    rlo_list = Enum.map(box_list, &host.reward_box_lo.(&1, safe_keep_act))
+
+    nested_ok? =
+      List.last(box_list) == host.safe_box and
+        Enum.all?(0..(k - 2)//1, fn j ->
+          b_in = Enum.at(box_list, j)
+          b_out = Enum.at(box_list, j + 1)
+          box_sub?(b_in, b_out) and b_in != b_out
+        end)
+
+    rewards_ok? =
+      hd(rlo_list) <= cegar.cert_rate_num and
+        List.last(rlo_list) > 0 and
+        Enum.all?(0..(k - 2)//1, fn j -> Enum.at(rlo_list, j) > Enum.at(rlo_list, j + 1) end)
+
+    if not (nested_ok? and rewards_ok?) do
+      nil
+    else
+      classify = fn nb ->
+        Enum.find_index(box_list, &box_sub?(nb, &1))
+      end
+
+      best_nexts =
+        Enum.map(box_list, fn b ->
+          classify.(host.step_box.(b, safe_keep_act))
+        end)
+
+      # Every shell's safe_keep_act must stay in or contract inward (best_next <= j),
+      # be monotone in j (best_next(j) <= best_next(j+1)), and dominate every other action.
+      best_ok? =
+        Enum.with_index(best_nexts)
+        |> Enum.all?(fn {bn, j} -> is_integer(bn) and bn <= j end) and
+          Enum.all?(0..(k - 2)//1, fn j ->
+            Enum.at(best_nexts, j) <= Enum.at(best_nexts, j + 1)
+          end) and
+          Enum.with_index(box_list)
+          |> Enum.all?(fn {b, j} ->
+            bn = Enum.at(best_nexts, j)
+
+            Enum.all?(host.actions, fn act ->
+              case classify.(host.step_box.(b, act)) do
+                nil -> true
+                idx -> idx >= bn
+              end
+            end)
+          end)
+
+      if not best_ok? do
+        nil
+      else
+        witnesses =
+          Enum.reduce_while(0..(k - 1), [], fn j, acc ->
+            b = Enum.at(box_list, j)
+            prev = Enum.take(box_list, j)
+
+            case find_shell_witness(host, inv_tree_0, b, prev) do
+              {:ok, wit} -> {:cont, [wit | acc]}
+              :error -> {:halt, :error}
+            end
+          end)
+
+        case witnesses do
+          :error ->
+            nil
+
+          wits_rev ->
+            wits = Enum.reverse(wits_rev)
+
+            shells =
+              for j <- 0..(k - 1) do
+                b = Enum.at(box_list, j)
+
+                all_safe? =
+                  Enum.all?(host.actions, fn act ->
+                    box_sub?(host.step_box.(b, act), host.safe_box)
+                  end)
+
+                %{
+                  idx: j,
+                  box: b,
+                  rlo: Enum.at(rlo_list, j),
+                  best_next: Enum.at(best_nexts, j),
+                  witness: Enum.at(wits, j),
+                  all_actions_safe?: all_safe?
+                }
+              end
+
+            {:ok, shells}
+        end
+      end
+    end
+  end
+
+  defp find_shell_witness(host, inv_tree_0, box, prev_boxes) do
+    candidates = box_corners_and_edges(box)
+
+    case Enum.find(candidates, fn c ->
+           in_box?(box, c) and
+             not Cegar.in_tree?(inv_tree_0, c) and
+             Enum.all?(prev_boxes, fn pb -> not in_box?(pb, c) end) and
+             host.get_coords.(host.mk_state.(c)) == c
+         end) do
+      nil -> :error
+      c -> {:ok, c}
+    end
+  end
+
   defp extract_phase_entries(cegar, period) do
     by_phase =
       cegar.witnesses
@@ -2169,8 +3274,6 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
 
     case scored do
       [{best_act, rlo} | _] when rlo > 0 and rlo <= cegar.cert_rate_num ->
-        # Every other safe-keeping action must have the same tier reward or we
-        # require unique safe-keeping action so absSafeReward is unambiguous.
         if length(keep_actions) == 1 do
           {:ok, best_act, rlo}
         else
@@ -2179,19 +3282,6 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
 
       _ ->
         :error
-    end
-  end
-
-  defp find_safe_witness(host, inv_tree_0) do
-    candidates = box_corners_and_edges(host.safe_box)
-
-    case Enum.find(candidates, fn c ->
-           in_box?(host.safe_box, c) and
-             not Cegar.in_tree?(inv_tree_0, c) and
-             host.get_coords.(host.mk_state.(c)) == c
-         end) do
-      nil -> :error
-      c -> {:ok, c}
     end
   end
 
@@ -2276,7 +3366,6 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
 
   defp find_single_const_chain(host, act, cert_horizon_lo) do
     max_k = 36
-    # Forward-roll init-box up to max_k steps.
     rolled = Enum.scan(1..max_k, host.init_box, fn _, b -> host.step_box.(b, act) end)
     boxes = [host.init_box | rolled]
 
@@ -2289,7 +3378,6 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
 
         if inv != nil and box_sub?(inv, host.safe_box) and box_sub?(host.step_box.(inv, act), inv) do
           r_inv = host.reward_box_hi.(inv, act)
-
           steps = Enum.map(prefix, fn b -> {b, host.reward_box_hi.(b, act)} end)
 
           trans =
@@ -2333,7 +3421,6 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
     n = length(box)
     mid = Enum.map(box, fn {lo, hi} -> div(lo + hi, 2) end)
 
-    # Full corners when n <= 6 (at most 64 points), otherwise extreme faces + corners.
     corners =
       if n <= 6 do
         Enum.reduce(box, [[]], fn {lo, hi}, acc ->
@@ -2353,7 +3440,7 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
         [List.replace_at(mid, d, lo), List.replace_at(mid, d, hi)]
       end)
 
-    Enum.uniq(corners ++ axis_extremes)
+    Enum.uniq(axis_extremes ++ corners)
   end
 
   defp box_sub?(a, b) do
@@ -2366,80 +3453,6 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
 
   defp in_box?(box, coords) do
     Enum.zip(box, coords) |> Enum.all?(fn {{lo, hi}, v} -> v >= lo and v <= hi end)
-  end
-
-  # ---------------------------------------------------------------------------
-  # Symbolic tierMax-based Bellman fixed-point proof builders (O(k))
-  # ---------------------------------------------------------------------------
-
-  defp build_bellman_to_tier([a_last], _idx) do
-    "(c-absReward-of-tier (absMove s #{a_last}))"
-  end
-
-  defp build_bellman_to_tier([a | rest], idx) do
-    rest_tier = fold_tier_max_expr(Enum.map(rest, fn r -> "(absTier (absMove s #{r}))" end))
-    rest_pf = build_bellman_to_tier(rest, idx + 1)
-
-    "(rewrite #{rest_pf} motive (λ z#{idx} → {max (absReward (absMove s #{a})) z#{idx} ≡ tierReward (tierMax (absTier (absMove s #{a})) #{rest_tier}) : Nat}) in c-absReward-max-tier (absMove s #{a}) #{rest_tier})"
-  end
-
-  defp build_bellman_phase_tier(cname, actions, pol_act) do
-    j = Enum.find_index(actions, &(&1 == pol_act))
-    terms = Enum.map(actions, fn a -> "(absTier (absMove #{cname} #{a}))" end)
-
-    pf_from_j =
-      if j == length(actions) - 1 do
-        "(c-absMove-policy-tier #{cname})"
-      else
-        rest_j = fold_tier_max_expr(Enum.drop(terms, j + 1))
-
-        "(rewrite (c-absMove-policy-tier #{cname}) motive (λ z → {tierMax z #{rest_j} ≡ qtTube : QTier}) in refl)"
-      end
-
-    if j == 0 do
-      pf_from_j
-    else
-      Enum.reduce((j - 1)..0//-1, pf_from_j, fn i, acc ->
-        e_i = Enum.at(terms, i)
-
-        "(rewrite #{acc} motive (λ z#{i} → {tierMax #{e_i} z#{i} ≡ qtTube : QTier}) in c-tierMax-tube-r #{e_i})"
-      end)
-    end
-  end
-
-  defp build_bellman_safe_tier(actions, safe_keep_act) do
-    j = Enum.find_index(actions, &(&1 == safe_keep_act))
-    terms = Enum.map(actions, fn a -> "(absTier (absMove absSafe #{a}))" end)
-
-    pf_from_j =
-      if j == length(actions) - 1 do
-        "(c-absMove-policy-tier absSafe)"
-      else
-        tail_acts = Enum.drop(actions, j + 1)
-        rest_j = fold_tier_max_expr(Enum.drop(terms, j + 1))
-        pf_rest = build_safe_tail_le(tail_acts)
-
-        "(rewrite (c-absMove-policy-tier absSafe) motive (λ z → {tierMax z #{rest_j} ≡ qtSafe : QTier}) in c-tierMax-le-safe-comm #{rest_j} #{pf_rest})"
-      end
-
-    if j == 0 do
-      pf_from_j
-    else
-      Enum.reduce((j - 1)..0//-1, pf_from_j, fn i, acc ->
-        e_i = Enum.at(terms, i)
-        a_i = Enum.at(actions, i)
-
-        "(rewrite #{acc} motive (λ z#{i} → {tierMax #{e_i} z#{i} ≡ qtSafe : QTier}) in c-absMove-safe-tier-le #{a_i})"
-      end)
-    end
-  end
-
-  defp build_safe_tail_le([a_last]), do: "(c-absMove-safe-tier-le #{a_last})"
-
-  defp build_safe_tail_le([a | rest]) do
-    rest_expr = fold_tier_max_expr(Enum.map(rest, fn r -> "(absTier (absMove absSafe #{r}))" end))
-
-    "(c-tierMax-le-safe-comb (absTier (absMove absSafe #{a})) #{rest_expr} (c-absMove-safe-tier-le #{a}) #{build_safe_tail_le(rest)})"
   end
 
   # ---------------------------------------------------------------------------
