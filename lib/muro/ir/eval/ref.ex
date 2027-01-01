@@ -19,7 +19,11 @@ defmodule Muro.IR.Eval.Ref do
 
   @doc "Read the closed normal form `t` as an `Muro.IR.Eval` value."
   def of_normal(book, t) when is_list(book) do
-    {:ok, value!(ctor_table(book), t)}
+    of_normal(ctor_table(book), t)
+  end
+
+  def of_normal(tbl, t) when is_map(tbl) do
+    {:ok, value!(tbl, t)}
   catch
     {:not_value, bad} -> {:error, {:not_value, bad}}
   end
@@ -29,8 +33,14 @@ defmodule Muro.IR.Eval.Ref do
   field is filled with `filler` (default `:one`), which the checker
   never reads. A closure or a stream is `{:error, {:not_term, v}}`.
   """
-  def to_term(book, v, filler \\ :one) when is_list(book) do
-    {:ok, term!(ctor_table(book), v, filler)}
+  def to_term(book, v, filler \\ :one)
+
+  def to_term(book, v, filler) when is_list(book) do
+    to_term(ctor_table(book), v, filler)
+  end
+
+  def to_term(tbl, v, filler) when is_map(tbl) do
+    {:ok, term!(tbl, v, filler)}
   catch
     {:not_term, bad} -> {:error, {:not_term, bad}}
   end

@@ -1,18 +1,129 @@
-defmodule Muro.IRDiffTest do
-  # Differential tests of `Muro.IR.Eval` against `Muro.Check.normalize/3`.
-  # See test/ir_diff_helper.exs for what is compared and how inputs are
-  # generated. The HTTP step book is test/muro_ir_http_diff_test.exs.
-  use ExUnit.Case, async: true
+Code.require_file("ir_diff_helper.exs", __DIR__)
 
-  Code.require_file("ir_diff_helper.exs", __DIR__)
+defmodule Muro.IRDiffCorpus do
+  @moduledoc false
+  # Shared corpus manifest, deterministic sharding, split-book cache, and
+  # differential assertions for `Muro.IRDiffTest` and its concurrent shard and
+  # `:slow` chunk modules.
+  #
+  # Why the corpus is split across separate `async: true` test modules:
+  # ExUnit runs tests within one module sequentially and schedules separate
+  # `async: true` modules concurrently up to `--max-cases`. Each shard or chunk
+  # therefore runs inside ExUnit's own concurrency limit (no nested
+  # `Task.async_stream` multiplying workers) and gets its own 600_000 ms
+  # timeout.
+  #
+  # Why the 51 heavy HalfCheetah wide-integer runs are tagged `:slow`:
+  # `examples/rl_halfcheetah_wide.muro` (412 runs),
+  # `examples/rl_halfcheetah_gpu.muro` (452 runs, importing all of wide), and
+  # `examples/rl_halfcheetah_synth_policy.muro` (462 runs, importing all of gpu)
+  # express Q40 physics, 9x9 matrix/LDLT, constraint, and QP loops as `Nat`
+  # countdown loops over `Mat9W`/`Vec9W`/`ConSetW`/`ResSetW`/`U128`. In
+  # call-by-name `Muro.Check.normalize/3` (`whnf_app` reduces reused arguments
+  # only to WHNF, leaving constructor fields as thunks), 35 of those runs hit
+  # the 15 s `@ref_ms` timeout (e.g. `ldltSolve9W` hits two 15 s timeouts,
+  # `m9AddDiagGoW` scales ~3.5x per iteration, and `phiDerivsDirectW` hits one
+  # 15 s timeout on `rl_halfcheetah_gpu.muro`), `computeFKW` takes ~32 s across
+  # 4 cases (~8 s/case), and 15 top-level physics/QP/step/rollout runs saturate
+  # `@eval_fuel = 100_000` on 3-4 cases (~10-14 s idle per run). Because
+  # `IRDiff.check_run/3` seeds `:rand` with `{ctx.path, name}`, each importing
+  # book generates distinct inputs on multi-field wide structs and is evaluated
+  # independently rather than reusing cached run verdicts.
+  #
+  # Default `mix test` covers all 232 other corpus books plus the 361 / 401 /
+  # 411 fast runs of the three HalfCheetah books across 10 concurrent shards.
+  # The 51 explicitly named heavy runs for each of the three HalfCheetah books
+  # run in 30 concurrent `:slow` modules (10 chunks per book, 5-6 runs each),
+  # executed in CI by `mix test --warnings-as-errors --only slow`. Loaded
+  # split HalfCheetah contexts are shared read-only via `:persistent_term` so
+  # memory stays bounded and each split book is elaborated once per VM.
+
+  import ExUnit.Assertions
 
   alias Muro.IRDiff
 
-  @moduletag timeout: 600_000
-
-  # Every book under examples, test/fixtures, and lib/muro/std (the
-  # standard library). The HTTP step book (test/http_step) has its own module.
   @corpus ["examples/**/*.muro", "test/fixtures/**/*.muro", "lib/muro/std/*.muro"]
+
+  @default_shards 10
+  @slow_chunks_per_book 10
+  @cases 4
+
+  # Minimum run and image-agreement floors per default shard. Across the 10
+  # default shards, the sums (1200 runs, >1200 closures, >1200 shared) strictly
+  # enforce the original corpus-wide >= 1000 / > 1000 bounds.
+  @min_shard_runs 120
+  @min_shard_agreed 120
+
+  @split_halfcheetah_books [
+    {"examples/rl_halfcheetah_wide.muro", :wide, "Wide"},
+    {"examples/rl_halfcheetah_gpu.muro", :gpu, "Gpu"},
+    {"examples/rl_halfcheetah_synth_policy.muro", :synth_policy, "SynthPolicy"}
+  ]
+
+  # Runs in the three HalfCheetah wide-integer books that hit `@ref_ms = 15_000`
+  # `:ref_timeout` on generated inputs (35 runs, including `phiDerivsDirectW`
+  # on `rl_halfcheetah_gpu.muro`) plus `computeFKW` (~32 s across 4 cases,
+  # ~8 s/case, close to `@ref_ms` under concurrent CI load).
+  @slow_ref_timeout_runs [
+    "i128DivQ40",
+    "m9AddRank1GoW",
+    "m9AddRank1W",
+    "m9AddDiagW",
+    "ldltFactorGoW",
+    "ldltFillRowGoW",
+    "ldltResStepW",
+    "ldltDiagW",
+    "ldltSolve9W",
+    "addBodyMassTermsW",
+    "addBodyMassW",
+    "computeMassMatrixGoW",
+    "addBodyBiasTermsW",
+    "computeBiasGoW",
+    "computeBiasW",
+    "computeImpU128",
+    "computeDFromImpW",
+    "impDGoW",
+    "computeImpAndDW",
+    "buildEpConW",
+    "collectLimsGoW",
+    "collectAllConstraintsW",
+    "ghAddRowOptW",
+    "ghAddRowW",
+    "ghAddEpRowsOptW",
+    "ghAddEpOptW",
+    "ghAddEpW",
+    "evalGradHessOptW",
+    "buildResSetW",
+    "buildResSetLoopW",
+    "phiDerivsResW",
+    "lineSearchGoW",
+    "lineSearchResGoW",
+    "constraintForceW",
+    "computeFKW",
+    "phiDerivsDirectW"
+  ]
+
+  # Top-level HalfCheetah physics/QP/step/rollout runs that saturate
+  # `@eval_fuel = 100_000` on 3-4 generated cases (~10-14 s idle per run).
+  @slow_eval_heavy_runs [
+    "computeMassMatrixW",
+    "evalGradHessW",
+    "lineSearchStepW",
+    "lineSearchWithMDiffW",
+    "lineSearchW",
+    "substepSolveGoW",
+    "substepHCW",
+    "runSubstepsW",
+    "stepContW",
+    "stepDiscreteW",
+    "stepDiscreteCodeW",
+    "rolloutPhaseGoW",
+    "rolloutPhasePolicyW",
+    "rolloutFeedbackGoW",
+    "rolloutFeedbackPolicyW"
+  ]
+
+  @heavy_halfcheetah_runs @slow_ref_timeout_runs ++ @slow_eval_heavy_runs
 
   # Books that do not check on their own: negative examples, library
   # fragments that are only imported, books with unsupplied params,
@@ -125,9 +236,14 @@ defmodule Muro.IRDiffTest do
   # kinematics/dynamics, constraint assembly, `substepHC`, and `step*`.
   # `rl_halfcheetah_wide.muro`, `rl_halfcheetah_gpu.muro`, and
   # `rl_halfcheetah_synth_policy.muro` use `std:wide.muro` `I128` Q40 arithmetic,
-  # where only the deepest physics/solver routines (`ldltSolve9W`, `lineSearchW`,
-  # `evalGradHessW`, `substepHCW`, `step*W`) exhaust `@eval_fuel` or `@ref_ms`,
-  # alongside the imported `std:gpu.muro` monoid/fold runs in the GPU books.
+  # where the deepest physics/solver routines (`computeMassMatrixW`,
+  # `evalGradHessW`, `lineSearchW`, `lineSearchWithMDiffW`, `phiDerivsDirectW`,
+  # `substepHCW`, `step*W`) exhaust `@eval_fuel` deterministically on all 4
+  # generated inputs (listed in `@untied`), and countdown-loop routines in
+  # `@slow_ref_timeout_runs` (such as `ldltSolve9W`, `m9AddDiagW`,
+  # `m9AddRank1W`, `computeBiasW`, `computeDFromImpW`, `phiDerivsResW`) can
+  # hit `@ref_ms = 15_000` in call-by-name `Check.normalize`, alongside the
+  # imported `std:gpu.muro` monoid/fold runs in the GPU books.
   # `rl_hopper.muro` uses unboxed Q40 `U64` arithmetic so all lower-level
   # runs agree, while the four top-level multi-stage RK4 + Newton QP runs
   # (`forwardAcc`, `substepHopper`, `stepCont`, `stepDiscrete`) exceed the
@@ -445,14 +561,16 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_halfcheetah_gpu.muro", "add8"},
     {"examples/rl_halfcheetah_gpu.muro", "and32"},
     {"examples/rl_halfcheetah_gpu.muro", "and8"},
+    {"examples/rl_halfcheetah_gpu.muro", "computeMassMatrixW"},
+    {"examples/rl_halfcheetah_gpu.muro", "evalGradHessW"},
     {"examples/rl_halfcheetah_gpu.muro", "gfold2"},
     {"examples/rl_halfcheetah_gpu.muro", "gfold2-acc"},
     {"examples/rl_halfcheetah_gpu.muro", "gfold2-row"},
     {"examples/rl_halfcheetah_gpu.muro", "greduce"},
     {"examples/rl_halfcheetah_gpu.muro", "gscan"},
     {"examples/rl_halfcheetah_gpu.muro", "gscan8"},
-    {"examples/rl_halfcheetah_gpu.muro", "ldltSolve9W"},
     {"examples/rl_halfcheetah_gpu.muro", "lineSearchW"},
+    {"examples/rl_halfcheetah_gpu.muro", "lineSearchWithMDiffW"},
     {"examples/rl_halfcheetah_gpu.muro", "mul32"},
     {"examples/rl_halfcheetah_gpu.muro", "mul8"},
     {"examples/rl_halfcheetah_gpu.muro", "or32"},
@@ -467,27 +585,32 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_halfcheetah_synth_policy.muro", "add8"},
     {"examples/rl_halfcheetah_synth_policy.muro", "and32"},
     {"examples/rl_halfcheetah_synth_policy.muro", "and8"},
+    {"examples/rl_halfcheetah_synth_policy.muro", "computeMassMatrixW"},
+    {"examples/rl_halfcheetah_synth_policy.muro", "evalGradHessW"},
     {"examples/rl_halfcheetah_synth_policy.muro", "gfold2"},
     {"examples/rl_halfcheetah_synth_policy.muro", "gfold2-acc"},
     {"examples/rl_halfcheetah_synth_policy.muro", "gfold2-row"},
     {"examples/rl_halfcheetah_synth_policy.muro", "greduce"},
     {"examples/rl_halfcheetah_synth_policy.muro", "gscan"},
     {"examples/rl_halfcheetah_synth_policy.muro", "gscan8"},
-    {"examples/rl_halfcheetah_synth_policy.muro", "ldltSolve9W"},
     {"examples/rl_halfcheetah_synth_policy.muro", "lineSearchW"},
+    {"examples/rl_halfcheetah_synth_policy.muro", "lineSearchWithMDiffW"},
     {"examples/rl_halfcheetah_synth_policy.muro", "mul32"},
     {"examples/rl_halfcheetah_synth_policy.muro", "mul8"},
     {"examples/rl_halfcheetah_synth_policy.muro", "or32"},
     {"examples/rl_halfcheetah_synth_policy.muro", "or8"},
+    {"examples/rl_halfcheetah_synth_policy.muro", "phiDerivsDirectW"},
     {"examples/rl_halfcheetah_synth_policy.muro", "stepContW"},
     {"examples/rl_halfcheetah_synth_policy.muro", "stepDiscreteCodeW"},
     {"examples/rl_halfcheetah_synth_policy.muro", "stepDiscreteW"},
     {"examples/rl_halfcheetah_synth_policy.muro", "substepHCW"},
     {"examples/rl_halfcheetah_synth_policy.muro", "xor32"},
     {"examples/rl_halfcheetah_synth_policy.muro", "xor8"},
+    {"examples/rl_halfcheetah_wide.muro", "computeMassMatrixW"},
     {"examples/rl_halfcheetah_wide.muro", "evalGradHessW"},
-    {"examples/rl_halfcheetah_wide.muro", "ldltSolve9W"},
     {"examples/rl_halfcheetah_wide.muro", "lineSearchW"},
+    {"examples/rl_halfcheetah_wide.muro", "lineSearchWithMDiffW"},
+    {"examples/rl_halfcheetah_wide.muro", "phiDerivsDirectW"},
     {"examples/rl_halfcheetah_wide.muro", "stepContW"},
     {"examples/rl_halfcheetah_wide.muro", "stepDiscreteCodeW"},
     {"examples/rl_halfcheetah_wide.muro", "stepDiscreteW"},
@@ -855,65 +978,184 @@ defmodule Muro.IRDiffTest do
     {"test/fixtures/verilog/gpu_fold.muro", "xor8"}
   ]
 
-  @cases 4
+  def default_shards, do: @default_shards
+  def slow_chunks_per_book, do: @slow_chunks_per_book
+  def min_shard_runs, do: @min_shard_runs
+  def min_shard_agreed, do: @min_shard_agreed
+  def split_halfcheetah_books, do: @split_halfcheetah_books
+  def split_halfcheetah_paths, do: Enum.map(@split_halfcheetah_books, &elem(&1, 0))
+  def heavy_halfcheetah_runs, do: @heavy_halfcheetah_runs
+  def slow_ref_timeout_runs, do: @slow_ref_timeout_runs
+  def not_books, do: @not_books
+  def no_runs, do: @no_runs
+  def untied, do: @untied
 
-  defp corpus do
+  def corpus do
     @corpus
     |> Enum.flat_map(&Path.wildcard/1)
     |> Enum.sort()
   end
 
-  defp check_file(path) do
-    case IRDiff.load(path) do
-      {:ok, ctx} ->
-        runs =
-          for name <- IRDiff.all_runs(ctx) do
-            {name, IRDiff.check_run(ctx, name, @cases)}
-          end
+  # Deterministic greedy longest-first (LPT) sharding across `@default_shards`
+  # by import-tree byte size so large RL books land in separate concurrent
+  # ExUnit modules and every shard finishes well inside its timeout.
+  def default_shard_paths(shard_idx)
+      when is_integer(shard_idx) and shard_idx >= 0 and shard_idx < @default_shards do
+    buckets =
+      for i <- 0..(@default_shards - 1), into: %{}, do: {i, {0, []}}
 
-        {path, {:ok, runs}}
+    assigned =
+      corpus()
+      |> Enum.map(fn path -> {import_tree_bytes(path, MapSet.new()), path} end)
+      |> Enum.sort_by(fn {bytes, path} -> {-bytes, path} end)
+      |> Enum.reduce(buckets, fn {bytes, path}, acc ->
+        {idx, {load, paths}} = Enum.min_by(acc, fn {i, {l, _}} -> {l, i} end)
+        Map.put(acc, idx, {load + bytes, [path | paths]})
+      end)
 
-      {:skip, reason} ->
-        {path, {:skip, reason}}
+    assigned
+    |> Map.fetch!(shard_idx)
+    |> elem(1)
+    |> Enum.sort()
+  end
+
+  defp import_tree_bytes(path, seen) do
+    expanded = Path.expand(path)
+
+    if MapSet.member?(seen, expanded) do
+      0
+    else
+      case File.read(expanded) do
+        {:ok, src} ->
+          seen1 = MapSet.put(seen, expanded)
+          dir = Path.dirname(expanded)
+
+          imp_bytes =
+            Regex.scan(~r/^\s*import\s+"([^"]+)"/m, src)
+            |> Enum.reduce(0, fn [_, target], acc ->
+              cond do
+                String.starts_with?(target, "pkg:") ->
+                  acc
+
+                String.starts_with?(target, "std:") ->
+                  std_path =
+                    Path.expand(Path.join("lib/muro/std", String.trim_leading(target, "std:")))
+
+                  acc + import_tree_bytes(std_path, seen1)
+
+                true ->
+                  acc + import_tree_bytes(Path.expand(target, dir), seen1)
+              end
+            end)
+
+          byte_size(src) + imp_bytes
+
+        {:error, _} ->
+          0
+      end
     end
   end
 
-  defp agreed_on?({_, _, {:agree, ks}}, image), do: image in ks
-  defp agreed_on?(_, _), do: false
+  def split_book?(path), do: path in split_halfcheetah_paths()
 
-  test "every run of the corpus agrees with normalize on generated inputs" do
-    results =
-      corpus()
-      |> Task.async_stream(&check_file/1, timeout: :infinity, ordered: true)
-      |> Enum.map(fn {:ok, r} -> r end)
+  def default_runs_for(path, all_runs) do
+    if split_book?(path) do
+      heavy = MapSet.new(@heavy_halfcheetah_runs)
+      Enum.reject(all_runs, &MapSet.member?(heavy, &1))
+    else
+      all_runs
+    end
+  end
 
+  # Deterministic interleaved partition of `@heavy_halfcheetah_runs` across
+  # `@slow_chunks_per_book` chunks so `:ref_timeout` runs and `@eval_fuel` runs
+  # are balanced across chunks.
+  def slow_chunk_runs(path, all_runs, chunk_idx)
+      when is_integer(chunk_idx) and chunk_idx >= 0 and chunk_idx < @slow_chunks_per_book do
+    if split_book?(path) do
+      present = MapSet.new(all_runs)
+
+      @heavy_halfcheetah_runs
+      |> Enum.filter(&MapSet.member?(present, &1))
+      |> Enum.with_index()
+      |> Enum.filter(fn {_name, idx} -> rem(idx, @slow_chunks_per_book) == chunk_idx end)
+      |> Enum.map(&elem(&1, 0))
+    else
+      []
+    end
+  end
+
+  # Share loaded split HalfCheetah contexts across the partition test, default
+  # shard, and 10 `:slow` chunks via `:persistent_term` (zero-copy reads,
+  # loaded once per VM). Non-split books stay process-local and are GC'd
+  # immediately.
+  def load_book(path) do
+    if split_book?(path) do
+      key = {__MODULE__, :split_ctx, path}
+
+      case :persistent_term.get(key, :miss) do
+        :miss ->
+          :global.trans({{__MODULE__, :load_split, path}, self()}, fn ->
+            case :persistent_term.get(key, :miss) do
+              :miss ->
+                loaded = IRDiff.load(path)
+                :persistent_term.put(key, loaded)
+                loaded
+
+              cached ->
+                cached
+            end
+          end)
+
+        cached ->
+          cached
+      end
+    else
+      IRDiff.load(path)
+    end
+  end
+
+  def check_default_shard!(shard_idx) do
+    paths = default_shard_paths(shard_idx)
+    path_set = MapSet.new(paths)
+    heavy_set = MapSet.new(@heavy_halfcheetah_runs)
+
+    results = Enum.map(paths, &check_file_default/1)
     skipped = for {path, {:skip, reason}} <- results, do: {path, reason}
 
-    assert Enum.sort(for {p, :does_not_check} <- skipped, do: p) == Enum.sort(@not_books)
-    assert Enum.sort(for {p, {:no_image, _}} <- skipped, do: p) == Enum.sort(@no_runs)
+    expected_not_books = Enum.filter(@not_books, &MapSet.member?(path_set, &1))
+    expected_no_runs = Enum.filter(@no_runs, &MapSet.member?(path_set, &1))
+
+    assert Enum.sort(for {p, :does_not_check} <- skipped, do: p) == Enum.sort(expected_not_books)
+    assert Enum.sort(for {p, {:no_image, _}} <- skipped, do: p) == Enum.sort(expected_no_runs)
 
     cases = for {path, {:ok, runs}} <- results, {name, cs} <- runs, c <- cs, do: {path, name, c}
     mismatches = for {path, name, {:mismatch, d}} <- cases, do: {path, name, d}
     assert mismatches == []
 
-    # Every run is compared on at least one input. A skip is an input the
-    # reference does not reduce to a first-order value (an ill-typed
-    # generated index, for example) or that exhausts Eval's fuel.
+    # Every default run is compared on at least one input except the exact
+    # `@untied` entries belonging to this shard.
     runs = cases |> Enum.group_by(fn {p, n, _} -> {p, n} end)
 
     never =
       for {key, cs} <- runs, not Enum.any?(cs, &match?({_, _, {:agree, _}}, &1)), do: key
 
-    assert Enum.sort(never) == Enum.sort(@untied)
-    assert map_size(runs) >= 1000
+    expected_untied =
+      for {p, n} <- @untied,
+          MapSet.member?(path_set, p),
+          not (split_book?(p) and MapSet.member?(heavy_set, n)),
+          do: {p, n}
 
-    # The rate is over runs that can produce a value. `@untied` is
-    # already required to skip every input, and a second importer of
-    # those monoid runs would otherwise move the rate.
-    untied = MapSet.new(@untied)
+    assert Enum.sort(never) == Enum.sort(expected_untied)
+    assert map_size(runs) >= @min_shard_runs
+
+    # The rate is over runs that can produce a value. `@untied` is already
+    # required to skip every input, and a second importer of those monoid
+    # runs would otherwise move the rate.
+    untied_set = MapSet.new(expected_untied)
 
     measurable =
-      Enum.reject(cases, fn {path, name, _} -> MapSet.member?(untied, {path, name}) end)
+      Enum.reject(cases, fn {path, name, _} -> MapSet.member?(untied_set, {path, name}) end)
 
     agreed = Enum.count(measurable, &match?({_, _, {:agree, _}}, &1))
     assert agreed >= 0.95 * length(measurable)
@@ -922,14 +1164,200 @@ defmodule Muro.IRDiffTest do
     # (higher-order runs), and beside the default image everywhere else.
     clos = Enum.count(cases, &agreed_on?(&1, :closures))
     plain = Enum.count(cases, &agreed_on?(&1, :shared))
-    assert clos > 1000
-    assert plain > 1000
+    assert clos > @min_shard_agreed
+    assert plain > @min_shard_agreed
 
+    assert_anf_and_loop_agree!(cases)
+  end
+
+  def check_slow_chunk!(path, chunk_idx) do
+    assert {:ok, ctx} = load_book(path)
+    selected = slow_chunk_runs(path, IRDiff.all_runs(ctx), chunk_idx)
+    assert selected != []
+
+    runs_list =
+      IRDiff.with_ref_worker(ctx, fn ctx ->
+        for name <- selected do
+          {name, IRDiff.check_run(ctx, name, @cases)}
+        end
+      end)
+
+    cases = for {name, cs} <- runs_list, c <- cs, do: {path, name, c}
+    mismatches = for {p, name, {:mismatch, d}} <- cases, do: {p, name, d}
+    assert mismatches == []
+
+    # Every skip in the heavy HalfCheetah chunks must be fuel or reference
+    # timeout, never an unexpected generator or stuck-reference failure.
+    bad_skips =
+      for {p, name, {:skip, reason}} <- cases,
+          reason not in [:eval_out_of_fuel, :ref_timeout],
+          do: {p, name, reason}
+
+    assert bad_skips == []
+
+    runs = cases |> Enum.group_by(fn {p, n, _} -> {p, n} end)
+    selected_set = MapSet.new(selected)
+    ref_timeout_set = MapSet.new(@slow_ref_timeout_runs)
+
+    # Runs with zero agreements and zero `:ref_timeout` skips are completely
+    # deterministic and must match `@untied` exactly. Runs whose zero
+    # agreements include a wall-clock `:ref_timeout` must belong to the
+    # explicit `@slow_ref_timeout_runs` set.
+    deterministic_never =
+      for {key, cs} <- runs,
+          not Enum.any?(cs, &match?({_, _, {:agree, _}}, &1)),
+          not Enum.any?(cs, &match?({_, _, {:skip, :ref_timeout}}, &1)),
+          do: key
+
+    timeout_never =
+      for {key, cs} <- runs,
+          not Enum.any?(cs, &match?({_, _, {:agree, _}}, &1)),
+          Enum.any?(cs, &match?({_, _, {:skip, :ref_timeout}}, &1)),
+          do: key
+
+    expected_det_untied =
+      for {p, n} <- @untied,
+          p == path,
+          MapSet.member?(selected_set, n),
+          do: {p, n}
+
+    assert Enum.sort(deterministic_never) == Enum.sort(expected_det_untied)
+
+    unexpected_timeout_never =
+      Enum.reject(timeout_never, fn {_p, n} -> MapSet.member?(ref_timeout_set, n) end)
+
+    assert unexpected_timeout_never == []
+
+    # No non-timeout heavy run may hit `:ref_timeout`.
+    unexpected_ref_timeouts =
+      for {p, n, {:skip, :ref_timeout}} <- cases,
+          not MapSet.member?(ref_timeout_set, n),
+          do: {p, n}
+
+    assert unexpected_ref_timeouts == []
+
+    assert_anf_and_loop_agree!(cases)
+  end
+
+  defp check_file_default(path) do
+    case load_book(path) do
+      {:ok, ctx} ->
+        run_names = default_runs_for(path, IRDiff.all_runs(ctx))
+
+        runs =
+          IRDiff.with_ref_worker(ctx, fn ctx ->
+            for name <- run_names do
+              {name, IRDiff.check_run(ctx, name, @cases)}
+            end
+          end)
+
+        {path, {:ok, runs}}
+
+      {:skip, reason} ->
+        {path, {:skip, reason}}
+    end
+  end
+
+  defp assert_anf_and_loop_agree!(cases) do
     # Every image in A-normal form agrees wherever its source image does.
     # So does the loop image C emits (`Muro.IR.Loop`), beside the shared
     # image it lowers.
     for {img, src} <- [anf: :plain, anf_shared: :shared, anf_closures: :closures, loop: :shared] do
       assert Enum.count(cases, &agreed_on?(&1, img)) == Enum.count(cases, &agreed_on?(&1, src))
+    end
+  end
+
+  defp agreed_on?({_, _, {:agree, ks}}, image), do: image in ks
+  defp agreed_on?(_, _), do: false
+end
+
+defmodule Muro.IRDiffTest do
+  # Differential unit tests and corpus-partition invariants for `Muro.IR.Eval`
+  # against `Muro.Check.normalize/3`. See test/ir_diff_helper.exs for what is
+  # compared and how inputs are generated. The HTTP step book is
+  # test/muro_ir_http_diff_test.exs.
+  use ExUnit.Case, async: true
+
+  alias Muro.{IRDiff, IRDiffCorpus}
+
+  @moduletag timeout: 600_000
+
+  test "the corpus split partitions every book and every run exactly once" do
+    all_books = IRDiffCorpus.corpus()
+    shard_count = IRDiffCorpus.default_shards()
+
+    shard_book_lists =
+      for idx <- 0..(shard_count - 1) do
+        books = IRDiffCorpus.default_shard_paths(idx)
+        assert books != [], "default shard #{idx} is empty"
+        books
+      end
+
+    flat_books = List.flatten(shard_book_lists)
+    assert length(flat_books) == length(Enum.uniq(flat_books))
+    assert Enum.sort(flat_books) == all_books
+
+    book_set = MapSet.new(all_books)
+    not_books = IRDiffCorpus.not_books()
+    no_runs = IRDiffCorpus.no_runs()
+    assert Enum.all?(not_books, &MapSet.member?(book_set, &1))
+    assert Enum.all?(no_runs, &MapSet.member?(book_set, &1))
+    assert MapSet.disjoint?(MapSet.new(not_books), MapSet.new(no_runs))
+
+    skip_set = MapSet.new(not_books ++ no_runs)
+
+    for {path, _run} <- IRDiffCorpus.untied() do
+      assert MapSet.member?(book_set, path), "untied book #{path} not in corpus"
+      refute MapSet.member?(skip_set, path), "untied book #{path} is skipped"
+    end
+
+    heavy = IRDiffCorpus.heavy_halfcheetah_runs()
+    assert length(heavy) == length(Enum.uniq(heavy))
+    heavy_set = MapSet.new(heavy)
+    assert Enum.all?(IRDiffCorpus.slow_ref_timeout_runs(), &MapSet.member?(heavy_set, &1))
+
+    # The sum of per-shard floors preserves the original >= 1000 / > 1000
+    # corpus-wide minimum run and agreement thresholds.
+    assert shard_count * IRDiffCorpus.min_shard_runs() >= 1000
+    assert shard_count * IRDiffCorpus.min_shard_agreed() > 1000
+
+    # Every run of every split HalfCheetah book appears in exactly one place:
+    # either the book's default shard or one of its `:slow` chunks.
+    chunks = IRDiffCorpus.slow_chunks_per_book()
+
+    for path <- IRDiffCorpus.split_halfcheetah_paths() do
+      assert MapSet.member?(book_set, path)
+      assert {:ok, ctx} = IRDiffCorpus.load_book(path)
+      all_runs = IRDiff.all_runs(ctx)
+      run_set = MapSet.new(all_runs)
+
+      assert Enum.all?(heavy, &MapSet.member?(run_set, &1)),
+             "heavy run missing from #{path}: #{inspect(Enum.reject(heavy, &MapSet.member?(run_set, &1)))}"
+
+      default_runs = IRDiffCorpus.default_runs_for(path, all_runs)
+
+      slow_runs_by_chunk =
+        for c <- 0..(chunks - 1) do
+          rs = IRDiffCorpus.slow_chunk_runs(path, all_runs, c)
+          assert rs != [], "slow chunk #{c} for #{path} is empty"
+          rs
+        end
+
+      assigned = default_runs ++ List.flatten(slow_runs_by_chunk)
+      assert length(assigned) == length(Enum.uniq(assigned))
+      assert Enum.sort(assigned) == Enum.sort(all_runs)
+    end
+
+    # Every generated concurrent shard and `:slow` chunk module is defined.
+    for shard_idx <- 0..(shard_count - 1) do
+      mod = Module.concat([Muro, :"IRDiffCorpusShard#{shard_idx + 1}Test"])
+      assert Code.ensure_loaded?(mod), "missing shard module #{inspect(mod)}"
+    end
+
+    for {_path, _key, label} <- IRDiffCorpus.split_halfcheetah_books(),
+        c <- 0..(chunks - 1) do
+      mod = Module.concat([Muro, :"IRDiffHalfCheetah#{label}Slow#{c + 1}Test"])
+      assert Code.ensure_loaded?(mod), "missing slow module #{inspect(mod)}"
     end
   end
 
@@ -947,9 +1375,11 @@ defmodule Muro.IRDiffTest do
     assert length(names) == 4 * 23 + 16
 
     cases =
-      names
-      |> Task.async_stream(&{&1, IRDiff.check_edges(ctx, &1)}, timeout: :infinity)
-      |> Enum.flat_map(fn {:ok, {n, cs}} -> Enum.map(cs, &{n, &1}) end)
+      IRDiff.with_ref_worker(ctx, fn ctx ->
+        Enum.flat_map(names, fn n ->
+          Enum.map(IRDiff.check_edges(ctx, n), &{n, &1})
+        end)
+      end)
 
     assert for({n, {:mismatch, d}} <- cases, do: {n, d}) == []
     assert for({n, {:skip, r}} <- cases, do: {n, r}) == []
@@ -1062,5 +1492,55 @@ defmodule Muro.IRDiffTest do
     d = IRDiff.find_def(ctx.book, "size")
     st = IRDiff.seed({ctx.path, "size"})
     assert IRDiff.gen_args(ctx, d, 5, st) == IRDiff.gen_args(ctx, d, 5, st)
+  end
+
+  test "with_ref_worker recovers after a timeout and tears down cleanly when idle" do
+    {:ok, ctx} = IRDiff.load("examples/half_ok.muro")
+    ast = {:app, {:app, {:def, "plus"}, {:nat, 2}}, {:nat, 3}}
+
+    # Trigger timeout on the first call, recover on the second, and exit with
+    # the worker in `:need_start` after a trailing timeout.
+    IRDiff.with_ref_worker(ctx, fn ctx ->
+      assert {:skip, :ref_timeout} = IRDiff.reference(Map.put(ctx, :ref_ms, 0), ast)
+      assert {:ok, {:nat, 5}} = IRDiff.reference(ctx, ast)
+      assert {:skip, :ref_timeout} = IRDiff.reference(Map.put(ctx, :ref_ms, 0), ast)
+    end)
+  end
+end
+
+# Ten concurrent default corpus shard modules. Each module runs sequentially
+# inside ExUnit's `--max-cases` concurrency limit and gets its own 600_000 ms
+# timeout.
+for shard_idx <- 0..(Muro.IRDiffCorpus.default_shards() - 1) do
+  mod = Module.concat([Muro, :"IRDiffCorpusShard#{shard_idx + 1}Test"])
+
+  defmodule mod do
+    use ExUnit.Case, async: true
+
+    @moduletag timeout: 600_000
+
+    test "corpus shard #{shard_idx + 1}/#{Muro.IRDiffCorpus.default_shards()} agrees with normalize on generated inputs" do
+      Muro.IRDiffCorpus.check_default_shard!(unquote(shard_idx))
+    end
+  end
+end
+
+# Thirty concurrent `:slow` modules (10 chunks x 3 HalfCheetah wide-integer
+# books, 5-6 heavy runs per chunk). Excluded from default `mix test` by
+# `test/test_helper.exs` and run in CI by `mix test --warnings-as-errors --only slow`.
+for {book_path, key, label} <- Muro.IRDiffCorpus.split_halfcheetah_books(),
+    chunk_idx <- 0..(Muro.IRDiffCorpus.slow_chunks_per_book() - 1) do
+  mod = Module.concat([Muro, :"IRDiffHalfCheetah#{label}Slow#{chunk_idx + 1}Test"])
+
+  defmodule mod do
+    use ExUnit.Case, async: true
+
+    @moduletag :slow
+    @moduletag slow_book: key
+    @moduletag timeout: 600_000
+
+    test "#{book_path} heavy chunk #{chunk_idx + 1}/#{Muro.IRDiffCorpus.slow_chunks_per_book()} agrees with normalize on generated inputs" do
+      Muro.IRDiffCorpus.check_slow_chunk!(unquote(book_path), unquote(chunk_idx))
+    end
   end
 end

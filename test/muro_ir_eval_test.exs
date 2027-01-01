@@ -373,6 +373,27 @@ defmodule Muro.IREvalTest do
 
       assert Ref.to_term(book, {:con, "Box", "box", [{:nat, 1}]}, :one) ==
                {:ok, {:app, {:app, {:def, "box"}, :one}, {:nat, 1}}}
+
+      tbl = Ref.ctor_table(book)
+      assert Ref.of_normal(tbl, t) == Ref.of_normal(book, t)
+
+      assert Ref.to_term(tbl, {:con, "Box", "box", [{:nat, 1}]}, :one) ==
+               Ref.to_term(book, {:con, "Box", "box", [{:nat, 1}]}, :one)
+    end
+
+    test "Eval.compile/1 matches raw fun-list evaluation including errors" do
+      {:ok, book} = Muro.Load.file("examples/half_ok.muro")
+      {:ok, funs} = Muro.IR.elaborate(Muro.Prelude.for_emit(book))
+      prog = Muro.IR.Eval.compile(funs)
+
+      assert Muro.IR.Eval.call(prog, "plus", [{:nat, 4}, {:nat, 5}]) ==
+               Muro.IR.Eval.call(funs, "plus", [{:nat, 4}, {:nat, 5}])
+
+      assert Muro.IR.Eval.call(prog, "plus", [{:nat, 4}]) ==
+               Muro.IR.Eval.call(funs, "plus", [{:nat, 4}])
+
+      assert Muro.IR.Eval.eval(prog, {:call, "half", [{:nat, 8}]}) ==
+               Muro.IR.Eval.eval(funs, {:call, "half", [{:nat, 8}]})
     end
   end
 end

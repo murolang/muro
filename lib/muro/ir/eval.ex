@@ -77,8 +77,18 @@ defmodule Muro.IR.Eval do
           | {:stuck_f32, term(), [value()]}
           | {:unknown_term, term()}
 
+  @typedoc "A pre-compiled image produced by `compile/1`."
+  @type program :: %{calls: %{String.t() => map()}, steps: %{String.t() => map()}}
+
   @doc "The fuel `call/4` and `eval/4` start with when `fuel:` is not given."
   def default_fuel, do: @fuel
+
+  @doc """
+  Pre-compile an image for repeated `call/4`, `eval/4`, `take/4`, or
+  `apply_value/4` calls without re-normalizing every function on each call.
+  """
+  @spec compile([map()]) :: program()
+  def compile(funs) when is_list(funs), do: program(funs)
 
   @doc """
   Call the function `name` of `funs` on `args`, a list of values, one per
@@ -87,8 +97,10 @@ defmodule Muro.IR.Eval do
   `opts` may set `fuel:` (default `default_fuel/0`). Returns
   `{:ok, value}` or `{:error, reason}`.
   """
-  @spec call([map()], String.t(), [value()], keyword()) :: {:ok, value()} | {:error, reason()}
-  def call(funs, name, args, opts \\ []) when is_list(funs) and is_list(args) do
+  @spec call([map()] | program(), String.t(), [value()], keyword()) ::
+          {:ok, value()} | {:error, reason()}
+  def call(funs, name, args, opts \\ [])
+      when (is_list(funs) or is_map(funs)) and is_list(args) do
     prog = program(funs)
 
     run(opts, fn fuel ->
@@ -103,8 +115,10 @@ defmodule Muro.IR.Eval do
   Evaluate the term `t` of the image `funs` under `env`, a map from
   binder name to value. Same options and result as `call/4`.
   """
-  @spec eval([map()], term(), map(), keyword()) :: {:ok, value()} | {:error, reason()}
-  def eval(funs, t, env \\ %{}, opts \\ []) when is_list(funs) and is_map(env) do
+  @spec eval([map()] | program(), term(), map(), keyword()) ::
+          {:ok, value()} | {:error, reason()}
+  def eval(funs, t, env \\ %{}, opts \\ [])
+      when (is_list(funs) or is_map(funs)) and is_map(env) do
     prog = program(funs)
     run(opts, fn fuel -> ev(prog, t, env, fuel) end)
   end
@@ -113,9 +127,10 @@ defmodule Muro.IR.Eval do
   The first `n` heads of a stream value of `funs`, as `{:ok, heads}`.
   Each head spends one unit of fuel.
   """
-  @spec take([map()], value(), non_neg_integer(), keyword()) ::
+  @spec take([map()] | program(), value(), non_neg_integer(), keyword()) ::
           {:ok, [value()]} | {:error, reason()}
-  def take(funs, stream, n, opts \\ []) when is_list(funs) and is_integer(n) and n >= 0 do
+  def take(funs, stream, n, opts \\ [])
+      when (is_list(funs) or is_map(funs)) and is_integer(n) and n >= 0 do
     prog = program(funs)
     run(opts, fn fuel -> take_go(prog, stream, n, [], fuel) end)
   end
@@ -130,8 +145,9 @@ defmodule Muro.IR.Eval do
   @doc """
   Apply a closure value to an argument value. Same result as `call/4`.
   """
-  @spec apply_value([map()], value(), value(), keyword()) :: {:ok, value()} | {:error, reason()}
-  def apply_value(funs, f, a, opts \\ []) when is_list(funs) do
+  @spec apply_value([map()] | program(), value(), value(), keyword()) ::
+          {:ok, value()} | {:error, reason()}
+  def apply_value(funs, f, a, opts \\ []) when is_list(funs) or is_map(funs) do
     prog = program(funs)
     run(opts, fn fuel -> appv(prog, f, a, fuel) end)
   end
@@ -149,8 +165,15 @@ defmodule Muro.IR.Eval do
 
   # A generated fold or stream step is never called by name, and its
   # name may also be a source run's name, so steps are a second table.
-  defp program(funs) do
-    funs = Enum.map(funs, &Muro.IR.normalize_fun/1)
+  defp program(%{calls: calls, steps: steps} = prog) when is_map(calls) and is_map(steps),
+    do: prog
+
+  defp program(funs) when is_list(funs) do
+    funs =
+      Enum.map(funs, fn f ->
+        f = Muro.IR.normalize_fun(f)
+        Map.put(f, :__param_names__, Enum.map(f.params, &Muro.IR.param_name/1))
+      end)
 
     %{
       calls: for(f <- funs, not Map.get(f, :generated, false), into: %{}, do: {f.name, f}),
@@ -176,19 +199,17 @@ defmodule Muro.IR.Eval do
 
   defp invoke(prog, fun, args, fuel) do
     fuel = spend(fuel)
-    params = fun.params
+    names = Map.fetch!(fun, :__param_names__)
 
-    if length(params) != length(args) do
-      throw({:ir_eval, {:arity, fun.name, length(params), length(args)}})
+    case bind_names(names, args, %{}) do
+      {:ok, env} -> ev(prog, fun.body, env, fuel)
+      :arity -> throw({:ir_eval, {:arity, fun.name, length(fun.params), length(args)}})
     end
-
-    env =
-      params
-      |> Enum.zip(args)
-      |> Map.new(fn {p, v} -> {Muro.IR.param_name(p), v} end)
-
-    ev(prog, fun.body, env, fuel)
   end
+
+  defp bind_names([], [], env), do: {:ok, env}
+  defp bind_names([n | ns], [v | vs], env), do: bind_names(ns, vs, Map.put(env, n, v))
+  defp bind_names(_ns, _vs, _env), do: :arity
 
   # -- terms -------------------------------------------------------------
 
@@ -395,14 +416,13 @@ defmodule Muro.IR.Eval do
 
   defp ev(_prog, t, _env, _fuel), do: throw({:ir_eval, {:unknown_term, t}})
 
-  defp ev_list(prog, ts, env, fuel) do
-    {vs, fuel} =
-      Enum.reduce(ts, {[], fuel}, fn t, {acc, fuel} ->
-        {v, fuel} = ev(prog, t, env, fuel)
-        {[v | acc], fuel}
-      end)
+  defp ev_list(prog, ts, env, fuel), do: ev_list_go(prog, ts, env, fuel, [])
 
-    {Enum.reverse(vs), fuel}
+  defp ev_list_go(_prog, [], _env, fuel, acc), do: {:lists.reverse(acc), fuel}
+
+  defp ev_list_go(prog, [t | ts], env, fuel, acc) do
+    {v, fuel} = ev(prog, t, env, fuel)
+    ev_list_go(prog, ts, env, fuel, [v | acc])
   end
 
   defp fold(_prog, _step, _caps, acc, <<>>, fuel), do: {acc, fuel}
@@ -468,12 +488,10 @@ defmodule Muro.IR.Eval do
 
     case Enum.find(arms, fn {:arm, c, _ns, _t} -> c == tag end) do
       {:arm, _c, names, body} ->
-        if length(names) != length(fields) do
-          throw({:ir_eval, {:arity, tag, length(names), length(fields)}})
+        case bind_names(names, fields, env) do
+          {:ok, env} -> ev(prog, body, env, fuel)
+          :arity -> throw({:ir_eval, {:arity, tag, length(names), length(fields)}})
         end
-
-        env = names |> Enum.zip(fields) |> Enum.reduce(env, fn {n, f}, e -> Map.put(e, n, f) end)
-        ev(prog, body, env, fuel)
 
       nil ->
         throw({:ir_eval, {:no_arm, v}})
