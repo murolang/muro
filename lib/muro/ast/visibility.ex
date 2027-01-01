@@ -717,25 +717,27 @@ defmodule Muro.Ast.Visibility do
     end
   end
 
-  defp check_proc({:match, _var, arms}, bound, hidden) when is_list(arms) do
-    check_all(arms, fn
-      {:arm, cname, binders, body} ->
-        with :ok <- check_opt_ref(cname, hidden) do
-          bound1 = Enum.reduce(binders, bound, &put_bound(&2, &1))
+  defp check_proc({:match, var, arms}, bound, hidden) when is_list(arms) do
+    with :ok <- check_case_var(var, bound, hidden) do
+      check_all(arms, fn
+        {:arm, cname, binders, body} ->
+          with :ok <- check_opt_ref(cname, hidden) do
+            bound1 = Enum.reduce(binders, bound, &put_bound(&2, &1))
+            check_proc(body, bound1, hidden)
+          end
+
+        {:prod, {:pair, bs}, body} ->
+          bound1 = Enum.reduce(bs, bound, &put_bound(&2, &1))
           check_proc(body, bound1, hidden)
-        end
 
-      {:prod, {:pair, bs}, body} ->
-        bound1 = Enum.reduce(bs, bound, &put_bound(&2, &1))
-        check_proc(body, bound1, hidden)
+        {:prod, {:rec, bs}, body} ->
+          bound1 = Enum.reduce(bs, bound, fn {_f, x}, b -> put_bound(b, x) end)
+          check_proc(body, bound1, hidden)
 
-      {:prod, {:rec, bs}, body} ->
-        bound1 = Enum.reduce(bs, bound, fn {_f, x}, b -> put_bound(b, x) end)
-        check_proc(body, bound1, hidden)
-
-      body ->
-        check_proc(body, bound, hidden)
-    end)
+        body ->
+          check_proc(body, bound, hidden)
+      end)
+    end
   end
 
   defp check_proc(other, _bound, _hidden) do
@@ -801,22 +803,29 @@ defmodule Muro.Ast.Visibility do
   defp check_formula(b, _bound, _hidden) when is_boolean(b), do: :ok
 
   defp check_formula({tag, _role}, _bound, _hidden)
-       when tag in [:empty, :full, :done, :stopped, :dead, :member],
+       when tag in [:empty, :full, :done, :stopped, :dead],
        do: :ok
+
+  defp check_formula({:member, key}, bound, hidden),
+    do: check_tkey(key, bound, hidden)
 
   defp check_formula({tag, step}, _bound, hidden) when tag in [:opened_once, :resolved_once],
     do: check_ref(step, hidden)
 
-  defp check_formula({tag, _key, kind}, _bound, hidden)
-       when tag in [:opened, :held, :resolved, :some_resolved, :earlier_resolved],
-       do: check_ref(kind, hidden)
+  defp check_formula({tag, key, kind}, bound, hidden)
+       when tag in [:opened, :held, :resolved, :some_resolved, :earlier_resolved] do
+    with :ok <- check_tkey(key, bound, hidden), do: check_ref(kind, hidden)
+  end
 
   defp check_formula({:head, _role, tval}, bound, hidden), do: check_tval(tval, bound, hidden)
 
-  defp check_formula({:did, _key, {:msg, _a, _b, _label, pay}}, _bound, hidden),
-    do: check_pay(pay, hidden)
+  defp check_formula({:did, key, {:msg, _a, _b, _label, pay}}, bound, hidden) do
+    with :ok <- check_tkey(key, bound, hidden), do: check_pay(pay, hidden)
+  end
 
-  defp check_formula({:did, _key, {:pick, _p, _label}}, _bound, _hidden), do: :ok
+  defp check_formula({:did, key, {:pick, _p, _label}}, bound, hidden),
+    do: check_tkey(key, bound, hidden)
+
   defp check_formula({:at, _role, _n, _verb}, _bound, _hidden), do: :ok
   defp check_formula({:bound, _role, _name}, _bound, _hidden), do: :ok
   defp check_formula({tag, _role, _name, _n}, _bound, _hidden) when tag in [:le, :lt], do: :ok
@@ -829,6 +838,14 @@ defmodule Muro.Ast.Visibility do
 
   defp check_formula(other, _bound, _hidden) do
     raise ArgumentError, "Muro.Ast.Visibility: unhandled temporal formula #{inspect(other)}"
+  end
+
+  defp check_tkey(name, bound, hidden) when is_binary(name) do
+    if MapSet.member?(bound, name), do: :ok, else: check_ref(name, hidden)
+  end
+
+  defp check_tkey(other, _bound, _hidden) do
+    raise ArgumentError, "Muro.Ast.Visibility: unhandled temporal key #{inspect(other)}"
   end
 
   defp check_tval({:nat, _}, _bound, _hidden), do: :ok

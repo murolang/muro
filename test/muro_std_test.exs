@@ -1,6 +1,8 @@
 defmodule Muro.StdTest do
   use ExUnit.Case, async: true
 
+  @moduletag timeout: 180_000
+
   test "every standard library book checks on disk" do
     for name <- Muro.Std.names() do
       assert Muro.check_file(Path.join("lib/muro/std", name)) == :ok

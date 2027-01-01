@@ -520,6 +520,12 @@ defmodule Muro.QuotientSugarTest do
          session s := recv Nat end
          conform p : s := get (x : Nat) (match x | aTwo-raw => done)
          """, "aTwo-raw"},
+        {"conform_match_scrut",
+         """
+         import "base.muro"
+         session s := recv Nat end
+         conform p : s := get (x : Nat) (match aTwo-raw | zero => done | suc n => done)
+         """, "aTwo-raw"},
         {"family_key",
          """
          import "base.muro"
@@ -552,6 +558,42 @@ defmodule Muro.QuotientSugarTest do
          meet slot : p-wait with p-work buffer 1
          temporal t : slot := forall (k : Two-raw). always true
          """, "Two-raw"},
+        {"temporal_member_key",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         temporal t : slot := always (member aTwo-raw)
+         """, "aTwo-raw"},
+        {"temporal_opened_key",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         temporal t : slot := always (opened aTwo-raw repOk)
+         """, "aTwo-raw"},
+        {"temporal_did_key",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         temporal t : slot := always (done aTwo-raw (alice -> bob : msg))
+         """, "aTwo-raw"},
         {"doc_clause",
          """
          import "base.muro"
