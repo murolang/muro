@@ -526,6 +526,15 @@ defmodule Muro.QuotientSugarTest do
          session s := recv Nat end
          conform p : s := get (x : Nat) (match aTwo-raw | zero => done | suc n => done)
          """, "aTwo-raw"},
+        {"read_match_scrut",
+         """
+         import "base.muro"
+         place home := ambient
+         scheme local := fixed home
+         session s := recv Nat end
+         endpoint ep := s at local
+         read stay r : ep at home := get (x : Nat) (match aTwo-raw done done)
+         """, "aTwo-raw"},
         {"family_key",
          """
          import "base.muro"
@@ -582,6 +591,54 @@ defmodule Muro.QuotientSugarTest do
          meet slot : p-wait with p-work buffer 1
          temporal t : slot := always (opened aTwo-raw repOk)
          """, "aTwo-raw"},
+        {"temporal_held_key",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         temporal t : slot := always (held aTwo-raw repOk)
+         """, "aTwo-raw"},
+        {"temporal_resolved_key",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         temporal t : slot := always (resolved aTwo-raw repOk)
+         """, "aTwo-raw"},
+        {"temporal_some_resolved_key",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         temporal t : slot := always (some_resolved aTwo-raw repOk)
+         """, "aTwo-raw"},
+        {"temporal_earlier_resolved_key",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         temporal t : slot := always (earlier_resolved aTwo-raw repOk)
+         """, "aTwo-raw"},
         {"temporal_did_key",
          """
          import "base.muro"
@@ -593,6 +650,18 @@ defmodule Muro.QuotientSugarTest do
          conform p-wait : s-wait := get (r : Rep) done
          meet slot : p-wait with p-work buffer 1
          temporal t : slot := always (done aTwo-raw (alice -> bob : msg))
+         """, "aTwo-raw"},
+        {"temporal_did_pick_key",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         temporal t : slot := always (done aTwo-raw (alice chooses go))
          """, "aTwo-raw"},
         {"doc_clause",
          """
@@ -636,6 +705,78 @@ defmodule Muro.QuotientSugarTest do
         assert msg =~ "#{expected_name} is internal to the file that declares its quotient",
                "expected #{label} error to name #{expected_name}, got: #{inspect(msg)}"
       end
+
+      # Local binders shadowing `aTwo-raw` remain allowed in `conform`/`read` match
+      # scrutinees and in `forall (aTwo-raw : key)` family temporal formulas.
+      shadow_proc_path = Path.join(dir, "shadow_proc_match.muro")
+
+      File.write!(shadow_proc_path, """
+      import "base.muro"
+
+      data Flag : Type where
+        f0 : Flag
+        f1 : Flag
+
+      place home := ambient
+      scheme local := fixed home
+      session sFlag := recv Flag end
+      endpoint epFlag := sFlag at local
+
+      conform pShadow : sFlag :=
+        get (aTwo-raw : Flag) (match aTwo-raw | f0 => done | f1 => done)
+
+      read stay rShadow : epFlag at home :=
+        get (aTwo-raw : Flag) (match aTwo-raw done done)
+      """)
+
+      assert {:ok, _} = Load.file(shadow_proc_path)
+
+      shadow_fam_path = Path.join(dir, "shadow_temporal_family.muro")
+
+      File.write!(shadow_fam_path, """
+      import "base.muro"
+
+      data Step : Type where
+        front : Step
+        worker : Step
+
+      data Rep : Type where
+        repOk : Rep
+
+      session s-work := send Rep end
+      session s-wait := recv Rep end
+      conform p-work : s-work := put repOk done
+      conform p-wait : s-wait := get (r : Rep) done
+      meet slot : p-wait with p-work buffer 1
+
+      family fam : slot per key of Step
+        front never held
+        worker held until front resolved
+        publish once, held until worker resolved for every key
+
+      temporal shadow-hold : fam :=
+        forall (aTwo-raw : key). always ((opened aTwo-raw worker) implies (some_resolved aTwo-raw front))
+
+      temporal shadow-member : fam :=
+        forall (aTwo-raw : key). always (((opened publish) and (member aTwo-raw)) implies (some_resolved aTwo-raw worker))
+
+      temporal shadow-atoms : fam :=
+        forall (aTwo-raw : key). always (((held aTwo-raw worker) or (resolved aTwo-raw front) or (earlier_resolved aTwo-raw front)) implies true)
+
+      choreography plan
+        roles alice, bob
+        alice -> bob : msg
+        alice chooses
+          go: alice -> bob : go
+          stop: alice -> bob : stop
+
+      family rollout : plan per key
+
+      temporal shadow-did : rollout :=
+        forall (aTwo-raw : key). always ((done aTwo-raw (alice chooses go)) implies (done aTwo-raw (alice -> bob : msg)))
+      """)
+
+      assert {:ok, _} = Load.file(shadow_fam_path)
 
       # Per-declaration diagnostic isolation in `Load.survey` (`muro check --json`) and LSP:
       # healthy sibling definitions stay `proved`, the offending declaration is `failed` with
@@ -733,6 +874,13 @@ defmodule Muro.QuotientSugarTest do
       assert_raise ArgumentError, ~r/unhandled temporal formula/, fn ->
         Visibility.check_decl(
           %{kind: :temporal, name: "t", meeting: "m", formula: {:future_formula}},
+          hidden
+        )
+      end
+
+      assert_raise ArgumentError, ~r/unhandled temporal key/, fn ->
+        Visibility.check_decl(
+          %{kind: :temporal, name: "t", meeting: "m", formula: {:member, :not_a_binary}},
           hidden
         )
       end
