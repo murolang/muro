@@ -10,7 +10,7 @@ defmodule Muro.Prelude do
   calls them, and then as `defp`.
   """
 
-  alias Muro.{Ast, Grade, Parser}
+  alias Muro.{Ast, Check, Grade, Parser, Subst}
 
   @external_resource Path.join(__DIR__, "prelude.muro")
   @source File.read!(Path.join(__DIR__, "prelude.muro"))
@@ -136,76 +136,147 @@ defmodule Muro.Prelude do
 
   defp drop_unused_quotient_raw(user_book) do
     if Enum.any?(user_book, &(Map.get(&1, :quotient_raw) == true)) do
-      live = live_emit_mentions(user_book)
+      case live_emit_mentions(user_book) do
+        {:ok, live} ->
+          Enum.reject(user_book, fn
+            %{kind: :data, quotient_raw: true, name: name, ctors: ctors} ->
+              names = [name | Enum.map(ctors, & &1.name)]
+              not Enum.any?(names, &MapSet.member?(live, &1))
 
-      Enum.reject(user_book, fn
-        %{kind: :data, quotient_raw: true, name: name, ctors: ctors} ->
-          names = [name | Enum.map(ctors, & &1.name)]
-          not Enum.any?(names, &MapSet.member?(live, &1))
+            _ ->
+              false
+          end)
 
-        _ ->
-          false
-      end)
+        :fallback ->
+          user_book
+      end
     else
       user_book
     end
   end
 
-  # Collect top-level names reachable from runtime-visible positions in
-  # `user_book`, ignoring erased Pi/lambda domains, erased call arguments,
-  # erased data constructor fields, match motives, rewrites, annotations,
-  # and proof-only formers.
+  # Collect top-level data/constructor/spec names reachable from
+  # runtime-visible positions in `user_book`, aligned with the kernel's
+  # de Bruijn representation, `Muro.Check.reduce/3` unfolding, and the
+  # post-`Muro.Grade.erase_book/1` erasure rules shared by all backends.
   defp live_emit_mentions(user_book) do
-    all_decls = user_book ++ book()
-    def_qtys = collect_def_qtys(all_decls)
-    ctor_fields = collect_ctor_fields(all_decls)
+    raw_names =
+      for %{kind: :data, quotient_raw: true, name: name} <- user_book,
+          into: MapSet.new(),
+          do: name
 
-    spec_bodies =
-      for d <- user_book,
-          Map.get(d, :kind, :def) == :def and Map.get(d, :mode) == :spec,
-          into: %{} do
-        {d.name, d.body}
-      end
+    scope = for_check(user_book)
+    user_count = Enum.count(user_book, &(Map.get(&1, :kind) != :doc))
 
-    raw_by_name =
-      Enum.reduce(user_book, %{}, fn
-        %{kind: :data, quotient_raw: true, name: name, ctors: ctors} = d, acc ->
-          Enum.reduce([name | Enum.map(ctors, & &1.name)], acc, &Map.put(&2, &1, d))
+    case Ast.book_to_db(scope, params: :open) do
+      {:ok, db_book} ->
+        user_db = Enum.take(db_book, user_count)
+        ctx = build_emit_ctx(db_book, raw_names)
 
-        _, acc ->
-          acc
-      end)
+        raw_by_name =
+          Enum.reduce(user_db, %{}, fn
+            %{kind: :data, name: name, ctors: ctors} = d, acc ->
+              if MapSet.member?(raw_names, name) do
+                Enum.reduce([name | Enum.map(ctors, & &1.name)], acc, &Map.put(&2, &1, d))
+              else
+                acc
+              end
 
-    seed =
-      Enum.reduce(user_book, MapSet.new(), fn d, acc ->
+            _, acc ->
+              acc
+          end)
+
+        seed =
+          Enum.reduce(user_db, MapSet.new(), fn d, acc ->
+            seed_decl_mentions(ctx, d, acc)
+          end)
+
+        {:ok, close_live_mentions(ctx, seed, MapSet.new(), raw_by_name)}
+
+      {:error, _} ->
+        :fallback
+    end
+  end
+
+  defp build_emit_ctx(db_book, raw_names) do
+    {datas, ctors, defs} =
+      Enum.reduce(db_book, {%{}, %{}, %{}}, fn d, {datas, ctors, defs} ->
         case Map.get(d, :kind, :def) do
-          :def ->
-            if Map.get(d, :mode) == :run do
-              acc = live_type_mentions(d.type, MapSet.new(), def_qtys, acc)
-              live_body_mentions(d.body, %{}, def_qtys, ctor_fields, acc)
-            else
-              acc
-            end
-
           :data ->
-            if Map.get(d, :quotient_raw) == true do
-              acc
-            else
-              data_live_mentions(d, def_qtys, acc)
-            end
+            ctors1 =
+              Enum.reduce(d.ctors, ctors, fn c, acc ->
+                Map.put_new(acc, c.name, {d, c})
+              end)
 
-          k when k in [:repr, :session, :choreography, :talk, :family, :endpoint] ->
-            collect_protocol_mentions(d, acc)
+            {Map.put_new(datas, d.name, d), ctors1, defs}
+
+          k when k in [:def, :param, :axiom] ->
+            if is_binary(Map.get(d, :name)) do
+              {datas, ctors, Map.put_new(defs, d.name, d)}
+            else
+              {datas, ctors, defs}
+            end
 
           _ ->
-            acc
+            {datas, ctors, defs}
         end
       end)
 
-    close_live_mentions(seed, MapSet.new(), spec_bodies, raw_by_name, def_qtys)
+    %{
+      book: db_book,
+      fuel: Check.default_fuel(),
+      datas: datas,
+      ctors: ctors,
+      defs: defs,
+      raw_names: raw_names
+    }
   end
 
-  defp close_live_mentions(live, visited, spec_bodies, raw_by_name, def_qtys) do
+  defp seed_decl_mentions(ctx, d, acc) do
+    case Map.get(d, :kind, :def) do
+      :def ->
+        if Map.get(d, :mode) == :run do
+          acc = live_type(ctx, d.type, MapSet.new(), acc)
+          {_ty, acc} = live_body(ctx, d.body, [], d.type, acc)
+          acc
+        else
+          acc
+        end
+
+      :param ->
+        if Map.get(d, :mode) == :run do
+          live_type(ctx, d.type, MapSet.new(), acc)
+        else
+          acc
+        end
+
+      :data ->
+        if MapSet.member?(ctx.raw_names, d.name) do
+          acc
+        else
+          data_live_mentions(ctx, d, acc)
+        end
+
+      k
+      when k in [
+             :repr,
+             :session,
+             :choreography,
+             :talk,
+             :family,
+             :endpoint,
+             :meet,
+             :conform,
+             :read
+           ] ->
+        collect_protocol_mentions(ctx, d, acc)
+
+      _ ->
+        acc
+    end
+  end
+
+  defp close_live_mentions(ctx, live, visited, raw_by_name) do
     frontier = MapSet.difference(live, visited)
 
     if MapSet.size(frontier) == 0 do
@@ -214,386 +285,961 @@ defmodule Muro.Prelude do
       next_live =
         Enum.reduce(frontier, live, fn n, acc ->
           acc =
-            case Map.fetch(spec_bodies, n) do
-              {:ok, body} -> live_type_mentions(body, MapSet.new(), def_qtys, acc)
-              :error -> acc
+            case Map.fetch(ctx.defs, n) do
+              {:ok, %{mode: :spec, body: body}} ->
+                live_type(ctx, body, MapSet.new(), acc)
+
+              _ ->
+                acc
             end
 
           case Map.fetch(raw_by_name, n) do
-            {:ok, data_decl} -> data_live_mentions(data_decl, def_qtys, acc)
+            {:ok, data_decl} -> data_live_mentions(ctx, data_decl, acc)
             :error -> acc
           end
         end)
 
-      close_live_mentions(
-        next_live,
-        MapSet.union(visited, frontier),
-        spec_bodies,
-        raw_by_name,
-        def_qtys
-      )
+      close_live_mentions(ctx, next_live, MapSet.union(visited, frontier), raw_by_name)
     end
   end
 
-  defp data_live_mentions(%{params: params, ctors: ctors} = d, def_qtys, acc) do
-    param_bound =
-      Enum.reduce(params, MapSet.new(), fn {_q, x, _ty}, b -> put_bound(b, x) end)
-
-    acc =
-      Enum.reduce(Map.get(d, :indices, []), acc, fn {_q, _x, ty}, a ->
-        live_type_mentions(ty, param_bound, def_qtys, a)
-      end)
+  # Only live (non-erased) constructor fields survive into emitted data types.
+  # Data parameters are `Type`, data value indices are erased, and constructor
+  # return targets carry only those parameters and erased indices.
+  defp data_live_mentions(ctx, %{params: params, ctors: ctors}, acc) do
+    np = length(params)
 
     Enum.reduce(ctors, acc, fn c, a ->
-      live_type_mentions(c.type, param_bound, def_qtys, a)
+      field_tel = strip_leading_pis(c.type, np)
+      walk_ctor_fields(ctx, field_tel, MapSet.new(), a)
     end)
   end
 
-  defp collect_protocol_mentions(%{kind: :repr, name: name}, acc) when is_binary(name),
-    do: MapSet.put(acc, name)
+  defp strip_leading_pis({:pi, _q, _a, _x, b}, n) when n > 0, do: strip_leading_pis(b, n - 1)
+  defp strip_leading_pis(ty, _n), do: ty
 
-  defp collect_protocol_mentions(d, acc) when is_map(d),
-    do: collect_strings(d, acc)
-
-  defp collect_strings(s, acc) when is_binary(s), do: MapSet.put(acc, s)
-
-  defp collect_strings(t, acc) when is_tuple(t),
-    do: t |> Tuple.to_list() |> Enum.reduce(acc, &collect_strings/2)
-
-  defp collect_strings(t, acc) when is_list(t),
-    do: Enum.reduce(t, acc, &collect_strings/2)
-
-  defp collect_strings(m, acc) when is_map(m),
-    do: Enum.reduce(m, acc, fn {_k, v}, a -> collect_strings(v, a) end)
-
-  defp collect_strings(_, acc), do: acc
-
-  defp collect_def_qtys(decls) do
-    Enum.reduce(decls, %{}, fn d, acc ->
-      case Map.get(d, :kind, :def) do
-        :data ->
-          p_qtys = Enum.map(d.params, &elem(&1, 0))
-          i_qtys = Enum.map(Map.get(d, :indices, []), &elem(&1, 0))
-          acc = Map.put_new(acc, d.name, p_qtys ++ i_qtys)
-
-          Enum.reduce(d.ctors, acc, fn c, a ->
-            Map.put_new(a, c.name, pi_qtys(c.type))
-          end)
-
-        k when k in [:def, :param, :axiom] ->
-          if is_binary(Map.get(d, :name)) and Map.has_key?(d, :type) do
-            Map.put_new(acc, d.name, pi_qtys(d.type))
-          else
+  defp walk_ctor_fields(ctx, ty, stuck_specs, acc) do
+    case safe_reduce(ctx, ty) do
+      {:pi, q, dom, _x, rest} ->
+        acc =
+          if emit_erased_qty?(q) do
             acc
+          else
+            live_type(ctx, dom, stuck_specs, acc)
           end
 
-        _ ->
-          acc
-      end
-    end)
-  end
+        walk_ctor_fields(ctx, rest, stuck_specs, acc)
 
-  defp collect_ctor_fields(decls) do
-    Enum.reduce(decls, %{}, fn
-      %{kind: :data, ctors: ctors}, acc ->
-        Enum.reduce(ctors, acc, fn c, a ->
-          Map.put_new(a, c.name, pi_domain_types(c.type))
-        end)
-
-      _, acc ->
+      _target ->
         acc
+    end
+  end
+
+  defp collect_protocol_mentions(ctx, %{kind: :repr, name: name} = d, acc) do
+    acc = put_known_protocol_name(ctx, name, acc)
+    collect_repr_refs(ctx, Map.get(d, :body), acc)
+  end
+
+  defp collect_protocol_mentions(ctx, d, acc) when is_map(d) do
+    collect_protocol_strings(ctx, d, acc)
+  end
+
+  defp collect_repr_refs(ctx, {:ref, name}, acc) when is_binary(name),
+    do: put_known_protocol_name(ctx, name, acc)
+
+  defp collect_repr_refs(_ctx, {tag, _}, acc) when tag in [:string, :atom, :slit, :blit],
+    do: acc
+
+  defp collect_repr_refs(ctx, t, acc) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.reduce(acc, &collect_repr_refs(ctx, &1, &2))
+
+  defp collect_repr_refs(ctx, t, acc) when is_list(t),
+    do: Enum.reduce(t, acc, &collect_repr_refs(ctx, &1, &2))
+
+  defp collect_repr_refs(ctx, m, acc) when is_map(m),
+    do: Enum.reduce(m, acc, fn {_k, v}, a -> collect_repr_refs(ctx, v, a) end)
+
+  defp collect_repr_refs(_ctx, _, acc), do: acc
+
+  @protocol_meta_keys [:doc, :file, :text, :loc, :extent, :span, :role_at]
+
+  defp collect_protocol_strings(ctx, s, acc) when is_binary(s),
+    do: put_known_protocol_name(ctx, s, acc)
+
+  defp collect_protocol_strings(_ctx, {tag, _}, acc) when tag in [:slit, :blit], do: acc
+
+  defp collect_protocol_strings(ctx, t, acc) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.reduce(acc, &collect_protocol_strings(ctx, &1, &2))
+
+  defp collect_protocol_strings(ctx, t, acc) when is_list(t),
+    do: Enum.reduce(t, acc, &collect_protocol_strings(ctx, &1, &2))
+
+  defp collect_protocol_strings(ctx, m, acc) when is_map(m) do
+    Enum.reduce(m, acc, fn {k, v}, a ->
+      if k in @protocol_meta_keys, do: a, else: collect_protocol_strings(ctx, v, a)
     end)
   end
 
-  defp pi_qtys({:pi, q, _a, _x, b}), do: [q | pi_qtys(b)]
-  defp pi_qtys(_), do: []
+  defp collect_protocol_strings(_ctx, _, acc), do: acc
 
-  defp pi_domain_types({:pi, _q, a, _x, b}), do: [a | pi_domain_types(b)]
-  defp pi_domain_types(_), do: []
+  defp put_known_protocol_name(ctx, name, acc) when is_binary(name) do
+    cond do
+      Map.has_key?(ctx.datas, name) ->
+        MapSet.put(acc, name)
 
-  defp lam_qtys({:lam, q, _a, _x, t}), do: [q | lam_qtys(t)]
-  defp lam_qtys(_), do: []
+      Map.has_key?(ctx.ctors, name) ->
+        {d, _c} = ctx.ctors[name]
+        acc |> MapSet.put(d.name) |> MapSet.put(name)
 
-  defp erased_qty?(q), do: Grade.kernel_qty(q) == :erased
+      match?({:ok, %{mode: :spec}}, Map.fetch(ctx.defs, name)) ->
+        MapSet.put(acc, name)
 
-  defp put_bound(bound, x) when is_binary(x) and x != "_", do: MapSet.put(bound, x)
-  defp put_bound(bound, _), do: bound
+      true ->
+        acc
+    end
+  end
 
-  defp put_env(env, x, ty) when is_binary(x) and x != "_", do: Map.put(env, x, ty)
-  defp put_env(env, _, _), do: env
+  defp put_known_protocol_name(_ctx, _name, acc), do: acc
+
+  # Matches `Muro.Grade.erase/1`, `Muro.IR.Rep`, `Muro.Check.unboxed_fields/3`,
+  # and every code backend running `Muro.Grade.erase_book/1`: only exact
+  # `:erased` (`-x : T`) is dropped at emit time. Grade pairs `(c, t)`
+  # (including `(0, t)` and `([0, 0], t)`) erase to `:affine` in
+  # `Grade.erase_book/1` and remain live runtime binders/fields/arguments.
+  defp emit_erased_qty?(q), do: Grade.erase(q) == :erased
+
+  defp safe_reduce(_ctx, nil), do: nil
+
+  defp safe_reduce(ctx, term) do
+    case Check.reduce(ctx.book, term, ctx.fuel) do
+      {:ok, reduced} -> reduced
+      {:error, _} -> term
+    end
+  end
+
+  defp type_sort?(ctx, dom) do
+    case safe_reduce(ctx, dom) do
+      :typ -> true
+      _ -> false
+    end
+  end
 
   defp peel_apps({:app, f, a}, acc), do: peel_apps(f, [a | acc])
   defp peel_apps(head, acc), do: {head, acc}
 
-  defp live_type_mentions({:var, x}, bound, _def_qtys, acc) do
-    if MapSet.member?(bound, x), do: acc, else: MapSet.put(acc, x)
+  defp strip_ty_wrappers({:ann, e, _}), do: strip_ty_wrappers(e)
+  defp strip_ty_wrappers({:rwt, _, _, e}), do: strip_ty_wrappers(e)
+  defp strip_ty_wrappers(t), do: t
+
+  defp live_type(_ctx, nil, _stuck_specs, acc), do: acc
+
+  defp live_type(ctx, ty, stuck_specs, acc) do
+    ty = strip_ty_wrappers(ty)
+    {orig_head, orig_args} = peel_apps(ty, [])
+
+    case orig_head do
+      {:def, name} ->
+        if MapSet.member?(stuck_specs, name) do
+          walk_spec_type_args(ctx, name, orig_args, stuck_specs, acc)
+        else
+          live_type_reduced(ctx, safe_reduce(ctx, ty), orig_head, stuck_specs, acc)
+        end
+
+      _ ->
+        live_type_reduced(ctx, safe_reduce(ctx, ty), orig_head, stuck_specs, acc)
+    end
   end
 
-  defp live_type_mentions({:def, x}, _bound, _def_qtys, acc), do: MapSet.put(acc, x)
+  defp live_type_reduced(_ctx, ty, _orig_head, _stuck_specs, acc)
+       when is_tuple(ty) and elem(ty, 0) in [:idt, :pathp, :quot, :trunc, :bisim],
+       do: acc
 
-  defp live_type_mentions({:pi, q, a, x, b}, bound, def_qtys, acc) do
-    acc = if erased_qty?(q), do: acc, else: live_type_mentions(a, bound, def_qtys, acc)
-    live_type_mentions(b, put_bound(bound, x), def_qtys, acc)
+  defp live_type_reduced(ctx, {:pi, q, dom, _x, cod}, _orig_head, stuck_specs, acc) do
+    acc = if emit_erased_qty?(q), do: acc, else: live_type(ctx, dom, stuck_specs, acc)
+    live_type(ctx, cod, stuck_specs, acc)
   end
 
-  defp live_type_mentions({:lam, q, a, x, b}, bound, def_qtys, acc) do
-    acc = if erased_qty?(q), do: acc, else: live_type_mentions(a, bound, def_qtys, acc)
-    live_type_mentions(b, put_bound(bound, x), def_qtys, acc)
+  defp live_type_reduced(ctx, {:lam, _q, _dom, _x, body}, _orig_head, stuck_specs, acc),
+    do: live_type(ctx, body, stuck_specs, acc)
+
+  defp live_type_reduced(ctx, {:prod, a, b}, _orig_head, stuck_specs, acc) do
+    acc = live_type(ctx, a, stuck_specs, acc)
+    live_type(ctx, b, stuck_specs, acc)
   end
 
-  defp live_type_mentions({:app, _, _} = term, bound, def_qtys, acc) do
-    {head, args} = peel_apps(term, [])
+  defp live_type_reduced(ctx, {:nu, f}, _orig_head, stuck_specs, acc),
+    do: live_type(ctx, f, stuck_specs, acc)
 
-    head_qtys =
-      case head do
-        {:var, n} -> if MapSet.member?(bound, n), do: [], else: Map.get(def_qtys, n, [])
-        {:def, n} -> Map.get(def_qtys, n, [])
-        {:lam, _, _, _, _} -> lam_qtys(head)
-        _ -> []
-      end
+  defp live_type_reduced(ctx, {:word, :opt, [a]}, _orig_head, stuck_specs, acc),
+    do: live_type(ctx, a, stuck_specs, acc)
 
-    acc = live_type_mentions(head, bound, def_qtys, acc)
-    walk_live_args(args, head_qtys, acc, &live_type_mentions(&1, bound, def_qtys, &2))
+  defp live_type_reduced(ctx, {:tensor, d, _s}, _orig_head, stuck_specs, acc),
+    do: live_type(ctx, d, stuck_specs, acc)
+
+  defp live_type_reduced(ctx, {:ann, e, _}, _orig_head, stuck_specs, acc),
+    do: live_type(ctx, e, stuck_specs, acc)
+
+  defp live_type_reduced(ctx, {:rwt, _eq, _p, e}, _orig_head, stuck_specs, acc),
+    do: live_type(ctx, e, stuck_specs, acc)
+
+  defp live_type_reduced(ctx, {:mnat, _e, _p, z, s}, orig_head, stuck_specs, acc) do
+    stuck1 = put_stuck_spec(ctx, orig_head, stuck_specs)
+    acc = live_type(ctx, z, stuck1, acc)
+    live_type(ctx, s, stuck1, acc)
   end
 
-  defp live_type_mentions({:ann, e, _ty}, bound, def_qtys, acc),
-    do: live_type_mentions(e, bound, def_qtys, acc)
-
-  defp live_type_mentions({:pathp, _, _, _, _}, _bound, _def_qtys, acc), do: acc
-  defp live_type_mentions({:idt, _, _, _}, _bound, _def_qtys, acc), do: acc
-  defp live_type_mentions({:quot, _, _}, _bound, _def_qtys, acc), do: acc
-  defp live_type_mentions({:trunc, _}, _bound, _def_qtys, acc), do: acc
-
-  defp live_type_mentions({:plam, i, t}, bound, def_qtys, acc),
-    do: live_type_mentions(t, put_bound(bound, i), def_qtys, acc)
-
-  defp live_type_mentions({:nu, x, f}, bound, def_qtys, acc),
-    do: live_type_mentions(f, put_bound(bound, x), def_qtys, acc)
-
-  defp live_type_mentions({:letp, e, a, b, t}, bound, def_qtys, acc) do
-    acc = live_type_mentions(e, bound, def_qtys, acc)
-    live_type_mentions(t, bound |> put_bound(a) |> put_bound(b), def_qtys, acc)
-  end
-
-  defp live_type_mentions({:coe, r, s, i, a, e}, bound, def_qtys, acc) do
-    acc = live_type_mentions(r, bound, def_qtys, acc)
-    acc = live_type_mentions(s, bound, def_qtys, acc)
-    acc = live_type_mentions(a, put_bound(bound, i), def_qtys, acc)
-    live_type_mentions(e, bound, def_qtys, acc)
-  end
-
-  defp live_type_mentions({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, bound, def_qtys, acc) do
-    acc = live_type_mentions(r, bound, def_qtys, acc)
-    acc = live_type_mentions(s, bound, def_qtys, acc)
-    acc = live_type_mentions(a, put_bound(bound, j), def_qtys, acc)
-    acc = live_type_mentions(x, bound, def_qtys, acc)
-    acc = live_type_mentions(u0, put_bound(bound, k0), def_qtys, acc)
-    acc = live_type_mentions(u1, put_bound(bound, k1), def_qtys, acc)
-    live_type_mentions(c, put_bound(bound, jc), def_qtys, acc)
-  end
-
-  defp live_type_mentions({:mnat, e, x, p, z, y, s}, bound, def_qtys, acc) do
-    acc = live_type_mentions(e, bound, def_qtys, acc)
-    acc = live_type_mentions(p, put_bound(bound, x), def_qtys, acc)
-    acc = live_type_mentions(z, bound, def_qtys, acc)
-    live_type_mentions(s, put_bound(bound, y), def_qtys, acc)
-  end
-
-  defp live_type_mentions({tag, e, x, p, bs}, bound, def_qtys, acc)
+  defp live_type_reduced(ctx, {tag, _e, _p, bs}, orig_head, stuck_specs, acc)
        when tag in [:mdata, :mwbool, :mopt] do
-    acc = live_type_mentions(e, bound, def_qtys, acc)
-    acc = live_type_mentions(p, put_bound(bound, x), def_qtys, acc)
+    stuck1 = put_stuck_spec(ctx, orig_head, stuck_specs)
 
-    Enum.reduce(bs, acc, fn {cname, vars, body}, a ->
-      a = if tag == :mdata, do: MapSet.put(a, cname), else: a
-      b1 = Enum.reduce(vars, bound, &put_bound(&2, &1))
-      live_type_mentions(body, b1, def_qtys, a)
+    Enum.reduce(bs, acc, fn {_cname, _arity, body}, a ->
+      live_type(ctx, body, stuck1, a)
     end)
   end
 
-  defp live_type_mentions({:matom, e, x, p, bs}, bound, def_qtys, acc) do
-    acc = live_type_mentions(e, bound, def_qtys, acc)
-    acc = live_type_mentions(p, put_bound(bound, x), def_qtys, acc)
-    Enum.reduce(bs, acc, fn {_an, body}, a -> live_type_mentions(body, bound, def_qtys, a) end)
-  end
-
-  defp live_type_mentions({:munit, e, x, p, u}, bound, def_qtys, acc) do
-    acc = live_type_mentions(e, bound, def_qtys, acc)
-    acc = live_type_mentions(p, put_bound(bound, x), def_qtys, acc)
-    live_type_mentions(u, bound, def_qtys, acc)
-  end
-
-  defp live_type_mentions({:memp, e, x, p}, bound, def_qtys, acc) do
-    acc = live_type_mentions(e, bound, def_qtys, acc)
-    live_type_mentions(p, put_bound(bound, x), def_qtys, acc)
-  end
-
-  defp live_type_mentions({:rwt, eq, x, p, t}, bound, def_qtys, acc) do
-    acc = live_type_mentions(eq, bound, def_qtys, acc)
-    acc = live_type_mentions(p, put_bound(bound, x), def_qtys, acc)
-    live_type_mentions(t, bound, def_qtys, acc)
-  end
-
-  defp live_type_mentions(t, bound, def_qtys, acc) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.reduce(acc, &live_type_mentions(&1, bound, def_qtys, &2))
-  end
-
-  defp live_type_mentions(t, bound, def_qtys, acc) when is_list(t) do
-    Enum.reduce(t, acc, &live_type_mentions(&1, bound, def_qtys, &2))
-  end
-
-  defp live_type_mentions(_, _bound, _def_qtys, acc), do: acc
-
-  defp live_body_mentions({:var, x}, env, _def_qtys, _ctor_fields, acc) do
-    if Map.has_key?(env, x), do: acc, else: MapSet.put(acc, x)
-  end
-
-  defp live_body_mentions({:def, x}, _env, _def_qtys, _ctor_fields, acc), do: MapSet.put(acc, x)
-
-  defp live_body_mentions({:lam, q, a, x, t}, env, def_qtys, ctor_fields, acc) do
-    acc =
-      if erased_qty?(q) do
-        acc
-      else
-        live_type_mentions(a, MapSet.new(Map.keys(env)), def_qtys, acc)
-      end
-
-    live_body_mentions(t, put_env(env, x, a), def_qtys, ctor_fields, acc)
-  end
-
-  defp live_body_mentions({:app, _, _} = term, env, def_qtys, ctor_fields, acc) do
-    {head, args} = peel_apps(term, [])
-
-    head_qtys =
-      case head do
-        {:var, n} ->
-          case Map.fetch(env, n) do
-            {:ok, ty} -> pi_qtys(ty)
-            :error -> Map.get(def_qtys, n, [])
-          end
-
-        {:def, n} ->
-          Map.get(def_qtys, n, [])
-
-        {:lam, _, _, _, _} ->
-          lam_qtys(head)
-
-        _ ->
-          []
-      end
-
-    acc = live_body_mentions(head, env, def_qtys, ctor_fields, acc)
-    walk_live_args(args, head_qtys, acc, &live_body_mentions(&1, env, def_qtys, ctor_fields, &2))
-  end
-
-  defp live_body_mentions({:ann, e, _ty}, env, def_qtys, ctor_fields, acc),
-    do: live_body_mentions(e, env, def_qtys, ctor_fields, acc)
-
-  defp live_body_mentions({:rwt, _eq, _x, _p, t}, env, def_qtys, ctor_fields, acc),
-    do: live_body_mentions(t, env, def_qtys, ctor_fields, acc)
-
-  defp live_body_mentions({:mnat, e, _x, _p, z, y, s}, env, def_qtys, ctor_fields, acc) do
-    acc = live_body_mentions(e, env, def_qtys, ctor_fields, acc)
-    acc = live_body_mentions(z, env, def_qtys, ctor_fields, acc)
-    live_body_mentions(s, put_env(env, y, :nat), def_qtys, ctor_fields, acc)
-  end
-
-  defp live_body_mentions({tag, e, _x, _p, bs}, env, def_qtys, ctor_fields, acc)
-       when tag in [:mdata, :mwbool, :mopt] do
-    acc = live_body_mentions(e, env, def_qtys, ctor_fields, acc)
-
-    Enum.reduce(bs, acc, fn {cname, vars, body}, a ->
-      a = if tag == :mdata, do: MapSet.put(a, cname), else: a
-      ftys = if tag == :mdata, do: Map.get(ctor_fields, cname, []), else: []
-      env1 = bind_vars_with_types(env, vars, ftys)
-      live_body_mentions(body, env1, def_qtys, ctor_fields, a)
-    end)
-  end
-
-  defp live_body_mentions({:matom, e, _x, _p, bs}, env, def_qtys, ctor_fields, acc) do
-    acc = live_body_mentions(e, env, def_qtys, ctor_fields, acc)
+  defp live_type_reduced(ctx, {:matom, _e, _p, bs}, orig_head, stuck_specs, acc) do
+    stuck1 = put_stuck_spec(ctx, orig_head, stuck_specs)
 
     Enum.reduce(bs, acc, fn {_an, body}, a ->
-      live_body_mentions(body, env, def_qtys, ctor_fields, a)
+      live_type(ctx, body, stuck1, a)
     end)
   end
 
-  defp live_body_mentions({:munit, e, _x, _p, u}, env, def_qtys, ctor_fields, acc) do
-    acc = live_body_mentions(e, env, def_qtys, ctor_fields, acc)
-    live_body_mentions(u, env, def_qtys, ctor_fields, acc)
+  defp live_type_reduced(ctx, {:munit, _e, _p, u}, orig_head, stuck_specs, acc),
+    do: live_type(ctx, u, put_stuck_spec(ctx, orig_head, stuck_specs), acc)
+
+  defp live_type_reduced(_ctx, {:memp, _e, _p}, _orig_head, _stuck_specs, acc), do: acc
+
+  defp live_type_reduced(ctx, {:letp, _e, body}, orig_head, stuck_specs, acc),
+    do: live_type(ctx, body, put_stuck_spec(ctx, orig_head, stuck_specs), acc)
+
+  defp live_type_reduced(ctx, ty, _orig_head, stuck_specs, acc) do
+    {head, args} = peel_apps(ty, [])
+
+    case head do
+      {:def, name} ->
+        cond do
+          Map.has_key?(ctx.datas, name) ->
+            d = ctx.datas[name]
+            acc = MapSet.put(acc, name)
+            binders = d.params ++ Map.get(d, :indices, [])
+            walk_data_type_args(ctx, args, binders, stuck_specs, acc)
+
+          Map.has_key?(ctx.defs, name) ->
+            walk_def_type_head(ctx, name, args, stuck_specs, acc)
+
+          true ->
+            acc
+        end
+
+      {:var, _i} ->
+        Enum.reduce(args, acc, &live_type(ctx, &1, stuck_specs, &2))
+
+      _ ->
+        acc
+    end
   end
 
-  defp live_body_mentions({:memp, e, _x, _p}, env, def_qtys, ctor_fields, acc),
-    do: live_body_mentions(e, env, def_qtys, ctor_fields, acc)
-
-  defp live_body_mentions({:letp, e, a, b, t}, env, def_qtys, ctor_fields, acc) do
-    acc = live_body_mentions(e, env, def_qtys, ctor_fields, acc)
-    env1 = env |> put_env(a, nil) |> put_env(b, nil)
-    live_body_mentions(t, env1, def_qtys, ctor_fields, acc)
+  defp put_stuck_spec(ctx, {:def, name}, stuck_specs) do
+    case Map.fetch(ctx.defs, name) do
+      {:ok, %{mode: :spec}} -> MapSet.put(stuck_specs, name)
+      _ -> stuck_specs
+    end
   end
 
-  defp live_body_mentions({tag, ty, z, f, s}, env, def_qtys, ctor_fields, acc)
-       when tag in [:bfold, :afold] do
-    acc = live_type_mentions(ty, MapSet.new(Map.keys(env)), def_qtys, acc)
-    acc = live_body_mentions(z, env, def_qtys, ctor_fields, acc)
-    acc = live_body_mentions(f, env, def_qtys, ctor_fields, acc)
-    live_body_mentions(s, env, def_qtys, ctor_fields, acc)
+  defp put_stuck_spec(_ctx, _head, stuck_specs), do: stuck_specs
+
+  # Data type arguments at `Type`-sorted positions (all data `params` regardless
+  # of quantity mark such as `-A : Type`, plus any `Type`-sorted index) stay live.
+  # Value-index arguments (e.g., `Nat` or `Bag-raw Nat` indices) are erased.
+  defp walk_data_type_args(_ctx, [], _binders, _stuck_specs, acc), do: acc
+
+  defp walk_data_type_args(ctx, [arg | args], [{_q, _x, bty} | binders], stuck_specs, acc) do
+    acc =
+      if type_sort?(ctx, bty) do
+        live_type(ctx, arg, stuck_specs, acc)
+      else
+        acc
+      end
+
+    walk_data_type_args(ctx, args, binders, stuck_specs, acc)
   end
 
-  defp live_body_mentions({:pi, _, _, _, _} = ty, env, def_qtys, _ctor_fields, acc) do
-    live_type_mentions(ty, MapSet.new(Map.keys(env)), def_qtys, acc)
+  defp walk_data_type_args(ctx, [arg | args], [], stuck_specs, acc) do
+    acc = live_type(ctx, arg, stuck_specs, acc)
+    walk_data_type_args(ctx, args, [], stuck_specs, acc)
   end
 
-  defp live_body_mentions(t, _env, _def_qtys, _ctor_fields, acc)
-       when is_tuple(t) and
-              elem(t, 0) in [
-                :pathp,
+  defp walk_def_type_head(ctx, name, args, stuck_specs, acc) do
+    case Map.fetch(ctx.defs, name) do
+      {:ok, %{kind: :param, type: pty}} ->
+        walk_pi_type_args(ctx, args, pty, stuck_specs, acc)
+
+      {:ok, %{mode: :spec, type: sty, body: body}} ->
+        acc = walk_pi_type_args(ctx, args, sty, stuck_specs, acc)
+
+        if MapSet.member?(stuck_specs, name) do
+          acc
+        else
+          live_type(ctx, body, MapSet.put(stuck_specs, name), acc)
+        end
+
+      _ ->
+        acc
+    end
+  end
+
+  defp walk_spec_type_args(ctx, name, args, stuck_specs, acc) do
+    case Map.fetch(ctx.defs, name) do
+      {:ok, %{type: sty}} -> walk_pi_type_args(ctx, args, sty, stuck_specs, acc)
+      _ -> acc
+    end
+  end
+
+  defp walk_pi_type_args(_ctx, [], _ty, _stuck_specs, acc), do: acc
+
+  defp walk_pi_type_args(ctx, [arg | args], ty, stuck_specs, acc) do
+    case safe_reduce(ctx, ty) do
+      {:pi, _q, dom, _x, cod} ->
+        acc = if type_sort?(ctx, dom), do: live_type(ctx, arg, stuck_specs, acc), else: acc
+        walk_pi_type_args(ctx, args, Subst.inst(cod, arg), stuck_specs, acc)
+
+      _ ->
+        acc
+    end
+  end
+
+  # -- live_body: kernel-type-directed de Bruijn traversal of `run` bodies ----
+
+  defp ext_gamma(gamma, ty) do
+    [safe_wk(ty) | Enum.map(gamma, &safe_wk/1)]
+  end
+
+  defp safe_wk(nil), do: nil
+  defp safe_wk(t), do: Subst.wk(t)
+
+  defp safe_wk_n(nil, _n), do: nil
+  defp safe_wk_n(t, 0), do: t
+  defp safe_wk_n(t, n) when n > 0, do: safe_wk_n(Subst.wk(t), n - 1)
+
+  defp safe_inst(nil, _arg), do: nil
+  defp safe_inst(t, arg), do: Subst.inst(t, arg)
+
+  defp live_body(_ctx, {:var, i}, gamma, _expected, acc) when is_integer(i) do
+    {Enum.at(gamma, i), acc}
+  end
+
+  defp live_body(ctx, {:def, name}, _gamma, expected, acc) do
+    cond do
+      Map.has_key?(ctx.ctors, name) ->
+        {d, c} = ctx.ctors[name]
+        acc = acc |> MapSet.put(d.name) |> MapSet.put(name)
+        ctor_ty = instantiate_ctor_type(ctx, d, c, expected)
+        {ctor_ty, acc}
+
+      Map.has_key?(ctx.defs, name) ->
+        {Map.get(ctx.defs[name], :type), acc}
+
+      Map.has_key?(ctx.datas, name) ->
+        {nil, MapSet.put(acc, name)}
+
+      true ->
+        {nil, acc}
+    end
+  end
+
+  defp live_body(ctx, {:lam, q, a_ann, x, body}, gamma, expected, acc) do
+    {dom_ty, exp_body} =
+      case safe_reduce(ctx, expected) do
+        {:pi, _q1, a1, _x1, b} -> {a1, b}
+        _ -> {a_ann, nil}
+      end
+
+    acc = if emit_erased_qty?(q), do: acc, else: live_type(ctx, a_ann, MapSet.new(), acc)
+    {body_ty, acc} = live_body(ctx, body, ext_gamma(gamma, dom_ty), exp_body, acc)
+    res_ty = if body_ty != nil, do: {:pi, q, a_ann, x, body_ty}, else: expected
+    {res_ty, acc}
+  end
+
+  defp live_body(ctx, {:app, _, _} = term, gamma, expected, acc) do
+    {head, args} = peel_apps(term, [])
+
+    case head do
+      {:def, cname} ->
+        if Map.has_key?(ctx.ctors, cname) do
+          {d, c} = ctx.ctors[cname]
+          acc = acc |> MapSet.put(d.name) |> MapSet.put(cname)
+          ctor_ty = instantiate_ctor_type(ctx, d, c, expected)
+          walk_call_args(ctx, args, ctor_ty, gamma, acc)
+        else
+          {head_ty, acc} = live_body(ctx, head, gamma, nil, acc)
+          walk_call_args(ctx, args, head_ty, gamma, acc)
+        end
+
+      {:lam, q, dom, _x, body} ->
+        [arg | rest] = args
+
+        if emit_erased_qty?(q) do
+          body1 = Subst.inst(body, arg)
+          live_body(ctx, Subst.apps_from(body1, rest), gamma, expected, acc)
+        else
+          acc = live_type(ctx, dom, MapSet.new(), acc)
+          {_arg_ty, acc} = live_body(ctx, arg, gamma, dom, acc)
+          gamma1 = ext_gamma(gamma, dom)
+
+          if rest == [] do
+            {body_ty, acc} = live_body(ctx, body, gamma1, safe_wk(expected), acc)
+            {safe_inst(body_ty, arg), acc}
+          else
+            rest1 = Enum.map(rest, &Subst.wk/1)
+
+            {res_ty, acc} =
+              live_body(ctx, Subst.apps_from(body, rest1), gamma1, safe_wk(expected), acc)
+
+            {safe_inst(res_ty, arg), acc}
+          end
+        end
+
+      _ ->
+        {head_ty, acc} = live_body(ctx, head, gamma, nil, acc)
+        walk_call_args(ctx, args, head_ty, gamma, acc)
+    end
+  end
+
+  defp live_body(ctx, {:ann, e, ty}, gamma, _expected, acc) do
+    {_e_ty, acc} = live_body(ctx, e, gamma, ty, acc)
+    {ty, acc}
+  end
+
+  defp live_body(ctx, {:rwt, _eq, p, t}, gamma, expected, acc) do
+    {t_ty, acc} = live_body(ctx, t, gamma, nil, acc)
+
+    res_ty =
+      case Subst.strengthen(p) do
+        {:ok, p0} -> p0
+        {:error, _} -> expected || t_ty
+      end
+
+    {res_ty, acc}
+  end
+
+  defp live_body(ctx, {:mnat, e, p, z, s}, gamma, _expected, acc) do
+    {_e_ty, acc} = live_body(ctx, e, gamma, :nat, acc)
+    acc = walk_motive_result_type(ctx, p, acc)
+    {_z_ty, acc} = live_body(ctx, z, gamma, Subst.inst(p, :ze), acc)
+    {_s_ty, acc} = live_body(ctx, s, ext_gamma(gamma, :nat), Subst.mot_suc(p), acc)
+    {Subst.inst(p, e), acc}
+  end
+
+  defp live_body(ctx, {:mdata, e, p, bs}, gamma, expected, acc) do
+    {e_ty, acc} = live_body(ctx, e, gamma, nil, acc)
+    acc = walk_motive_result_type(ctx, p, acc)
+    {d, params, idxs} = resolve_match_data(ctx, e_ty, bs)
+
+    acc =
+      if d != nil do
+        acc = MapSet.put(acc, d.name)
+
+        Enum.reduce(bs, acc, fn {cname, arity, body}, a ->
+          a = MapSet.put(a, cname)
+          gamma_b = push_ctor_branch_types(ctx, d, cname, params, arity, gamma)
+          {_b_ty, a} = live_body(ctx, body, gamma_b, safe_wk_n(expected, arity), a)
+          a
+        end)
+      else
+        Enum.reduce(bs, acc, fn {cname, arity, body}, a ->
+          a = MapSet.put(a, cname)
+          gamma_b = push_unknown_binders(gamma, arity)
+          {_b_ty, a} = live_body(ctx, body, gamma_b, safe_wk_n(expected, arity), a)
+          a
+        end)
+      end
+
+    res_ty = match_data_result_type(d, params, idxs, e, p, expected)
+    {res_ty, acc}
+  end
+
+  defp live_body(ctx, {:mwbool, e, p, bs}, gamma, expected, acc) do
+    {_e_ty, acc} = live_body(ctx, e, gamma, {:word, :bool, []}, acc)
+    acc = walk_motive_result_type(ctx, p, acc)
+
+    acc =
+      Enum.reduce(bs, acc, fn {_cname, arity, body}, a ->
+        {_b_ty, a} =
+          live_body(ctx, body, push_unknown_binders(gamma, arity), safe_wk_n(expected, arity), a)
+
+        a
+      end)
+
+    {Subst.inst(p, e), acc}
+  end
+
+  defp live_body(ctx, {:mopt, e, p, bs}, gamma, expected, acc) do
+    {e_ty, acc} = live_body(ctx, e, gamma, nil, acc)
+    acc = walk_motive_result_type(ctx, p, acc)
+    pay_ty = opt_payload_type(ctx, e_ty)
+
+    acc =
+      Enum.reduce(bs, acc, fn
+        {"wsome", 1, body}, a ->
+          {_b_ty, a} = live_body(ctx, body, ext_gamma(gamma, pay_ty), safe_wk(expected), a)
+          a
+
+        {_cname, arity, body}, a ->
+          {_b_ty, a} =
+            live_body(
+              ctx,
+              body,
+              push_unknown_binders(gamma, arity),
+              safe_wk_n(expected, arity),
+              a
+            )
+
+          a
+      end)
+
+    {Subst.inst(p, e), acc}
+  end
+
+  defp live_body(ctx, {:matom, e, p, bs}, gamma, expected, acc) do
+    {_e_ty, acc} = live_body(ctx, e, gamma, :atom, acc)
+    acc = walk_motive_result_type(ctx, p, acc)
+
+    acc =
+      Enum.reduce(bs, acc, fn {_an, body}, a ->
+        {_b_ty, a} = live_body(ctx, body, gamma, expected, a)
+        a
+      end)
+
+    {Subst.inst(p, e), acc}
+  end
+
+  defp live_body(ctx, {:munit, e, p, u}, gamma, _expected, acc) do
+    {_e_ty, acc} = live_body(ctx, e, gamma, :unit, acc)
+    acc = walk_motive_result_type(ctx, p, acc)
+    {_u_ty, acc} = live_body(ctx, u, gamma, Subst.inst(p, :one), acc)
+    {Subst.inst(p, e), acc}
+  end
+
+  defp live_body(ctx, {:memp, e, p}, gamma, _expected, acc) do
+    {_e_ty, acc} = live_body(ctx, e, gamma, :empty, acc)
+    acc = walk_motive_result_type(ctx, p, acc)
+    {Subst.inst(p, e), acc}
+  end
+
+  defp live_body(ctx, {:pair, a, b}, gamma, expected, acc) do
+    {ea, eb} =
+      case safe_reduce(ctx, expected) do
+        {:prod, ta, tb} -> {ta, tb}
+        _ -> {nil, nil}
+      end
+
+    {ta, acc} = live_body(ctx, a, gamma, ea, acc)
+    {tb, acc} = live_body(ctx, b, gamma, eb, acc)
+    res_ty = if ta != nil and tb != nil, do: {:prod, ta, tb}, else: expected
+    {res_ty, acc}
+  end
+
+  defp live_body(ctx, {:letp, e, body}, gamma, expected, acc) do
+    {e_ty, acc} = live_body(ctx, e, gamma, nil, acc)
+
+    {ta, tb} =
+      case safe_reduce(ctx, e_ty) do
+        {:prod, a_ty, b_ty} -> {a_ty, b_ty}
+        _ -> {nil, nil}
+      end
+
+    gamma2 = gamma |> ext_gamma(ta) |> ext_gamma(safe_wk(tb))
+    {body_ty, acc} = live_body(ctx, body, gamma2, safe_wk_n(expected, 2), acc)
+
+    res_ty =
+      if body_ty != nil do
+        case Subst.strengthen2(body_ty) do
+          {:ok, c} -> c
+          {:error, _} -> expected
+        end
+      else
+        expected
+      end
+
+    {res_ty, acc}
+  end
+
+  defp live_body(ctx, {:unf, seed, {:lam, _q, dom, _x, body}}, gamma, expected, acc) do
+    {_s_ty, acc} = live_body(ctx, seed, gamma, dom, acc)
+    acc = live_type(ctx, dom, MapSet.new(), acc)
+    {_b_ty, acc} = live_body(ctx, body, ext_gamma(gamma, dom), nil, acc)
+    {expected, acc}
+  end
+
+  defp live_body(ctx, {:unf, seed, f}, gamma, expected, acc) do
+    {_s_ty, acc} = live_body(ctx, seed, gamma, nil, acc)
+    {_f_ty, acc} = live_body(ctx, f, gamma, nil, acc)
+    {expected, acc}
+  end
+
+  defp live_body(ctx, {:ucons, s}, gamma, expected, acc) do
+    {s_ty, acc} = live_body(ctx, s, gamma, nil, acc)
+
+    res_ty =
+      case safe_reduce(ctx, s_ty) do
+        {:nu, {:prod, elem, {:var, 0}}} ->
+          {:prod, Subst.inst(elem, s_ty), s_ty}
+
+        _ ->
+          expected
+      end
+
+    {res_ty, acc}
+  end
+
+  defp live_body(ctx, {tag, ty, z, f, s}, gamma, _expected, acc) when tag in [:bfold, :afold] do
+    acc = live_type(ctx, ty, MapSet.new(), acc)
+    {_z_ty, acc} = live_body(ctx, z, gamma, ty, acc)
+    fold_ty = fold_fun_ty(ty)
+    {_f_ty, acc} = live_body(ctx, f, gamma, fold_ty, acc)
+    held = if tag == :afold, do: :bytes, else: :slice
+    {_s_ty, acc} = live_body(ctx, s, gamma, held, acc)
+    {ty, acc}
+  end
+
+  defp live_body(ctx, {:su, t}, gamma, _expected, acc) do
+    {_t_ty, acc} = live_body(ctx, t, gamma, :nat, acc)
+    {:nat, acc}
+  end
+
+  defp live_body(_ctx, :ze, _gamma, _expected, acc), do: {:nat, acc}
+  defp live_body(_ctx, {:nat, _}, _gamma, _expected, acc), do: {:nat, acc}
+  defp live_body(_ctx, :one, _gamma, _expected, acc), do: {:unit, acc}
+  defp live_body(_ctx, {:atom, _}, _gamma, _expected, acc), do: {:atom, acc}
+  defp live_body(_ctx, {:slit, _}, _gamma, _expected, acc), do: {:string, acc}
+  defp live_body(_ctx, {:blit, _}, _gamma, _expected, acc), do: {:bytes, acc}
+
+  defp live_body(ctx, {:scat, a, b}, gamma, _expected, acc) do
+    {_, acc} = live_body(ctx, a, gamma, :string, acc)
+    {_, acc} = live_body(ctx, b, gamma, :string, acc)
+    {:string, acc}
+  end
+
+  defp live_body(ctx, {:slen, a}, gamma, _expected, acc) do
+    {_, acc} = live_body(ctx, a, gamma, :string, acc)
+    {:nat, acc}
+  end
+
+  defp live_body(ctx, {:seq, a, b}, gamma, _expected, acc) do
+    {_, acc} = live_body(ctx, a, gamma, :string, acc)
+    {_, acc} = live_body(ctx, b, gamma, :string, acc)
+    {{:word, :bool, []}, acc}
+  end
+
+  defp live_body(ctx, {:bcat, a, b}, gamma, _expected, acc) do
+    {_, acc} = live_body(ctx, a, gamma, :bytes, acc)
+    {_, acc} = live_body(ctx, b, gamma, :bytes, acc)
+    {:bytes, acc}
+  end
+
+  defp live_body(ctx, {tag, a}, gamma, _expected, acc) when tag in [:blen, :xlen] do
+    {_, acc} = live_body(ctx, a, gamma, if(tag == :blen, do: :bytes, else: :slice), acc)
+    {{:word, {:ty, :u64}, []}, acc}
+  end
+
+  defp live_body(ctx, {tag, a, b}, gamma, _expected, acc) when tag in [:beq, :xeq] do
+    ty = if tag == :beq, do: :bytes, else: :slice
+    {_, acc} = live_body(ctx, a, gamma, ty, acc)
+    {_, acc} = live_body(ctx, b, gamma, ty, acc)
+    {{:word, :bool, []}, acc}
+  end
+
+  defp live_body(ctx, {:bsub, s, o, l}, gamma, _expected, acc) do
+    {_, acc} = live_body(ctx, s, gamma, :slice, acc)
+    {_, acc} = live_body(ctx, o, gamma, {:word, {:ty, :u64}, []}, acc)
+    {_, acc} = live_body(ctx, l, gamma, {:word, {:ty, :u64}, []}, acc)
+    {:slice, acc}
+  end
+
+  defp live_body(ctx, {tag, s, i}, gamma, _expected, acc) when tag in [:bget, :aget] do
+    {_, acc} = live_body(ctx, s, gamma, if(tag == :aget, do: :bytes, else: :slice), acc)
+    {_, acc} = live_body(ctx, i, gamma, {:word, {:ty, :u64}, []}, acc)
+    {{:word, :opt, [{:word, {:ty, :u8}, []}]}, acc}
+  end
+
+  defp live_body(ctx, {:bunc, s}, gamma, _expected, acc) do
+    {_, acc} = live_body(ctx, s, gamma, :slice, acc)
+    {{:app, {:def, "Maybe"}, {:prod, {:word, {:ty, :u8}, []}, :slice}}, acc}
+  end
+
+  defp live_body(ctx, {:sbytes, s}, gamma, _expected, acc) do
+    {_, acc} = live_body(ctx, s, gamma, :string, acc)
+    {:bytes, acc}
+  end
+
+  defp live_body(ctx, {tag, s, b}, gamma, _expected, acc) when tag in [:btil, :baft] do
+    {_, acc} = live_body(ctx, s, gamma, :slice, acc)
+    {_, acc} = live_body(ctx, b, gamma, {:word, {:ty, :u8}, []}, acc)
+    {:slice, acc}
+  end
+
+  defp live_body(ctx, {tag, x, y}, gamma, _expected, acc) when tag in [:addi, :muli] do
+    {_, acc} = live_body(ctx, x, gamma, :i64, acc)
+    {_, acc} = live_body(ctx, y, gamma, :i64, acc)
+    {:i64, acc}
+  end
+
+  defp live_body(ctx, {:toi64, n}, gamma, _expected, acc) do
+    {_, acc} = live_body(ctx, n, gamma, :nat, acc)
+    {:i64, acc}
+  end
+
+  defp live_body(ctx, {:addt, t, u}, gamma, expected, acc) do
+    {t_ty, acc} = live_body(ctx, t, gamma, expected, acc)
+    {_, acc} = live_body(ctx, u, gamma, t_ty || expected, acc)
+    {t_ty || expected, acc}
+  end
+
+  defp live_body(ctx, {:packi, x, y}, gamma, _expected, acc) do
+    {_, acc} = live_body(ctx, x, gamma, :i64, acc)
+    {_, acc} = live_body(ctx, y, gamma, :i64, acc)
+    {{:tensor, :i64, {:word, {:lit, :i64, 2}, []}}, acc}
+  end
+
+  defp live_body(_ctx, {:word, op, _args}, _gamma, _expected, acc) when op in [:link, :law],
+    do: {nil, acc}
+
+  defp live_body(ctx, {:word, :some, [a]}, gamma, expected, acc) do
+    pay_exp = opt_payload_type(ctx, expected)
+    {a_ty, acc} = live_body(ctx, a, gamma, pay_exp, acc)
+    res_ty = if a_ty != nil, do: {:word, :opt, [a_ty]}, else: expected
+    {res_ty, acc}
+  end
+
+  defp live_body(ctx, {:word, op, args}, gamma, expected, acc) do
+    {arg_tys, acc} =
+      Enum.map_reduce(args, acc, fn a, a_acc ->
+        live_body(ctx, a, gamma, nil, a_acc)
+      end)
+
+    {word_result_type(op, arg_tys, expected), acc}
+  end
+
+  defp live_body(ctx, {:f32, op, args}, gamma, _expected, acc) do
+    acc =
+      Enum.reduce(args, acc, fn a, a_acc ->
+        {_, a_acc} = live_body(ctx, a, gamma, :f32ty, a_acc)
+        a_acc
+      end)
+
+    res_ty = if op in [:flt, :fle], do: {:word, :bool, []}, else: :f32ty
+    {res_ty, acc}
+  end
+
+  defp live_body(_ctx, term, _gamma, _expected, acc)
+       when is_tuple(term) and
+              elem(term, 0) in [
                 :idt,
+                :pathp,
                 :plam,
-                :pdiscr,
+                :papp,
+                :coe,
+                :hcom,
+                :trunc,
+                :tinc,
+                :tsquash,
+                :trec,
                 :quot,
                 :qcls,
                 :qeq,
                 :qsquash,
                 :qind,
-                :trunc,
-                :tinc,
-                :tsquash,
-                :trec
+                :pdiscr,
+                :bisim
               ],
-       do: acc
+       do: {nil, acc}
 
-  defp live_body_mentions(t, env, def_qtys, ctor_fields, acc) when is_tuple(t) do
-    t
-    |> Tuple.to_list()
-    |> Enum.reduce(acc, &live_body_mentions(&1, env, def_qtys, ctor_fields, &2))
+  defp live_body(ctx, {:pi, _, _, _, _} = ty, _gamma, _expected, acc) do
+    {:typ, live_type(ctx, ty, MapSet.new(), acc)}
   end
 
-  defp live_body_mentions(t, env, def_qtys, ctor_fields, acc) when is_list(t) do
-    Enum.reduce(t, acc, &live_body_mentions(&1, env, def_qtys, ctor_fields, &2))
+  defp live_body(_ctx, _other, _gamma, _expected, acc), do: {nil, acc}
+
+  defp walk_call_args(_ctx, [], fn_ty, _gamma, acc), do: {fn_ty, acc}
+
+  defp walk_call_args(ctx, [arg | rest], fn_ty, gamma, acc) do
+    case safe_reduce(ctx, fn_ty) do
+      {:pi, q, dom, _x, cod} ->
+        acc =
+          if emit_erased_qty?(q) do
+            if type_sort?(ctx, dom) do
+              live_type(ctx, arg, MapSet.new(), acc)
+            else
+              acc
+            end
+          else
+            {_arg_ty, acc} = live_body(ctx, arg, gamma, dom, acc)
+            acc
+          end
+
+        walk_call_args(ctx, rest, Subst.inst(cod, arg), gamma, acc)
+
+      _ ->
+        {_arg_ty, acc} = live_body(ctx, arg, gamma, nil, acc)
+        walk_call_args(ctx, rest, nil, gamma, acc)
+    end
   end
 
-  defp live_body_mentions(_, _env, _def_qtys, _ctor_fields, acc), do: acc
-
-  defp bind_vars_with_types(env, [], _ftys), do: env
-
-  defp bind_vars_with_types(env, [v | vs], [t | ts]) do
-    bind_vars_with_types(put_env(env, v, t), vs, ts)
+  defp walk_motive_result_type(ctx, p, acc) do
+    live_type(ctx, strip_motive_lams(p), MapSet.new(), acc)
   end
 
-  defp bind_vars_with_types(env, [v | vs], []) do
-    bind_vars_with_types(put_env(env, v, nil), vs, [])
+  defp strip_motive_lams({:lam, _q, _dom, _x, body}), do: strip_motive_lams(body)
+  defp strip_motive_lams(t), do: t
+
+  defp instantiate_ctor_type(ctx, d, c, expected) do
+    np = length(d.params)
+
+    params =
+      case extract_data_app(ctx, expected) do
+        {^d, ps, _idxs} when length(ps) == np -> ps
+        _ -> List.duplicate(:typ, np)
+      end
+
+    inst_pi_params(ctx, c.type, params)
   end
 
-  defp walk_live_args([], _qtys, acc, _walk), do: acc
+  defp inst_pi_params(_ctx, ty, []), do: ty
 
-  defp walk_live_args([arg | args], [q | qs], acc, walk) do
-    acc = if erased_qty?(q), do: acc, else: walk.(arg, acc)
-    walk_live_args(args, qs, acc, walk)
+  defp inst_pi_params(ctx, ty, [p | ps]) do
+    case safe_reduce(ctx, ty) do
+      {:pi, _q, _dom, _x, cod} -> inst_pi_params(ctx, Subst.inst(cod, p), ps)
+      _ -> ty
+    end
   end
 
-  defp walk_live_args([arg | args], [], acc, walk) do
-    walk_live_args(args, [], walk.(arg, acc), walk)
+  defp extract_data_app(_ctx, nil), do: nil
+
+  defp extract_data_app(ctx, ty) do
+    {head, args} = ctx |> safe_reduce(ty) |> peel_apps([])
+
+    case head do
+      {:def, name} ->
+        case Map.fetch(ctx.datas, name) do
+          {:ok, d} ->
+            np = length(d.params)
+            {ps, idxs} = Enum.split(args, np)
+            {d, ps, idxs}
+
+          :error ->
+            nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp resolve_match_data(ctx, e_ty, bs) do
+    case extract_data_app(ctx, e_ty) do
+      {d, ps, idxs} ->
+        {d, ps, idxs}
+
+      nil ->
+        case bs do
+          [{cname, _, _} | _] ->
+            case Map.fetch(ctx.ctors, cname) do
+              {:ok, {d, _c}} -> {d, [], []}
+              :error -> {nil, [], []}
+            end
+
+          _ ->
+            {nil, [], []}
+        end
+    end
+  end
+
+  defp push_ctor_branch_types(ctx, d, cname, params, arity, gamma) do
+    case Enum.find(d.ctors, &(&1.name == cname)) do
+      nil ->
+        push_unknown_binders(gamma, arity)
+
+      c ->
+        np = length(d.params)
+        ps = if length(params) == np, do: params, else: List.duplicate(:typ, np)
+        field_tel = inst_pi_params(ctx, c.type, ps)
+        push_pi_fields(ctx, field_tel, arity, gamma)
+    end
+  end
+
+  defp push_pi_fields(_ctx, _ty, 0, gamma), do: gamma
+
+  defp push_pi_fields(ctx, ty, n, gamma) when n > 0 do
+    case safe_reduce(ctx, ty) do
+      {:pi, _q, dom, _x, rest} ->
+        push_pi_fields(ctx, rest, n - 1, ext_gamma(gamma, dom))
+
+      _ ->
+        push_unknown_binders(gamma, n)
+    end
+  end
+
+  defp push_unknown_binders(gamma, 0), do: gamma
+
+  defp push_unknown_binders(gamma, n) when n > 0,
+    do: push_unknown_binders(ext_gamma(gamma, nil), n - 1)
+
+  defp match_data_result_type(nil, _params, _idxs, _e, _p, expected), do: expected
+
+  defp match_data_result_type(d, _params, idxs, e, p, expected) do
+    case Map.get(d, :indices, []) do
+      [] ->
+        Subst.inst(p, e)
+
+      [{q, x, t} | _] ->
+        if length(idxs) == length(d.indices) do
+          mot_fun = {:lam, q, t, x, p}
+          Subst.apps_from(mot_fun, idxs ++ [e])
+        else
+          expected
+        end
+    end
+  end
+
+  defp opt_payload_type(_ctx, nil), do: nil
+
+  defp opt_payload_type(ctx, ty) do
+    case safe_reduce(ctx, ty) do
+      {:word, :opt, [a]} -> a
+      {:word, {:optk, :i64}, []} -> :i64
+      {:word, {:optk, k}, []} when k in [:u8, :u32, :u64] -> {:word, {:ty, k}, []}
+      _ -> nil
+    end
+  end
+
+  defp word_result_type(op, _arg_tys, _expected) when op in [:eq, :lt, :le, true, false],
+    do: {:word, :bool, []}
+
+  defp word_result_type(:ton, _arg_tys, _expected), do: :nat
+  defp word_result_type({:lit, :i64, _}, _arg_tys, _expected), do: :i64
+  defp word_result_type({:lit, k, _}, _arg_tys, _expected), do: {:word, {:ty, k}, []}
+  defp word_result_type({:of, :i64}, _arg_tys, _expected), do: :i64
+  defp word_result_type({:of, k}, _arg_tys, _expected), do: {:word, {:ty, k}, []}
+  defp word_result_type({:cast, :i64}, _arg_tys, _expected), do: :i64
+  defp word_result_type({:cast, k}, _arg_tys, _expected), do: {:word, {:ty, k}, []}
+
+  defp word_result_type(op, [t0 | _], _expected) when op in [:cadd, :csub, :cmul, :div, :rem],
+    do: if(t0 != nil, do: {:word, :opt, [t0]}, else: nil)
+
+  defp word_result_type(op, [t0 | _], _expected)
+       when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
+       do: t0
+
+  defp word_result_type(:none, _arg_tys, expected), do: expected
+  defp word_result_type(_op, _arg_tys, expected), do: expected
+
+  defp fold_fun_ty(ty) do
+    u8 = {:word, {:ty, :u8}, []}
+    ty1 = Subst.wk(ty)
+    ty2 = Subst.wk(ty1)
+    ty3 = Subst.wk(ty2)
+    {:pi, :affine, u8, "_", {:pi, :affine, :slice, "_", {:pi, :affine, ty2, "_", ty3}}}
   end
 
   defp visible(user_book) do

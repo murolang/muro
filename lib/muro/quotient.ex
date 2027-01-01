@@ -421,7 +421,6 @@ defmodule Muro.Quotient do
         extent: extent,
         quotient_generated: true
       }
-      |> then(fn d -> if include_rec?, do: Map.put(d, :quotient_parent, name), else: d end)
       |> maybe_internal(not include_rec?)
       |> then(fn d -> if include_rec?, do: Map.put(d, :quotient_parent, name), else: d end)
 
@@ -1333,6 +1332,11 @@ defmodule Muro.Quotient do
         rec? and q != :affine
       end)
 
+    bad_linear_field =
+      Enum.find(named_fields, fn {q, _x, _ty, rec?} ->
+        not rec? and Muro.Grade.kernel_qty(q) == :linear
+      end)
+
     bad_field =
       Enum.find(named_fields, fn {_q, _x, ty, rec?} ->
         not rec? and free_in?(q_name, ty)
@@ -1352,6 +1356,17 @@ defmodule Muro.Quotient do
       bad_rec_qty != nil ->
         {:error, clause.loc,
          "quotient constructor #{clause.name}: recursive #{q_name} fields must use an unmarked affine binder"}
+
+      bad_linear_field != nil ->
+        {q, fx, _ty, _rec?} = bad_linear_field
+
+        kind_desc =
+          if q == :linear,
+            do: "linear (%1) binder #{fx}",
+            else: "linear grade on binder #{fx}"
+
+        {:error, clause.loc,
+         "quotient constructor #{clause.name}: #{kind_desc} is not supported on quotient constructors (lifted constructors are evidence)"}
 
       bad_field != nil ->
         {:error, clause.loc,
@@ -1400,6 +1415,11 @@ defmodule Muro.Quotient do
           rec? and q != :affine
         end)
 
+      bad_linear_binder =
+        Enum.find(named_binders, fn {q, _x, _ty, rec?} ->
+          not rec? and Muro.Grade.kernel_qty(q) == :linear
+        end)
+
       bad_binder =
         Enum.find(named_binders, fn {_q, _x, ty, rec?} ->
           not rec? and free_in?(q_name, ty)
@@ -1424,6 +1444,18 @@ defmodule Muro.Quotient do
           {:halt,
            {:error, eq.loc,
             "quotient equation #{eq.name}: binder #{bx} of type #{printed_self} must use an unmarked affine binder"}}
+
+        bad_linear_binder != nil ->
+          {q, bx, _, _} = bad_linear_binder
+
+          kind_desc =
+            if q == :linear,
+              do: "linear (%1) binder #{bx}",
+              else: "linear grade on binder #{bx}"
+
+          {:halt,
+           {:error, eq.loc,
+            "quotient equation #{eq.name}: #{kind_desc} is not supported on quotient equations (lifted equations are evidence)"}}
 
         bad_binder != nil ->
           {_, bx, _, _} = bad_binder
