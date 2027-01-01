@@ -1,0 +1,363 @@
+-- clifford_wgsl.muro: WGSL compute kernels for Cl(3,0) blade tables and
+-- geometric product, formally linked to std:clifford.muro's blade bitmask
+-- index (a XOR b) and swap-count sign parity on all 64 basis blade pairs.
+
+import "std:gpu.muro"
+import "std:clifford.muro"
+
+-- Bitmask helpers inlined by the WGSL emitter into compute shaders.
+def clBladeXorMask : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    xori (andi a (toU32 7)) (andi b (toU32 7))
+
+-- Swap-count parity (a2*b1 + a2*b0 + a1*b0) mod 2 in bit 0 (1 = negate, 0 = keep).
+def clBladeNegMask : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    andi
+      (xori
+        (andi (shri a 2) (shri b 1))
+        (xori (andi (shri a 2) b) (andi (shri a 1) b)))
+      (toU32 1)
+
+def clBladeXorAt : run internal Π (+idx : U32) → U32 :=
+  λ (+idx : U32) → clBladeXorMask (shri idx 3) (andi idx (toU32 7))
+
+def clBladeNegAt : run internal Π (+idx : U32) → U32 :=
+  λ (+idx : U32) → clBladeNegMask (shri idx 3) (andi idx (toU32 7))
+
+-- Formal proof that the GPU U32 bitmask formulas agree with std:clifford.muro
+-- on all 64 basis blade pairs (a, b) in Cl(3,0).
+def bladeXorMask-agrees : evidence Π (+a : Blade) → Π (+b : Blade) →
+                                   {clBladeXorMask (toU32 (bladeMask a)) (toU32 (bladeMask b))
+                                    ≡ toU32 (bladeMask (bladeXor a b)) : U32} :=
+  λ (+a : Blade) →
+    match a motive (λ (x : Blade) → Π (+b : Blade) →
+      {clBladeXorMask (toU32 (bladeMask x)) (toU32 (bladeMask b)) ≡ toU32 (bladeMask (bladeXor x b)) : U32})
+      | b0 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeXorMask (toU32 0) (toU32 (bladeMask y)) ≡ toU32 (bladeMask (bladeXor b0 y)) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b1 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeXorMask (toU32 1) (toU32 (bladeMask y)) ≡ toU32 (bladeMask (bladeXor b1 y)) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b2 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeXorMask (toU32 2) (toU32 (bladeMask y)) ≡ toU32 (bladeMask (bladeXor b2 y)) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b3 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeXorMask (toU32 3) (toU32 (bladeMask y)) ≡ toU32 (bladeMask (bladeXor b3 y)) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b4 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeXorMask (toU32 4) (toU32 (bladeMask y)) ≡ toU32 (bladeMask (bladeXor b4 y)) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b5 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeXorMask (toU32 5) (toU32 (bladeMask y)) ≡ toU32 (bladeMask (bladeXor b5 y)) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b6 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeXorMask (toU32 6) (toU32 (bladeMask y)) ≡ toU32 (bladeMask (bladeXor b6 y)) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b7 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeXorMask (toU32 7) (toU32 (bladeMask y)) ≡ toU32 (bladeMask (bladeXor b7 y)) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+
+def boolToU32 : evidence Π (b : Bool) → U32 :=
+  λ (b : Bool) →
+    match b motive (λ _ → U32)
+      | true => toU32 1
+      | false => toU32 0
+
+def bladeNegMask-agrees : evidence Π (+a : Blade) → Π (+b : Blade) →
+                                   {clBladeNegMask (toU32 (bladeMask a)) (toU32 (bladeMask b))
+                                    ≡ boolToU32 (bladeNeg a b) : U32} :=
+  λ (+a : Blade) →
+    match a motive (λ (x : Blade) → Π (+b : Blade) →
+      {clBladeNegMask (toU32 (bladeMask x)) (toU32 (bladeMask b)) ≡ boolToU32 (bladeNeg x b) : U32})
+      | b0 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeNegMask (toU32 0) (toU32 (bladeMask y)) ≡ boolToU32 (bladeNeg b0 y) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b1 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeNegMask (toU32 1) (toU32 (bladeMask y)) ≡ boolToU32 (bladeNeg b1 y) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b2 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeNegMask (toU32 2) (toU32 (bladeMask y)) ≡ boolToU32 (bladeNeg b2 y) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b3 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeNegMask (toU32 3) (toU32 (bladeMask y)) ≡ boolToU32 (bladeNeg b3 y) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b4 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeNegMask (toU32 4) (toU32 (bladeMask y)) ≡ boolToU32 (bladeNeg b4 y) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b5 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeNegMask (toU32 5) (toU32 (bladeMask y)) ≡ boolToU32 (bladeNeg b5 y) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b6 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeNegMask (toU32 6) (toU32 (bladeMask y)) ≡ boolToU32 (bladeNeg b6 y) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b7 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {clBladeNegMask (toU32 7) (toU32 (bladeMask y)) ≡ boolToU32 (bladeNeg b7 y) : U32}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+
+-- Lane-evaluation helpers (inlined by the WGSL emitter).
+def cl3MulF32Lane : run internal
+    Π (+a0 : F32) → Π (+a1 : F32) → Π (+a2 : F32) → Π (+a3 : F32) →
+    Π (+a4 : F32) → Π (+a5 : F32) → Π (+a6 : F32) → Π (+a7 : F32) →
+    Π (+b0 : F32) → Π (+b1 : F32) → Π (+b2 : F32) → Π (+b3 : F32) →
+    Π (+b4 : F32) → Π (+b5 : F32) → Π (+b6 : F32) → Π (+b7 : F32) →
+    Π (+k : U32) → F32 :=
+  λ (+a0 : F32) → λ (+a1 : F32) → λ (+a2 : F32) → λ (+a3 : F32) →
+  λ (+a4 : F32) → λ (+a5 : F32) → λ (+a6 : F32) → λ (+a7 : F32) →
+  λ (+b0 : F32) → λ (+b1 : F32) → λ (+b2 : F32) → λ (+b3 : F32) →
+  λ (+b4 : F32) → λ (+b5 : F32) → λ (+b6 : F32) → λ (+b7 : F32) →
+  λ (+k : U32) →
+    match (eqi k (toU32 0)) motive (λ _ → F32)
+      | wtrue =>
+          fadd (fadd (fadd (fmul a0 b0) (fmul a1 b1)) (fsub (fmul a2 b2) (fmul a3 b3)))
+               (fsub (fsub (fmul a4 b4) (fmul a5 b5)) (fadd (fmul a6 b6) (fmul a7 b7)))
+      | wfalse =>
+          (match (eqi k (toU32 1)) motive (λ _ → F32)
+            | wtrue =>
+                fadd (fadd (fadd (fmul a0 b1) (fmul a1 b0)) (fsub (fmul a3 b2) (fmul a2 b3)))
+                     (fsub (fsub (fmul a5 b4) (fmul a4 b5)) (fadd (fmul a6 b7) (fmul a7 b6)))
+            | wfalse =>
+                (match (eqi k (toU32 2)) motive (λ _ → F32)
+                  | wtrue =>
+                      fadd (fadd (fadd (fmul a0 b2) (fmul a1 b3)) (fsub (fmul a2 b0) (fmul a3 b1)))
+                           (fadd (fsub (fmul a5 b7) (fmul a4 b6)) (fadd (fmul a6 b4) (fmul a7 b5)))
+                  | wfalse =>
+                      (match (eqi k (toU32 3)) motive (λ _ → F32)
+                        | wtrue =>
+                            fadd (fadd (fadd (fmul a0 b3) (fmul a1 b2)) (fsub (fmul a3 b0) (fmul a2 b1)))
+                                 (fadd (fsub (fmul a4 b7) (fmul a5 b6)) (fadd (fmul a6 b5) (fmul a7 b4)))
+                        | wfalse =>
+                            (match (eqi k (toU32 4)) motive (λ _ → F32)
+                              | wtrue =>
+                                  fadd (fadd (fadd (fmul a0 b4) (fmul a1 b5)) (fsub (fmul a2 b6) (fmul a3 b7)))
+                                       (fsub (fsub (fmul a4 b0) (fmul a5 b1)) (fadd (fmul a6 b2) (fmul a7 b3)))
+                              | wfalse =>
+                                  (match (eqi k (toU32 5)) motive (λ _ → F32)
+                                    | wtrue =>
+                                        fadd (fadd (fadd (fmul a0 b5) (fmul a1 b4)) (fsub (fmul a3 b6) (fmul a2 b7)))
+                                             (fsub (fsub (fmul a5 b0) (fmul a4 b1)) (fadd (fmul a6 b3) (fmul a7 b2)))
+                                    | wfalse =>
+                                        (match (eqi k (toU32 6)) motive (λ _ → F32)
+                                          | wtrue =>
+                                              fadd (fadd (fadd (fmul a0 b6) (fmul a1 b7)) (fsub (fmul a2 b4) (fmul a3 b5)))
+                                                   (fadd (fsub (fmul a5 b3) (fmul a4 b2)) (fadd (fmul a6 b0) (fmul a7 b1)))
+                                          | wfalse =>
+                                              fadd (fadd (fadd (fmul a0 b7) (fmul a1 b6)) (fsub (fmul a3 b4) (fmul a2 b5)))
+                                                   (fadd (fsub (fmul a4 b3) (fmul a5 b2)) (fadd (fmul a6 b1) (fmul a7 b0)))))))))
+
+def cl3GradeInvF32Lane : run internal
+    Π (+a0 : F32) → Π (+a1 : F32) → Π (+a2 : F32) → Π (+a3 : F32) →
+    Π (+a4 : F32) → Π (+a5 : F32) → Π (+a6 : F32) → Π (+a7 : F32) →
+    Π (+k : U32) → F32 :=
+  λ (+a0 : F32) → λ (+a1 : F32) → λ (+a2 : F32) → λ (+a3 : F32) →
+  λ (+a4 : F32) → λ (+a5 : F32) → λ (+a6 : F32) → λ (+a7 : F32) →
+  λ (+k : U32) →
+    match (eqi k (toU32 0)) motive (λ _ → F32)
+      | wtrue => a0
+      | wfalse =>
+          (match (eqi k (toU32 1)) motive (λ _ → F32)
+            | wtrue => fneg a1
+            | wfalse =>
+                (match (eqi k (toU32 2)) motive (λ _ → F32)
+                  | wtrue => fneg a2
+                  | wfalse =>
+                      (match (eqi k (toU32 3)) motive (λ _ → F32)
+                        | wtrue => a3
+                        | wfalse =>
+                            (match (eqi k (toU32 4)) motive (λ _ → F32)
+                              | wtrue => fneg a4
+                              | wfalse =>
+                                  (match (eqi k (toU32 5)) motive (λ _ → F32)
+                                    | wtrue => a5
+                                    | wfalse =>
+                                        (match (eqi k (toU32 6)) motive (λ _ → F32)
+                                          | wtrue => a6
+                                          | wfalse => fneg a7))))))
+
+def cl3RevF32Lane : run internal
+    Π (+a0 : F32) → Π (+a1 : F32) → Π (+a2 : F32) → Π (+a3 : F32) →
+    Π (+a4 : F32) → Π (+a5 : F32) → Π (+a6 : F32) → Π (+a7 : F32) →
+    Π (+k : U32) → F32 :=
+  λ (+a0 : F32) → λ (+a1 : F32) → λ (+a2 : F32) → λ (+a3 : F32) →
+  λ (+a4 : F32) → λ (+a5 : F32) → λ (+a6 : F32) → λ (+a7 : F32) →
+  λ (+k : U32) →
+    match (eqi k (toU32 0)) motive (λ _ → F32)
+      | wtrue => a0
+      | wfalse =>
+          (match (eqi k (toU32 1)) motive (λ _ → F32)
+            | wtrue => a1
+            | wfalse =>
+                (match (eqi k (toU32 2)) motive (λ _ → F32)
+                  | wtrue => a2
+                  | wfalse =>
+                      (match (eqi k (toU32 3)) motive (λ _ → F32)
+                        | wtrue => fneg a3
+                        | wfalse =>
+                            (match (eqi k (toU32 4)) motive (λ _ → F32)
+                              | wtrue => a4
+                              | wfalse =>
+                                  (match (eqi k (toU32 5)) motive (λ _ → F32)
+                                    | wtrue => fneg a5
+                                    | wfalse =>
+                                        (match (eqi k (toU32 6)) motive (λ _ → F32)
+                                          | wtrue => fneg a6
+                                          | wfalse => fneg a7))))))
+
+def cl3MulU32Lane : run internal
+    Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) →
+    Π (+a4 : U32) → Π (+a5 : U32) → Π (+a6 : U32) → Π (+a7 : U32) →
+    Π (+b0 : U32) → Π (+b1 : U32) → Π (+b2 : U32) → Π (+b3 : U32) →
+    Π (+b4 : U32) → Π (+b5 : U32) → Π (+b6 : U32) → Π (+b7 : U32) →
+    Π (+k : U32) → U32 :=
+  λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) →
+  λ (+a4 : U32) → λ (+a5 : U32) → λ (+a6 : U32) → λ (+a7 : U32) →
+  λ (+b0 : U32) → λ (+b1 : U32) → λ (+b2 : U32) → λ (+b3 : U32) →
+  λ (+b4 : U32) → λ (+b5 : U32) → λ (+b6 : U32) → λ (+b7 : U32) →
+  λ (+k : U32) →
+    match (eqi k (toU32 0)) motive (λ _ → U32)
+      | wtrue =>
+          addi (addi (addi (muli a0 b0) (muli a1 b1)) (subi (muli a2 b2) (muli a3 b3)))
+               (subi (subi (muli a4 b4) (muli a5 b5)) (addi (muli a6 b6) (muli a7 b7)))
+      | wfalse =>
+          (match (eqi k (toU32 1)) motive (λ _ → U32)
+            | wtrue =>
+                addi (addi (addi (muli a0 b1) (muli a1 b0)) (subi (muli a3 b2) (muli a2 b3)))
+                     (subi (subi (muli a5 b4) (muli a4 b5)) (addi (muli a6 b7) (muli a7 b6)))
+            | wfalse =>
+                (match (eqi k (toU32 2)) motive (λ _ → U32)
+                  | wtrue =>
+                      addi (addi (addi (muli a0 b2) (muli a1 b3)) (subi (muli a2 b0) (muli a3 b1)))
+                           (addi (subi (muli a5 b7) (muli a4 b6)) (addi (muli a6 b4) (muli a7 b5)))
+                  | wfalse =>
+                      (match (eqi k (toU32 3)) motive (λ _ → U32)
+                        | wtrue =>
+                            addi (addi (addi (muli a0 b3) (muli a1 b2)) (subi (muli a3 b0) (muli a2 b1)))
+                                 (addi (subi (muli a4 b7) (muli a5 b6)) (addi (muli a6 b5) (muli a7 b4)))
+                        | wfalse =>
+                            (match (eqi k (toU32 4)) motive (λ _ → U32)
+                              | wtrue =>
+                                  addi (addi (addi (muli a0 b4) (muli a1 b5)) (subi (muli a2 b6) (muli a3 b7)))
+                                       (subi (subi (muli a4 b0) (muli a5 b1)) (addi (muli a6 b2) (muli a7 b3)))
+                              | wfalse =>
+                                  (match (eqi k (toU32 5)) motive (λ _ → U32)
+                                    | wtrue =>
+                                        addi (addi (addi (muli a0 b5) (muli a1 b4)) (subi (muli a3 b6) (muli a2 b7)))
+                                             (subi (subi (muli a5 b0) (muli a4 b1)) (addi (muli a6 b3) (muli a7 b2)))
+                                    | wfalse =>
+                                        (match (eqi k (toU32 6)) motive (λ _ → U32)
+                                          | wtrue =>
+                                              addi (addi (addi (muli a0 b6) (muli a1 b7)) (subi (muli a2 b4) (muli a3 b5)))
+                                                   (addi (subi (muli a5 b3) (muli a4 b2)) (addi (muli a6 b0) (muli a7 b1)))
+                                          | wfalse =>
+                                              addi (addi (addi (muli a0 b7) (muli a1 b6)) (subi (muli a3 b4) (muli a2 b5)))
+                                                   (addi (subi (muli a4 b3) (muli a5 b2)) (addi (muli a6 b1) (muli a7 b0)))))))))
+
+-- WGSL kernel 1: 64-entry blade XOR index table (lane i = 8*a + b -> a XOR b).
+def bladeXorTable : run Π (n : Nat) → Vec U32 n :=
+  λ (n : Nat) →
+    ggen U32 n (λ (i : Fin n) → clBladeXorAt (fin32 n i))
+
+-- WGSL kernel 2: 64-entry blade swap-count sign parity table (1 = negate, 0 = keep).
+def bladeNegTable : run Π (n : Nat) → Vec U32 n :=
+  λ (n : Nat) →
+    ggen U32 n (λ (i : Fin n) → clBladeNegAt (fin32 n i))
+
+-- WGSL kernel 3: 8-lane parallel Cl(3,0) geometric product over F32.
+def cl3MulF32 : run
+    Π (+a0 : F32) → Π (+a1 : F32) → Π (+a2 : F32) → Π (+a3 : F32) →
+    Π (+a4 : F32) → Π (+a5 : F32) → Π (+a6 : F32) → Π (+a7 : F32) →
+    Π (+b0 : F32) → Π (+b1 : F32) → Π (+b2 : F32) → Π (+b3 : F32) →
+    Π (+b4 : F32) → Π (+b5 : F32) → Π (+b6 : F32) → Π (+b7 : F32) →
+    Π (n : Nat) → Vec F32 n :=
+  λ (+a0 : F32) → λ (+a1 : F32) → λ (+a2 : F32) → λ (+a3 : F32) →
+  λ (+a4 : F32) → λ (+a5 : F32) → λ (+a6 : F32) → λ (+a7 : F32) →
+  λ (+b0 : F32) → λ (+b1 : F32) → λ (+b2 : F32) → λ (+b3 : F32) →
+  λ (+b4 : F32) → λ (+b5 : F32) → λ (+b6 : F32) → λ (+b7 : F32) →
+  λ (n : Nat) →
+    ggen F32 n (λ (i : Fin n) →
+      cl3MulF32Lane a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7
+        (andi (fin32 n i) (toU32 7)))
+
+-- WGSL kernel 4: 8-lane parallel Cl(3,0) grade involution over F32.
+def cl3GradeInvF32 : run
+    Π (+a0 : F32) → Π (+a1 : F32) → Π (+a2 : F32) → Π (+a3 : F32) →
+    Π (+a4 : F32) → Π (+a5 : F32) → Π (+a6 : F32) → Π (+a7 : F32) →
+    Π (n : Nat) → Vec F32 n :=
+  λ (+a0 : F32) → λ (+a1 : F32) → λ (+a2 : F32) → λ (+a3 : F32) →
+  λ (+a4 : F32) → λ (+a5 : F32) → λ (+a6 : F32) → λ (+a7 : F32) →
+  λ (n : Nat) →
+    ggen F32 n (λ (i : Fin n) →
+      cl3GradeInvF32Lane a0 a1 a2 a3 a4 a5 a6 a7 (andi (fin32 n i) (toU32 7)))
+
+-- WGSL kernel 5: 8-lane parallel Cl(3,0) reversion over F32.
+def cl3RevF32 : run
+    Π (+a0 : F32) → Π (+a1 : F32) → Π (+a2 : F32) → Π (+a3 : F32) →
+    Π (+a4 : F32) → Π (+a5 : F32) → Π (+a6 : F32) → Π (+a7 : F32) →
+    Π (n : Nat) → Vec F32 n :=
+  λ (+a0 : F32) → λ (+a1 : F32) → λ (+a2 : F32) → λ (+a3 : F32) →
+  λ (+a4 : F32) → λ (+a5 : F32) → λ (+a6 : F32) → λ (+a7 : F32) →
+  λ (n : Nat) →
+    ggen F32 n (λ (i : Fin n) →
+      cl3RevF32Lane a0 a1 a2 a3 a4 a5 a6 a7 (andi (fin32 n i) (toU32 7)))
+
+-- WGSL kernel 6: batched multivector addition across packed F32 buffers.
+def cl3AddF32 : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+    gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fadd x y) ys
+
+-- WGSL kernel 7: batched multivector scalar multiplication across packed F32 buffers.
+def cl3ScaleF32 : run Π (+s : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+  λ (+s : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+    gmap F32 F32 n (λ (x : F32) → fmul s x) xs
+
+-- WGSL kernel 8: 8-lane U32 modular geometric product (verifiable by refl).
+def cl3MulU32 : run
+    Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) →
+    Π (+a4 : U32) → Π (+a5 : U32) → Π (+a6 : U32) → Π (+a7 : U32) →
+    Π (+b0 : U32) → Π (+b1 : U32) → Π (+b2 : U32) → Π (+b3 : U32) →
+    Π (+b4 : U32) → Π (+b5 : U32) → Π (+b6 : U32) → Π (+b7 : U32) →
+    Π (n : Nat) → Vec U32 n :=
+  λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) →
+  λ (+a4 : U32) → λ (+a5 : U32) → λ (+a6 : U32) → λ (+a7 : U32) →
+  λ (+b0 : U32) → λ (+b1 : U32) → λ (+b2 : U32) → λ (+b3 : U32) →
+  λ (+b4 : U32) → λ (+b5 : U32) → λ (+b6 : U32) → λ (+b7 : U32) →
+  λ (n : Nat) →
+    ggen U32 n (λ (i : Fin n) →
+      cl3MulU32Lane a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7
+        (andi (fin32 n i) (toU32 7)))
+
+-- Kernel-checked U32 verification: (1*e1 + 2*e2 + 3*e3)^2 = 14*1 (scalar 14, all other blades 0).
+def check-wgsl-vec-sq-123 : evidence
+  {cl3MulU32
+     (toU32 0) (toU32 1) (toU32 2) (toU32 0) (toU32 3) (toU32 0) (toU32 0) (toU32 0)
+     (toU32 0) (toU32 1) (toU32 2) (toU32 0) (toU32 3) (toU32 0) (toU32 0) (toU32 0)
+     8
+   ≡ vcons 7 (toU32 14)
+     (vcons 6 (toU32 0)
+       (vcons 5 (toU32 0)
+         (vcons 4 (toU32 0)
+           (vcons 3 (toU32 0)
+             (vcons 2 (toU32 0)
+               (vcons 1 (toU32 0)
+                 (vcons 0 (toU32 0) vnil))))))) : Vec U32 8} :=
+  refl
+
+-- Formal proof that the 8-lane U32 WGSL geometric product kernel agrees with
+-- std:clifford.muro's mvMul on all 64 basis-blade pairs (a, b) in Cl(3,0).
+def natSignToU32 : evidence Π (k : Nat) → U32 :=
+  λ (k : Nat) →
+    match k motive (λ _ → U32)
+      | 0 => toU32 0
+      | suc _ => toU32 1
+
+def ratUnitToU32 : evidence Π (+r : Rat) → U32 :=
+  λ (+r : Rat) →
+    match r motive (λ _ → U32)
+      | rat p n _ => subi (natSignToU32 p) (natSignToU32 n)
+
+def mvToVecU32 : evidence Π (+m : MV) → Vec U32 8 :=
+  λ (+m : MV) →
+    match m motive (λ _ → Vec U32 8)
+      | mv c0 c1 c2 c3 c4 c5 c6 c7 =>
+          vcons 7 (ratUnitToU32 c0)
+            (vcons 6 (ratUnitToU32 c1)
+              (vcons 5 (ratUnitToU32 c2)
+                (vcons 4 (ratUnitToU32 c3)
+                  (vcons 3 (ratUnitToU32 c4)
+                    (vcons 2 (ratUnitToU32 c5)
+                      (vcons 1 (ratUnitToU32 c6)
+                        (vcons 0 (ratUnitToU32 c7) vnil)))))))
+
+def mvMulU32 : evidence Π (+a : MV) → Π (+b : MV) → Vec U32 8 :=
+  λ (+a : MV) → λ (+b : MV) →
+    match a motive (λ _ → Vec U32 8)
+      | mv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          (match b motive (λ _ → Vec U32 8)
+            | mv b0 b1 b2 b3 b4 b5 b6 b7 =>
+                cl3MulU32
+                  (ratUnitToU32 a0) (ratUnitToU32 a1) (ratUnitToU32 a2) (ratUnitToU32 a3)
+                  (ratUnitToU32 a4) (ratUnitToU32 a5) (ratUnitToU32 a6) (ratUnitToU32 a7)
+                  (ratUnitToU32 b0) (ratUnitToU32 b1) (ratUnitToU32 b2) (ratUnitToU32 b3)
+                  (ratUnitToU32 b4) (ratUnitToU32 b5) (ratUnitToU32 b6) (ratUnitToU32 b7) 8)
+
+def cl3MulU32-basis-agrees : evidence Π (+a : Blade) → Π (+b : Blade) →
+                                      {mvMulU32 (mvBasis a) (mvBasis b) ≡ mvToVecU32 (mvMul (mvBasis a) (mvBasis b)) : Vec U32 8} :=
+  λ (+a : Blade) →
+    match a motive (λ (x : Blade) → Π (+b : Blade) →
+      {mvMulU32 (mvBasis x) (mvBasis b) ≡ mvToVecU32 (mvMul (mvBasis x) (mvBasis b)) : Vec U32 8})
+      | b0 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {mvMulU32 mvOne (mvBasis y) ≡ mvToVecU32 (mvMul mvOne (mvBasis y)) : Vec U32 8}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b1 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {mvMulU32 mvE1 (mvBasis y) ≡ mvToVecU32 (mvMul mvE1 (mvBasis y)) : Vec U32 8}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b2 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {mvMulU32 mvE2 (mvBasis y) ≡ mvToVecU32 (mvMul mvE2 (mvBasis y)) : Vec U32 8}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b3 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {mvMulU32 mvE12 (mvBasis y) ≡ mvToVecU32 (mvMul mvE12 (mvBasis y)) : Vec U32 8}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b4 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {mvMulU32 mvE3 (mvBasis y) ≡ mvToVecU32 (mvMul mvE3 (mvBasis y)) : Vec U32 8}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b5 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {mvMulU32 mvE13 (mvBasis y) ≡ mvToVecU32 (mvMul mvE13 (mvBasis y)) : Vec U32 8}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b6 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {mvMulU32 mvE23 (mvBasis y) ≡ mvToVecU32 (mvMul mvE23 (mvBasis y)) : Vec U32 8}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b7 => λ (+b : Blade) → (match b motive (λ (y : Blade) → {mvMulU32 mvE123 (mvBasis y) ≡ mvToVecU32 (mvMul mvE123 (mvBasis y)) : Vec U32 8}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
