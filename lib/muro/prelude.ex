@@ -153,7 +153,8 @@ defmodule Muro.Prelude do
 
   # Collect top-level names reachable from runtime-visible positions in
   # `user_book`, ignoring erased Pi/lambda domains, erased call arguments,
-  # erased data constructor fields, match motives, rewrites, and annotations.
+  # erased data constructor fields, match motives, rewrites, annotations,
+  # and proof-only formers.
   defp live_emit_mentions(user_book) do
     all_decls = user_book ++ book()
     def_qtys = collect_def_qtys(all_decls)
@@ -193,7 +194,7 @@ defmodule Muro.Prelude do
               data_live_mentions(d, def_qtys, acc)
             end
 
-          k when k in [:repr, :session, :choreography, :talk, :family] ->
+          k when k in [:repr, :session, :choreography, :talk, :family, :endpoint] ->
             collect_protocol_mentions(d, acc)
 
           _ ->
@@ -358,11 +359,10 @@ defmodule Muro.Prelude do
   defp live_type_mentions({:ann, e, _ty}, bound, def_qtys, acc),
     do: live_type_mentions(e, bound, def_qtys, acc)
 
-  defp live_type_mentions({:pathp, i, a, l, r}, bound, def_qtys, acc) do
-    acc = live_type_mentions(a, put_bound(bound, i), def_qtys, acc)
-    acc = live_type_mentions(l, bound, def_qtys, acc)
-    live_type_mentions(r, bound, def_qtys, acc)
-  end
+  defp live_type_mentions({:pathp, _, _, _, _}, _bound, _def_qtys, acc), do: acc
+  defp live_type_mentions({:idt, _, _, _}, _bound, _def_qtys, acc), do: acc
+  defp live_type_mentions({:quot, _, _}, _bound, _def_qtys, acc), do: acc
+  defp live_type_mentions({:trunc, _}, _bound, _def_qtys, acc), do: acc
 
   defp live_type_mentions({:plam, i, t}, bound, def_qtys, acc),
     do: live_type_mentions(t, put_bound(bound, i), def_qtys, acc)
@@ -540,19 +540,28 @@ defmodule Muro.Prelude do
     live_body_mentions(s, env, def_qtys, ctor_fields, acc)
   end
 
-  defp live_body_mentions({tag, _, _, _, _} = ty, env, def_qtys, _ctor_fields, acc)
-       when tag in [:pi, :pathp] do
+  defp live_body_mentions({:pi, _, _, _, _} = ty, env, def_qtys, _ctor_fields, acc) do
     live_type_mentions(ty, MapSet.new(Map.keys(env)), def_qtys, acc)
   end
 
-  defp live_body_mentions({:idt, _, _, _} = ty, env, def_qtys, _ctor_fields, acc),
-    do: live_type_mentions(ty, MapSet.new(Map.keys(env)), def_qtys, acc)
-
-  defp live_body_mentions({:quot, _, _} = ty, env, def_qtys, _ctor_fields, acc),
-    do: live_type_mentions(ty, MapSet.new(Map.keys(env)), def_qtys, acc)
-
-  defp live_body_mentions({:trunc, _} = ty, env, def_qtys, _ctor_fields, acc),
-    do: live_type_mentions(ty, MapSet.new(Map.keys(env)), def_qtys, acc)
+  defp live_body_mentions(t, _env, _def_qtys, _ctor_fields, acc)
+       when is_tuple(t) and
+              elem(t, 0) in [
+                :pathp,
+                :idt,
+                :plam,
+                :pdiscr,
+                :quot,
+                :qcls,
+                :qeq,
+                :qsquash,
+                :qind,
+                :trunc,
+                :tinc,
+                :tsquash,
+                :trec
+              ],
+       do: acc
 
   defp live_body_mentions(t, env, def_qtys, ctor_fields, acc) when is_tuple(t) do
     t

@@ -111,6 +111,13 @@ defmodule Muro.Quotient do
 
         raw_data = build_raw_data(raw_name, params, point_ctors, loc, extent, avoid)
 
+        raw_ev_decls =
+          if checked_eqs == [] do
+            []
+          else
+            build_raw_ev_ctors(name, erased_params, raw_app, point_ctors)
+          end
+
         rel_def =
           build_rel_def(
             rel_name,
@@ -212,6 +219,7 @@ defmodule Muro.Quotient do
         all_decls =
           [raw_data, rel_def, primary_q] ++
             helper_core_decls ++
+            raw_ev_decls ++
             lifted_point_decls ++
             lifted_eq_decls ++
             alg_rec_decls ++
@@ -415,6 +423,7 @@ defmodule Muro.Quotient do
       }
       |> then(fn d -> if include_rec?, do: Map.put(d, :quotient_parent, name), else: d end)
       |> maybe_internal(not include_rec?)
+      |> then(fn d -> if include_rec?, do: Map.put(d, :quotient_parent, name), else: d end)
 
     # 7. Q-ind : dependent set induction
     p_fam_v = fresh("P", avoid)
@@ -1038,10 +1047,11 @@ defmodule Muro.Quotient do
 
   defp check_clause_names(q_name, clauses) do
     reserved = fixed_reserved_names(q_name)
+    internal_prefix = "#{q_name}--"
 
     Enum.reduce_while(clauses, {:ok, MapSet.new()}, fn c, {:ok, seen} ->
       cond do
-        MapSet.member?(reserved, c.name) ->
+        MapSet.member?(reserved, c.name) or String.starts_with?(c.name, internal_prefix) ->
           {:halt,
            {:error, c.loc,
             "quotient constructor #{c.name} collides with generated definition #{c.name}"}}
@@ -1061,9 +1071,17 @@ defmodule Muro.Quotient do
 
   defp check_generated_collisions(q_name, point_ctors, checked_eqs, clauses) do
     fixed = fixed_reserved_names(q_name)
+    internal_prefix = "#{q_name}--"
 
     stage_helpers =
       Enum.reduce(point_ctors, MapSet.new(), fn pc, acc ->
+        acc =
+          if pc.fields == [] or checked_eqs == [] do
+            acc
+          else
+            MapSet.put(acc, "#{q_name}--raw-mk-#{pc.name}")
+          end
+
         m = length(pc.rec_indices)
 
         if m == 0 do
@@ -1102,7 +1120,9 @@ defmodule Muro.Quotient do
     with :ok <-
            Enum.reduce_while(point_ctors, :ok, fn pc, :ok ->
              cond do
-               MapSet.member?(fixed, pc.raw_name) or MapSet.member?(stage_helpers, pc.raw_name) ->
+               MapSet.member?(fixed, pc.raw_name) or
+                 String.starts_with?(pc.raw_name, internal_prefix) or
+                   MapSet.member?(stage_helpers, pc.raw_name) ->
                  {:halt,
                   {:error, pc.loc,
                    "quotient constructor #{pc.name} generates raw constructor #{pc.raw_name} which collides with generated definition #{pc.raw_name}"}}
@@ -1186,7 +1206,16 @@ defmodule Muro.Quotient do
       {binders, target} =
         rename_telescope(raw_binders, raw_target, outer_protected, fresh_avoid, prefix)
 
-      case classify_target(q_name, self_ty, printed_self, clause, binders, target, idx) do
+      case classify_target(
+             q_name,
+             self_ty,
+             printed_self,
+             clause,
+             binders,
+             raw_binders,
+             target,
+             idx
+           ) do
         {:point, pc} -> {:cont, {:ok, pcs ++ [pc], eqs}}
         {:eq, eq} -> {:cont, {:ok, pcs, eqs ++ [eq]}}
         {:error, _, _} = err -> {:halt, err}
@@ -1227,10 +1256,19 @@ defmodule Muro.Quotient do
     {Enum.reverse(rev_binders), target1}
   end
 
-  defp classify_target(q_name, self_ty, printed_self, clause, binders, target, idx) do
+  defp classify_target(
+         q_name,
+         self_ty,
+         printed_self,
+         clause,
+         binders,
+         orig_binders,
+         target,
+         idx
+       ) do
     cond do
       target == self_ty ->
-        validate_point_ctor(q_name, self_ty, printed_self, clause, binders, idx)
+        validate_point_ctor(q_name, self_ty, printed_self, clause, binders, orig_binders, idx)
 
       match?({:idt, _, _, _}, target) ->
         {:idt, eq_ty, lhs, rhs} = target
@@ -1239,7 +1277,7 @@ defmodule Muro.Quotient do
           {:eq,
            %{
              name: clause.name,
-             raw_binders: binders,
+             binders: binders,
              lhs: lhs,
              rhs: rhs,
              loc: clause.loc,
@@ -1268,7 +1306,7 @@ defmodule Muro.Quotient do
             {:eq,
              %{
                name: clause.name,
-               raw_binders: binders,
+               binders: binders,
                lhs: lhs,
                rhs: rhs,
                loc: clause.loc,
@@ -1284,10 +1322,15 @@ defmodule Muro.Quotient do
     end
   end
 
-  defp validate_point_ctor(q_name, self_ty, printed_self, clause, binders, idx) do
+  defp validate_point_ctor(q_name, self_ty, printed_self, clause, norm_binders, orig_binders, idx) do
     named_fields =
-      Enum.map(binders, fn {q, x, ty} ->
-        {q, x, ty, ty == self_ty}
+      Enum.map(norm_binders, fn {q, fx, ty} ->
+        {q, fx, ty, ty == self_ty}
+      end)
+
+    bad_rec_qty =
+      Enum.find(named_fields, fn {q, _x, _ty, rec?} ->
+        rec? and q != :affine
       end)
 
     bad_field =
@@ -1306,6 +1349,10 @@ defmodule Muro.Quotient do
       end) == :dep
 
     cond do
+      bad_rec_qty != nil ->
+        {:error, clause.loc,
+         "quotient constructor #{clause.name}: recursive #{q_name} fields must use an unmarked affine binder"}
+
       bad_field != nil ->
         {:error, clause.loc,
          "quotient constructor #{clause.name}: recursive occurrences of #{q_name} must be direct fields of type #{printed_self}"}
@@ -1327,7 +1374,7 @@ defmodule Muro.Quotient do
            raw_name: "#{clause.name}-raw",
            fields: named_fields,
            rec_indices: rec_indices,
-           orig_binders: binders,
+           orig_binders: orig_binders,
            loc: clause.loc,
            extent: clause.extent,
            doc: Map.get(clause, :doc),
@@ -1344,8 +1391,13 @@ defmodule Muro.Quotient do
 
     Enum.reduce_while(eq_ctors, {:ok, []}, fn eq, {:ok, acc} ->
       named_binders =
-        Enum.map(eq.raw_binders, fn {q, x, ty} ->
-          {q, x, ty, ty == self_ty}
+        Enum.map(eq.binders, fn {q, fx, ty} ->
+          {q, fx, ty, ty == self_ty}
+        end)
+
+      bad_q_qty =
+        Enum.find(named_binders, fn {q, _x, _ty, rec?} ->
+          rec? and q != :affine
         end)
 
       bad_binder =
@@ -1366,6 +1418,13 @@ defmodule Muro.Quotient do
         end) == :dep
 
       cond do
+        bad_q_qty != nil ->
+          {_, bx, _, _} = bad_q_qty
+
+          {:halt,
+           {:error, eq.loc,
+            "quotient equation #{eq.name}: binder #{bx} of type #{printed_self} must use an unmarked affine binder"}}
+
         bad_binder != nil ->
           {_, bx, _, _} = bad_binder
 
@@ -1409,7 +1468,8 @@ defmodule Muro.Quotient do
   end
 
   # Translate an algebraic Q-valued endpoint `t` into:
-  #   - `raw`: term of type `Q-raw params...`
+  #   - `raw`: term of type `Q-raw params...` using raw data constructors (for `Q-rel` types)
+  #   - `raw_ev`: term of type `Q-raw params...` using internal `evidence` wrappers (for `stage0` bodies)
   #   - `lifted`: term of type `Q params...` using top-level lifted constructors
   #   - `eval_fn`: `fn f_thunks_map -> term of type C`
   defp translate_alg_term(term, ctx) do
@@ -1422,6 +1482,7 @@ defmodule Muro.Quotient do
             {:ok,
              %{
                raw: {:var, v},
+               raw_ev: {:var, v},
                lifted: {:var, v},
                eval_fn: fn _f_map -> {:var, v} end
              }}
@@ -1447,8 +1508,10 @@ defmodule Muro.Quotient do
 
             case local_args do
               :error ->
+                arg_word = if arity == 1, do: "argument", else: "arguments"
+
                 {:error, ctx.loc,
-                 "quotient equation #{ctx.eq_name}: constructor #{v} expects #{arity} arguments"}
+                 "quotient equation #{ctx.eq_name}: constructor #{v} expects #{arity} #{arg_word}"}
 
               {:ok, c_args} ->
                 translate_ctor_args(pc, c_args, ctx)
@@ -1467,12 +1530,14 @@ defmodule Muro.Quotient do
 
   defp translate_ctor_args(pc, c_args, ctx) do
     Enum.zip(pc.fields, c_args)
-    |> Enum.reduce_while({:ok, [], [], []}, fn {{_q, _fx, _fty, rec?}, arg},
-                                               {:ok, raws, lifteds, evals} ->
+    |> Enum.reduce_while({:ok, [], [], [], []}, fn {{_q, _fx, _fty, rec?}, arg},
+                                                   {:ok, raws, raw_evs, lifteds, evals} ->
       if rec? do
         case translate_alg_term(arg, ctx) do
           {:ok, tr} ->
-            {:cont, {:ok, raws ++ [tr.raw], lifteds ++ [tr.lifted], evals ++ [tr.eval_fn]}}
+            {:cont,
+             {:ok, raws ++ [tr.raw], raw_evs ++ [tr.raw_ev], lifteds ++ [tr.lifted],
+              evals ++ [tr.eval_fn]}}
 
           err ->
             {:halt, err}
@@ -1483,13 +1548,22 @@ defmodule Muro.Quotient do
            {:error, ctx.loc,
             "quotient equation #{ctx.eq_name}: non-recursive argument of #{pc.name} cannot mention #{ctx.q_name} constructors or variables"}}
         else
-          {:cont, {:ok, raws ++ [arg], lifteds ++ [arg], evals ++ [fn _ -> arg end]}}
+          {:cont,
+           {:ok, raws ++ [arg], raw_evs ++ [arg], lifteds ++ [arg], evals ++ [fn _ -> arg end]}}
         end
       end
     end)
     |> case do
-      {:ok, raws, lifteds, evals} ->
+      {:ok, raws, raw_evs, lifteds, evals} ->
         raw_tm = {:ann, apps({:def, pc.raw_name}, raws), ctx.raw_app}
+
+        raw_ev_tm =
+          if pc.fields == [] do
+            raw_tm
+          else
+            apps({:def, "#{ctx.q_name}--raw-mk-#{pc.name}"}, ctx.param_vars ++ raw_evs)
+          end
+
         lifted_tm = apps({:def, pc.name}, ctx.param_vars ++ lifteds)
 
         eval_fn = fn f_map ->
@@ -1497,11 +1571,37 @@ defmodule Muro.Quotient do
           apps(f_head, Enum.map(evals, & &1.(f_map)))
         end
 
-        {:ok, %{raw: raw_tm, lifted: lifted_tm, eval_fn: eval_fn}}
+        {:ok, %{raw: raw_tm, raw_ev: raw_ev_tm, lifted: lifted_tm, eval_fn: eval_fn}}
 
       err ->
         err
     end
+  end
+
+  defp build_raw_ev_ctors(q_name, erased_params, raw_app, point_ctors) do
+    point_ctors
+    |> Enum.reject(&(&1.fields == []))
+    |> Enum.map(fn pc ->
+      raw_binders =
+        Enum.map(pc.fields, fn {q, fx, ty, rec?} ->
+          {q, fx, if(rec?, do: raw_app, else: ty)}
+        end)
+
+      field_vars = Enum.map(pc.fields, fn {_, fx, _, _} -> {:var, fx} end)
+      binders = erased_params ++ raw_binders
+
+      %{
+        name: "#{q_name}--raw-mk-#{pc.name}",
+        mode: :evidence,
+        export: false,
+        quotient_generated: true,
+        quotient_internal: true,
+        type: pis(binders, raw_app),
+        body: lams(binders, {:ann, apps({:def, pc.raw_name}, field_vars), raw_app}),
+        loc: pc.loc,
+        extent: pc.extent
+      }
+    end)
   end
 
   defp mentions_any_unshadowed?(term, ctx) do
@@ -2170,14 +2270,6 @@ defmodule Muro.Quotient do
       s -> "#{q_name}--eq-#{eq.name}-s#{s}"
     end
 
-    # If a `Q-raw` variable occurs > 1 time on the same side of `lhs_raw` or `rhs_raw`
-    # (e.g. `idem` or `distrib`), mark its `Q-raw` stage binder `:reuse`.
-    needs_raw_reuse? = fn bx ->
-      count_var(bx, eq.lhs_tr.raw) > 1 or
-        count_var(bx, eq.rhs_tr.raw) > 1 or
-        count_var(bx, rel_witness) > 1
-    end
-
     binders_at = fn s ->
       lifted_set =
         q_binder_indices
@@ -2195,8 +2287,7 @@ defmodule Muro.Quotient do
             {q, bx, q_app}
 
           true ->
-            raw_q = if needs_raw_reuse?.(bx), do: :reuse, else: q
-            {raw_q, bx, raw_app}
+            {q, bx, raw_app}
         end
       end)
     end
@@ -2240,7 +2331,7 @@ defmodule Muro.Quotient do
             b0,
             apps(
               {:def, eq_helper_name},
-              param_vars ++ [eq.lhs_tr.raw, eq.rhs_tr.raw, rel_witness]
+              param_vars ++ [eq.lhs_tr.raw_ev, eq.rhs_tr.raw_ev, rel_witness]
             )
           ),
         loc: eq.loc,
@@ -2922,6 +3013,14 @@ defmodule Muro.Quotient do
 
   defp all_names({:plam, i, t}, acc), do: all_names(t, MapSet.put(acc, i))
 
+  defp all_names({:coe, r, s, i, a, e}, acc) do
+    acc = MapSet.put(acc, i)
+    acc = all_names(r, acc)
+    acc = all_names(s, acc)
+    acc = all_names(a, acc)
+    all_names(e, acc)
+  end
+
   defp all_names({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, acc) do
     acc = MapSet.union(acc, MapSet.new([j, k0, k1, jc]))
     acc = all_names(r, acc)
@@ -2932,6 +3031,60 @@ defmodule Muro.Quotient do
     acc = all_names(u1, acc)
     all_names(c, acc)
   end
+
+  defp all_names({:mnat, e, x, p, z, y, s}, acc) do
+    acc = MapSet.union(acc, MapSet.new([x, y]))
+    acc = all_names(e, acc)
+    acc = all_names(p, acc)
+    acc = all_names(z, acc)
+    all_names(s, acc)
+  end
+
+  defp all_names({tag, e, x, p, bs}, acc) when tag in [:mdata, :mwbool, :mopt] do
+    acc = MapSet.put(acc, x)
+    acc = all_names(e, acc)
+    acc = all_names(p, acc)
+
+    Enum.reduce(bs, acc, fn {_cn, vars, body}, a ->
+      a = if is_list(vars), do: MapSet.union(a, MapSet.new(vars)), else: a
+      all_names(body, a)
+    end)
+  end
+
+  defp all_names({:matom, e, x, p, bs}, acc) do
+    acc = MapSet.put(acc, x)
+    acc = all_names(e, acc)
+    acc = all_names(p, acc)
+    Enum.reduce(bs, acc, fn {_an, body}, a -> all_names(body, a) end)
+  end
+
+  defp all_names({:munit, e, x, p, u}, acc) do
+    acc = MapSet.put(acc, x)
+    acc = all_names(e, acc)
+    acc = all_names(p, acc)
+    all_names(u, acc)
+  end
+
+  defp all_names({:memp, e, x, p}, acc) do
+    acc = MapSet.put(acc, x)
+    acc = all_names(e, acc)
+    all_names(p, acc)
+  end
+
+  defp all_names({:letp, e, a, b, body}, acc) do
+    acc = MapSet.union(acc, MapSet.new([a, b]))
+    acc = all_names(e, acc)
+    all_names(body, acc)
+  end
+
+  defp all_names({:rwt, eq, x, p, body}, acc) do
+    acc = MapSet.put(acc, x)
+    acc = all_names(eq, acc)
+    acc = all_names(p, acc)
+    all_names(body, acc)
+  end
+
+  defp all_names({:nu, x, body}, acc), do: all_names(body, MapSet.put(acc, x))
 
   defp all_names(t, acc) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.reduce(acc, &all_names(&1, &2))
@@ -3036,31 +3189,4 @@ defmodule Muro.Quotient do
   end
 
   defp free_vars(_, _bound, acc), do: acc
-
-  defp count_var(target, term), do: count_var(target, term, MapSet.new())
-
-  defp count_var(target, {:var, x}, bound) do
-    if x == target and not MapSet.member?(bound, x), do: 1, else: 0
-  end
-
-  defp count_var(target, {tag, _q, a, x, b}, bound) when tag in [:pi, :lam] do
-    count_var(target, a, bound) + count_var(target, b, MapSet.put(bound, x))
-  end
-
-  defp count_var(target, {:pathp, i, a, x, y}, bound) do
-    count_var(target, a, MapSet.put(bound, i)) + count_var(target, x, bound) +
-      count_var(target, y, bound)
-  end
-
-  defp count_var(target, {:plam, i, t}, bound), do: count_var(target, t, MapSet.put(bound, i))
-
-  defp count_var(target, t, bound) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.reduce(0, fn c, acc -> acc + count_var(target, c, bound) end)
-  end
-
-  defp count_var(target, t, bound) when is_list(t) do
-    Enum.reduce(t, 0, fn c, acc -> acc + count_var(target, c, bound) end)
-  end
-
-  defp count_var(_, _, _), do: 0
 end

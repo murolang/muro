@@ -276,6 +276,37 @@ defmodule Muro.QuotientSugarTest do
     end)
   end
 
+  test "Form B supports dependent non-recursive binders, shadowed telescopes, and polymorphic repeated variables (FinSet)" do
+    src = """
+    data Box : Nat → Type where
+      mkBox : Π (n : Nat) → Box n
+
+    quotient DepQ : Type where
+      leaf   : Π (n : Nat) → Π (b : Box n) → DepQ
+      shadow : Π (x : Unit) → Π (x : Nat) → Π (b : Box x) → DepQ
+      idem   : Π (n : Nat) → Π (b : Box n) → {leaf n b ≡ leaf n b : DepQ}
+      shEq   : Π (x : Unit) → Π (x : Nat) → Π (b : Box x) →
+               {leaf x b ≡ leaf x b : DepQ}
+
+    quotient FinSet (A : Type) : Type where
+      emptyS    : FinSet A
+      insS      : A → FinSet A → FinSet A
+      insS-comm : Π (x : A) → Π (y : A) → Π (s : FinSet A) →
+                  {insS x (insS y s) ≡ insS y (insS x s) : FinSet A}
+      insS-idem : Π (x : A) → Π (s : FinSet A) →
+                  {insS x (insS x s) ≡ insS x s : FinSet A}
+    """
+
+    with_temp_muro("form_b_dep_and_finset", src, fn path ->
+      assert {:ok, loaded} = Load.file(path)
+      assert_agda_covered_accept(path, loaded)
+
+      idem_decl = Enum.find(loaded, &(Map.get(&1, :name) == "idem"))
+      assert Muro.Print.term(idem_decl.type) =~ "(n : Nat)"
+      assert Muro.Print.term(idem_decl.type) =~ "(b : "
+    end)
+  end
+
   test "cross-file import and diamond import preserve all generated Form A and Form B quotient declarations" do
     with_temp_dir("cross_import", fn dir ->
       File.write!(Path.join(dir, "form_a.muro"), """
@@ -694,6 +725,47 @@ defmodule Muro.QuotientSugarTest do
        quotient Foo-raw : Type where
          Foo : Foo-raw
        """, "generates raw constructor Foo-raw which collides with generated definition Foo-raw"},
+      {"param_shadow_ctor",
+       """
+       quotient Q (B : Type) : Type where
+         mk : Π (B : Nat) → Q B
+       """, "must target Q B"},
+      {"param_shadow_eq",
+       """
+       quotient Q (B : Type) : Type where
+         mk : B → Q B
+         eq : Π (x : B) → Π (B : Nat) → {mk x ≡ mk x : Q B}
+       """, "must equate terms in Q B"},
+      {"erased_rec_field",
+       """
+       quotient Q : Type where
+         zQ : Q
+         sQ : Π (-x : Q) → Q
+       """, "recursive Q fields must use an unmarked affine binder"},
+      {"linear_rec_field",
+       """
+       quotient Q : Type where
+         zQ : Q
+         sQ : Π (%1 x : Q) → Q
+       """, "recursive Q fields must use an unmarked affine binder"},
+      {"reuse_rec_field",
+       """
+       quotient Q : Type where
+         zQ : Q
+         sQ : Π (+x : Q) → Q
+       """, "recursive Q fields must use an unmarked affine binder"},
+      {"non_affine_eq_q_binder",
+       """
+       quotient Q : Type where
+         zQ : Q
+         eqQ : Π (-x : Q) → {zQ ≡ zQ : Q}
+       """, "must use an unmarked affine binder"},
+      {"dup_inline_and_clause_doc",
+       """
+       quotient Q : Type where
+         zQ : Q doc "inline"
+       doc zQ "clause"
+       """, "doc zQ: this name already has a doc"},
       {"nat_bound_ctor",
        """
        quotient Q : Type where
@@ -709,7 +781,7 @@ defmodule Muro.QuotientSugarTest do
        quotient Q : Type where
          mkQ : Nat → Q
          badEq : {mkQ ≡ mkQ : Q}
-       """, "constructor mkQ expects 1 arguments"},
+       """, "constructor mkQ expects 1 argument"},
       {"q_in_non_rec_slot",
        """
        quotient Q : Type where
@@ -963,6 +1035,49 @@ defmodule Muro.QuotientSugarTest do
     assert {:ok, cobol_src} = Muro.Emit.Cobol.render(loaded, path)
     refute cobol_src =~ "BagH-raw"
     refute cobol_src =~ "CMon-raw"
+
+    # Erased `Q-raw` parameter/argument in `run` is still stripped by `Prelude.for_emit/1`.
+    erased_raw_src = """
+    quotient EraQ : Type where
+      zEra : EraQ
+      sEra : EraQ → EraQ
+      eqEra : Π (x : EraQ) → {sEra x ≡ x : EraQ}
+
+    def ignoreRaw : run Π (-r : EraQ-raw) → Nat :=
+      λ (-r : EraQ-raw) → 0
+
+    def runIgnoreRaw : run Nat := ignoreRaw zEra-raw
+    """
+
+    with_temp_muro("erased_raw_strip", erased_raw_src, fn rel ->
+      assert {:ok, book} = Load.file(rel)
+      emitted = Prelude.for_emit(book)
+      refute Enum.any?(emitted, &(Map.get(&1, :name) == "EraQ-raw"))
+    end)
+
+    # Transitive `Q-raw` dependency via a live `data` wrapper is retained so emitters stay well-typed.
+    wrapped_raw_src = """
+    quotient WrapQ : Type where
+      zW : WrapQ
+      sW : WrapQ → WrapQ
+      eqW : Π (x : WrapQ) → {sW x ≡ x : WrapQ}
+
+    data BoxRaw : Type where
+      boxRaw : WrapQ-raw → BoxRaw
+
+    def unboxTag : run Π (b : BoxRaw) → Nat :=
+      λ (b : BoxRaw) →
+        match b motive (λ (_ : BoxRaw) → Nat)
+          | boxRaw _ => 1
+    """
+
+    with_temp_muro("wrapped_raw_keep", wrapped_raw_src, fn rel ->
+      assert {:ok, book} = Load.file(rel)
+      emitted = Prelude.for_emit(book)
+      assert Enum.any?(emitted, &(Map.get(&1, :name) == "WrapQ-raw"))
+      assert {:ok, _} = Muro.Emit.Haskell.render(book, "WrapRaw")
+      assert {:ok, _} = Muro.Emit.Rust.render(book, "wrap_raw")
+    end)
   end
 
   test "Words, Lexer, LSP Analyze, and Check Report integrate cleanly with quotient declarations" do
@@ -1047,6 +1162,13 @@ defmodule Muro.QuotientSugarTest do
 
     assert mod2_rec_def["range"] == %{"start" => mod2_name_start, "end" => mod2_name_end}
 
+    # Pipe-prefixed Form B children do not swallow the next clause's leading `|`.
+    for child <- sym_by_name["CMon"]["children"] do
+      cs = Position.lsp_to_byte(src, child["range"]["start"], analysis.encoding)
+      ce = Position.lsp_to_byte(src, child["range"]["end"], analysis.encoding)
+      refute String.ends_with?(binary_part(src, cs, ce - cs), "|")
+    end
+
     # Hover on `consB` call inside `bagSize-beta` shows constructor signature + inline doc
     {cons_call_off, _} = :binary.match(src, "consB Nat 10")
     cons_pos = Position.byte_to_lsp(src, cons_call_off, analysis.encoding)
@@ -1056,6 +1178,22 @@ defmodule Muro.QuotientSugarTest do
 
     def_loc = Analyze.definition(analysis, cons_pos)
     assert def_loc["uri"] == analysis.uri
+
+    # Hover on `swapB` preserves user binder names `x`, `y`, `xs`.
+    {swap_call_off, _} = :binary.match(src, "swapB B x y xs")
+    swap_pos = Position.byte_to_lsp(src, swap_call_off + 1, analysis.encoding)
+    swap_hover = Analyze.hover(analysis, swap_pos)
+    assert swap_hover["contents"]["value"] =~ "(x : B)"
+    assert swap_hover["contents"]["value"] =~ "(y : B)"
+    assert swap_hover["contents"]["value"] =~ "(xs : BagH B)"
+
+    # Go-to-definition on Form A `Mod2-rec` resolves to `Mod2` (not the `quotient` keyword).
+    {rec_call_off, _} = :binary.match(src, "Mod2-rec Nat")
+    rec_pos = Position.byte_to_lsp(src, rec_call_off + 1, analysis.encoding)
+    rec_def = Analyze.definition(analysis, rec_pos)
+    rec_s = Position.lsp_to_byte(src, rec_def["range"]["start"], analysis.encoding)
+    rec_e = Position.lsp_to_byte(src, rec_def["range"]["end"], analysis.encoding)
+    assert binary_part(src, rec_s, rec_e - rec_s) == "Mod2"
 
     # `muro check --json` report
     {:ok, survey} = Load.survey(path)

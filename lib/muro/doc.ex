@@ -35,10 +35,16 @@ defmodule Muro.Doc do
   def failures_at(book) when is_list(book) do
     defined = defined(book)
 
+    inline_docs =
+      for {%{quotient_ctor: true, name: name, doc: text} = d, at} <- Enum.with_index(book),
+          is_binary(text),
+          into: %{},
+          do: {name, {at, d, false}}
+
     {_, items} =
       book
       |> Enum.with_index()
-      |> Enum.reduce({%{}, []}, fn
+      |> Enum.reduce({inline_docs, []}, fn
         {%{kind: :doc, name: name} = d, at}, {seen, acc} ->
           cond do
             not MapSet.member?(defined, name) ->
