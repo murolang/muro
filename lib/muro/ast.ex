@@ -394,26 +394,26 @@ defmodule Muro.Ast do
   def to_db(named, env \\ [], scope \\ :standalone)
 
   def to_db({:var, x}, env, scope) do
-  case Enum.find_index(env, &(&1 == x)) do
-    nil ->
-      case scope do
-        {:book, declared, _non_ctors, hidden} ->
-          resolve_book_var(x, declared, hidden)
+    case Enum.find_index(env, &(&1 == x)) do
+      nil ->
+        case scope do
+          {:book, declared, _non_ctors, hidden} ->
+            resolve_book_var(x, declared, hidden)
 
-        {:book, declared, _non_ctors} ->
-          resolve_book_var(x, declared, MapSet.new())
+          {:book, declared, _non_ctors} ->
+            resolve_book_var(x, declared, MapSet.new())
 
-        {:book, declared} ->
-          resolve_book_var(x, declared, MapSet.new())
+          {:book, declared} ->
+            resolve_book_var(x, declared, MapSet.new())
 
-        _ ->
-          {:ok, {:def, x}}
-      end
+          _ ->
+            {:ok, {:def, x}}
+        end
 
-    i ->
-      {:ok, {:var, i}}
+      i ->
+        {:ok, {:var, i}}
+    end
   end
-end
 
   def to_db(:typ, _, _), do: {:ok, :typ}
   def to_db(:nat, _, _), do: {:ok, :nat}
@@ -524,18 +524,22 @@ end
          do: {:ok, {:pi, q, a1, x, b1}}
   end
 
-  def to_db({:lam, :affine, {:var, "I"}, x, t}, env, {:book, _declared, non_ctors, _hidden} = scope) do
-  if "I" in env or MapSet.member?(non_ctors, "I") do
-    with {:ok, a1} <- to_db({:var, "I"}, env, scope),
-         {:ok, t1} <- to_db(t, [x | env], scope),
-         do: {:ok, {:lam, :affine, a1, x, t1}}
-  else
-    with {:ok, t1} <- to_db(t, [x | env], scope),
-         do: {:ok, {:plam, x, t1}}
+  def to_db(
+        {:lam, :affine, {:var, "I"}, x, t},
+        env,
+        {:book, _declared, non_ctors, _hidden} = scope
+      ) do
+    if "I" in env or MapSet.member?(non_ctors, "I") do
+      with {:ok, a1} <- to_db({:var, "I"}, env, scope),
+           {:ok, t1} <- to_db(t, [x | env], scope),
+           do: {:ok, {:lam, :affine, a1, x, t1}}
+    else
+      with {:ok, t1} <- to_db(t, [x | env], scope),
+           do: {:ok, {:plam, x, t1}}
+    end
   end
-end
 
-def to_db({:lam, :affine, {:var, "I"}, x, t}, env, {:book, _declared, non_ctors} = scope) do
+  def to_db({:lam, :affine, {:var, "I"}, x, t}, env, {:book, _declared, non_ctors} = scope) do
     if "I" in env or MapSet.member?(non_ctors, "I") do
       with {:ok, a1} <- to_db({:var, "I"}, env, scope),
            {:ok, t1} <- to_db(t, [x | env], scope),
@@ -762,26 +766,26 @@ def to_db({:lam, :affine, {:var, "I"}, x, t}, env, {:book, _declared, non_ctors}
   def to_db(other, _, _), do: {:error, "bad named term #{inspect(other)}"}
 
   defp resolve_book_var(x, declared, hidden) do
-  cond do
-    MapSet.member?(hidden, x) ->
-      {:error, "#{x} is internal to the file that declares its quotient"}
+    cond do
+      MapSet.member?(hidden, x) ->
+        {:error, "#{x} is internal to the file that declares its quotient"}
 
-    MapSet.member?(declared, x) ->
-      {:ok, {:def, x}}
+      MapSet.member?(declared, x) ->
+        {:ok, {:def, x}}
 
-    x == "I" ->
-      {:ok, :ivl}
+      x == "I" ->
+        {:ok, :ivl}
 
-    x == "i0" ->
-      {:ok, :i0}
+      x == "i0" ->
+        {:ok, :i0}
 
-    x == "i1" ->
-      {:ok, :i1}
+      x == "i1" ->
+        {:ok, :i1}
 
-    true ->
-      {:ok, {:def, x}}
+      true ->
+        {:ok, {:def, x}}
+    end
   end
-end
 
   defp map1(t, env, declared, f) do
     with {:ok, t1} <- to_db(t, env, declared), do: {:ok, f.(t1)}
@@ -939,11 +943,12 @@ end
   defp drop_rule_docs(d), do: d
 
   defp book_to_db_entries(book, params_mode) do
-  base_scope = book_scope(book)
-  internals = internal_files(book)
+    base_scope = book_scope(book)
+    internals = internal_files(book)
 
-  Enum.reduce_while(book, {:ok, []}, fn d, {:ok, acc} ->
-    scope = scope_for(base_scope, d, internals)
+    Enum.reduce_while(book, {:ok, []}, fn d, {:ok, acc} ->
+      scope = scope_for(base_scope, d, internals)
+
       result =
         cond do
           Map.get(d, :kind) == :doc ->
@@ -1067,32 +1072,32 @@ end
   # cross-file surface (`Q-rec`, `Q-elimPath`, point and equation
   # constructors) and cannot name the carrier.
   defp internal_files(book) do
-  Enum.reduce(book, %{}, fn d, acc ->
-    if Map.get(d, :quotient_internal) == true or Map.get(d, :quotient_raw) == true do
-      file = Map.get(d, :file)
+    Enum.reduce(book, %{}, fn d, acc ->
+      if Map.get(d, :quotient_internal) == true or Map.get(d, :quotient_raw) == true do
+        file = Map.get(d, :file)
 
-      Enum.reduce(entry_names(d), acc, fn {name, _}, acc ->
-        Map.put(acc, name, file)
-      end)
-    else
-      acc
-    end
-  end)
-end
+        Enum.reduce(entry_names(d), acc, fn {name, _}, acc ->
+          Map.put(acc, name, file)
+        end)
+      else
+        acc
+      end
+    end)
+  end
 
-defp scope_for({:book, all, non_ctors}, d, internal_files) do
-  hidden = hidden_internal_names(internal_files, Map.get(d, :file))
+  defp scope_for({:book, all, non_ctors}, d, internal_files) do
+    hidden = hidden_internal_names(internal_files, Map.get(d, :file))
 
-  {:book, MapSet.difference(all, hidden), MapSet.difference(non_ctors, hidden), hidden}
-end
+    {:book, MapSet.difference(all, hidden), MapSet.difference(non_ctors, hidden), hidden}
+  end
 
-defp hidden_internal_names(internal_files, file) do
-  Enum.reduce(internal_files, MapSet.new(), fn {name, owner}, acc ->
-    if owner != file, do: MapSet.put(acc, name), else: acc
-  end)
-end
+  defp hidden_internal_names(internal_files, file) do
+    Enum.reduce(internal_files, MapSet.new(), fn {name, owner}, acc ->
+      if owner != file, do: MapSet.put(acc, name), else: acc
+    end)
+  end
 
-@doc """
+  @doc """
   Returns the book-level resolution scope for `to_db/3`.
 
   Tracks all declared names (including data constructors) separately from

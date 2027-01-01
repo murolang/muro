@@ -395,53 +395,53 @@ defmodule Muro.QuotientSugarTest do
   end
 
   test "an importing file cannot name a Form B raw carrier or its constructors" do
-  with_temp_dir("hide_raw", fn dir ->
-    File.write!(Path.join(dir, "alg.muro"), """
-    import "std:path.muro"
+    with_temp_dir("hide_raw", fn dir ->
+      File.write!(Path.join(dir, "alg.muro"), """
+      import "std:path.muro"
 
-    quotient Q : Type where
-      | pt : Q
+      quotient Q : Type where
+        | pt : Q
 
-    def local : evidence Π (u : Q-raw) → Q :=
-      λ (u : Q-raw) → Q-cls u
-    """)
+      def local : evidence Π (u : Q-raw) → Q :=
+        λ (u : Q-raw) → Q-cls u
+      """)
 
-    assert {:ok, _} = Load.file(Path.join(dir, "alg.muro"))
+      assert {:ok, _} = Load.file(Path.join(dir, "alg.muro"))
 
-    File.write!(Path.join(dir, "use.muro"), """
-    import "alg.muro"
+      File.write!(Path.join(dir, "use.muro"), """
+      import "alg.muro"
 
-    def peek : evidence Π (u : Q-raw) → Q :=
-      λ (u : Q-raw) → Q-cls u
-    """)
+      def peek : evidence Π (u : Q-raw) → Q :=
+        λ (u : Q-raw) → Q-cls u
+      """)
 
-    assert {:error, msg} = Load.file(Path.join(dir, "use.muro"))
-    assert msg =~ "Q-raw is internal to the file that declares its quotient"
+      assert {:error, msg} = Load.file(Path.join(dir, "use.muro"))
+      assert msg =~ "Q-raw is internal to the file that declares its quotient"
 
-    File.write!(Path.join(dir, "ctor.muro"), """
-    import "alg.muro"
+      File.write!(Path.join(dir, "ctor.muro"), """
+      import "alg.muro"
 
-    def peekCtor : evidence Q := Q-cls pt-raw
-    """)
+      def peekCtor : evidence Q := Q-cls pt-raw
+      """)
 
-    assert {:error, ctor_msg} = Load.file(Path.join(dir, "ctor.muro"))
-    assert ctor_msg =~ "pt-raw is internal to the file that declares its quotient"
+      assert {:error, ctor_msg} = Load.file(Path.join(dir, "ctor.muro"))
+      assert ctor_msg =~ "pt-raw is internal to the file that declares its quotient"
 
-    File.write!(Path.join(dir, "ok.muro"), """
-    import "alg.muro"
-    import "std:path.muro"
+      File.write!(Path.join(dir, "ok.muro"), """
+      import "alg.muro"
+      import "std:path.muro"
 
-    def via : evidence Q → Nat :=
-      Q-rec Nat natIsSet 0
+      def via : evidence Q → Nat :=
+        Q-rec Nat natIsSet 0
 
-    def beta : evidence {via pt ≡ 0 : Nat} := refl
-    """)
+      def beta : evidence {via pt ≡ 0 : Nat} := refl
+      """)
 
-    assert {:ok, _} = Load.file(Path.join(dir, "ok.muro"))
-  end)
-end
+      assert {:ok, _} = Load.file(Path.join(dir, "ok.muro"))
+    end)
+  end
 
-test "Form B telescope renaming preserves dependent constructors, dependent equations, and generated-name hygiene" do
+  test "Form B telescope renaming preserves dependent constructors, dependent equations, and generated-name hygiene" do
     valid_src = """
     import "std:path.muro"
 
@@ -1733,42 +1733,64 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
       end
     )
 
-    # 7. Imported declarations (both retention and dropping across files, plus imported param library).
+    # 7. Imported declarations (both retention and dropping across files, plus imported param library,
+    #    respecting cross-file hiding of `Q-raw` and its constructors).
     with_temp_dir("imported_raw_retention", fn dir ->
-      lib_path = Path.join(dir, "lib_q.muro")
+      lib_drop_path = Path.join(dir, "lib_q_drop.muro")
+      lib_keep_path = Path.join(dir, "lib_q_keep.muro")
       drop_path = Path.join(dir, "use_drop.muro")
       keep_path = Path.join(dir, "use_keep.muro")
+      bad_import_path = Path.join(dir, "use_bad_raw.muro")
       param_lib = Path.join(dir, "lib_param.muro")
       supply_path = Path.join(dir, "use_supply.muro")
 
       File.write!(
-        lib_path,
+        lib_drop_path,
         bag <>
           """
-          data Box (-A : Type) : Type where
-            mkBox : A → Box A
-
           def ErasedFn : spec Type := Π (-x : Bag-raw Nat) → Nat
+          def fDrop : run ErasedFn := λ (-x : Bag-raw Nat) → 5
+          def gDrop : run Nat := fDrop nilB-raw
           """
       )
 
       File.write!(
         drop_path,
         """
-        import "lib_q.muro"
+        import "lib_q_drop.muro"
 
-        def f : run ErasedFn := λ (-x : Bag-raw Nat) → 5
-        def g : run Nat := f nilB-raw
+        def hDrop : run Nat := gDrop
         """
+      )
+
+      File.write!(
+        lib_keep_path,
+        bag <>
+          """
+          data Box (-A : Type) : Type where
+            mkBox : A → Box A
+
+          def idBox : run Box (Bag-raw Nat) → Box (Bag-raw Nat) :=
+            λ (b : Box (Bag-raw Nat)) → b
+          """
       )
 
       File.write!(
         keep_path,
         """
-        import "lib_q.muro"
+        import "lib_q_keep.muro"
 
-        def idBox : run Box (Bag-raw Nat) → Box (Bag-raw Nat) :=
-          λ (b : Box (Bag-raw Nat)) → b
+        def okKeep : run Nat := 1
+        """
+      )
+
+      File.write!(
+        bad_import_path,
+        """
+        import "lib_q_keep.muro"
+
+        def peekRaw : run Box (Bag-raw Nat) → Nat :=
+          λ (_ : Box (Bag-raw Nat)) → 0
         """
       )
 
@@ -1776,9 +1798,17 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
         param_lib,
         two <>
           """
-          param extTag : run Two-raw → Nat
-          param ax : evidence {extTag aTwo-raw ≡ 0 : Nat}
-          def eq1 : evidence {extTag aTwo-raw ≡ 0 : Nat} := ax
+          data WrapTwo : Type where
+            mkWT : Two-raw → WrapTwo
+
+          def sampleWT : run WrapTwo := mkWT aTwo-raw
+          def tagWT : run WrapTwo → Nat :=
+            λ (w : WrapTwo) →
+              match w motive (λ _ → Nat)
+                | mkWT t => match t motive (λ _ → Nat) | aTwo-raw => 0 | bTwo-raw => 1
+          param extTag : run WrapTwo → Nat
+          param ax : evidence {extTag sampleWT ≡ 0 : Nat}
+          def eq1 : evidence {extTag sampleWT ≡ 0 : Nat} := ax
           """
       )
 
@@ -1787,16 +1817,17 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
         """
         import "lib_param.muro"
 
-        def extTag : run Two-raw → Nat :=
-          λ (t : Two-raw) → match t motive (λ _ → Nat) | aTwo-raw => 0 | bTwo-raw => 1
-
-        def ax : evidence {extTag aTwo-raw ≡ 0 : Nat} := refl
+        def extTag : run WrapTwo → Nat := λ (w : WrapTwo) → tagWT w
+        def ax : evidence {extTag sampleWT ≡ 0 : Nat} := refl
         """
       )
 
       assert {:ok, drop_book} = Load.file(drop_path)
       drop_emitted = Prelude.for_emit(drop_book)
       refute Enum.any?(drop_emitted, &(Map.get(&1, :name) == "Bag-raw"))
+
+      assert {:error, bad_msg} = Load.file(bad_import_path)
+      assert bad_msg =~ "Bag-raw is internal to the file that declares its quotient"
 
       assert {:ok, keep_book} = Load.file(keep_path)
       keep_emitted = Prelude.for_emit(keep_book)
@@ -2436,10 +2467,13 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
            {:prod, {:pi, :erased, {:app, {:var, "Bag-raw"}, :nat}, "x", :nat},
             {:prod, :nat, {:var, "X"}}}}
 
+        file = hd(book).file
+
         gen_book =
           book ++
             [
               %{
+                file: file,
                 name: "useGenNu",
                 mode: :run,
                 type: {:pi, :affine, gen_nu_ty, "s", :nat},
@@ -3097,10 +3131,13 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
     with_temp_muro("nonshrinking_base", two <> "def ok : run Nat := 0\n", fn path ->
       assert {:ok, base} = Load.file(path)
 
+      file = hd(base).file
+
       nonshrinking =
         base ++
           [
             %{
+              file: file,
               name: "InfGrow",
               mode: :spec,
               type: {:pi, :affine, :nat, "n", :typ},
@@ -3109,6 +3146,7 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
                  {:prod, :nat, {:app, {:var, "InfGrow"}, {:su, {:var, "n"}}}}}
             },
             %{
+              file: file,
               name: "MutA",
               mode: :spec,
               type: {:pi, :affine, :nat, "n", :typ},
@@ -3117,6 +3155,7 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
                  {:prod, :nat, {:app, {:var, "MutB"}, {:su, {:var, "n"}}}}}
             },
             %{
+              file: file,
               name: "MutB",
               mode: :spec,
               type: {:pi, :affine, :nat, "n", :typ},
@@ -3125,6 +3164,7 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
                  {:prod, {:var, "Two-raw"}, {:app, {:var, "MutA"}, {:su, {:var, "n"}}}}}
             },
             %{
+              file: file,
               name: "useInf",
               mode: :run,
               type: {:pi, :affine, {:app, {:var, "InfGrow"}, :ze}, "_", :nat},
@@ -3139,6 +3179,7 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
         nonshrinking ++
           [
             %{
+              file: file,
               name: "useMut",
               mode: :run,
               type: {:pi, :affine, {:app, {:var, "MutA"}, :ze}, "_", :nat},
@@ -3421,6 +3462,7 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
           book ++
             [
               %{
+                file: hd(book).file,
                 kind: :session,
                 name: "s_dual_ctor",
                 params: [],
@@ -3575,15 +3617,12 @@ test "Form B telescope renaming preserves dependent constructors, dependent equa
               | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Nat × Choose 1 Nat
               | suc k => (λ (A : Type) → A) (Choose 0 (RecCombKeep k 1))
 
-        def useErasedAndLive : run Π (-h : (Nat → {aTwo-raw ≡ aTwo-raw : Two-raw})) →
-            Π (n : Nat) → RecCombKeep n 0 → Nat :=
-          λ (-h : (Nat → {aTwo-raw ≡ aTwo-raw : Two-raw})) →
-          λ (n : Nat) → λ (_ : RecCombKeep n 0) →
-            let (z, _) = (0, 1) in (λ (m : Nat) → m) z
+        def useErased : run Π (-h : (Nat → {aTwo-raw ≡ aTwo-raw : Two-raw})) → Nat → Nat :=
+          λ (-h : (Nat → {aTwo-raw ≡ aTwo-raw : Two-raw})) → λ (z : Nat) → z
 
         def callKeep : run Π (n : Nat) → RecCombKeep n 0 → Nat :=
-          λ (n : Nat) → λ (x : RecCombKeep n 0) →
-            useErasedAndLive (λ (_ : Nat) → refl) n x
+          λ (n : Nat) → λ (_ : RecCombKeep n 0) →
+            useErased (λ (_ : Nat) → refl) (let (z, _) = (0, 1) in (λ (m : Nat) → m) z)
 
         def eq1 : evidence {callKeep 1 (0, aTwo-raw) ≡ 0 : Nat} := refl
         """,
