@@ -22,12 +22,35 @@ defmodule Muro.ArenaRegressionFixture do
         Π (+x0 : Quad4) → Π (+x1 : Quad4) → Π (+x2 : Quad4) → Π (+x3 : Quad4) →
         Π (+x4 : Quad4) → Π (+x5 : Quad4) → Π (+x6 : Quad4) → BigWithIdx
 
+    data Med8 : Type where
+      med8 :
+        Π (+m0 : U32) → Π (+m1 : U32) → Π (+m2 : U32) → Π (+m3 : U32) →
+        Π (+m4 : U32) → Π (+m5 : U32) → Π (+m6 : U32) → Π (+m7 : U32) → Med8
+
+    data BigMed : Type where
+      bigMed : Π (+s0 : Med8) → Π (+s1 : Med8) → Π (+s2 : Med8) → Π (+s3 : Med8) → BigMed
+
     def qZero : run Quad4 := quad4 (toU32 0) (toU32 0) (toU32 0) (toU32 0)
     def qOne : run Quad4 := quad4 (toU32 1) (toU32 2) (toU32 3) (toU32 4)
+    def medOne : run Med8 :=
+      med8 (toU32 1) (toU32 2) (toU32 3) (toU32 4) (toU32 5) (toU32 6) (toU32 7) (toU32 8)
     def bigZero : run Big7 := big7 qZero qZero qZero qZero qZero qZero qZero
     def mkPairBig : run Π (+a : Big7) → Π (+b : Big7) → PairBig :=
       λ (+a : Big7) → λ (+b : Big7) → pairBig a b
-    def idBig : run Π (+x : Big7) → Big7 := λ (+x : Big7) → x
+    def chooseBig : run Π (+c : WBool) → Π (+a : Big7) → Π (+b : Big7) → Big7 :=
+      λ (+c : WBool) → λ (+a : Big7) → λ (+b : Big7) →
+        match c motive (λ _ → Big7)
+          | wtrue => a
+          | wfalse => b
+    def firstOfPair : run Π (+p : PairBig) → Big7 :=
+      λ (+p : PairBig) →
+        match p motive (λ _ → Big7)
+          | pairBig a _ => a
+    def pickInvLoop : run Π (+rem : Nat) → Π (+a : Big7) → Π (+b : Big7) → Big7 :=
+      λ (+rem : Nat) → λ (+a : Big7) → λ (+b : Big7) →
+        match rem motive (λ _ → Big7)
+          | 0 => a
+          | suc r => pickInvLoop r a (bigSet b r qOne)
 
     def qAdd : run Π (+p : Quad4) → Π (+q : Quad4) → Quad4 :=
       λ (+p : Quad4) → λ (+q : Quad4) →
@@ -275,18 +298,167 @@ defmodule Muro.ArenaRegressionFixture do
     def runSelfAliasFresh : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
       λ (-n : Nat) → λ (xs : Vec Big7 n) → gmap Big7 Big7 n (λ (x : Big7) → runSelfAliasFreshOne x) xs
 
-    -- Audit: helper returning parameter alias into tail loop mutator
-    def indirectAliasLoop : run Π (+rem : Nat) → Π (+acc : Big7) → Big7 :=
-      λ (+rem : Nat) → λ (+acc : Big7) →
+    -- Audit: genuine mut_param == nil helpers returning parameter aliases into tail-loop mutators
+    def indirectAliasLoop : run Π (+rem : Nat) → Π (+acc : Big7) → Π (+other : Big7) → Big7 :=
+      λ (+rem : Nat) → λ (+acc : Big7) → λ (+other : Big7) →
         match rem motive (λ _ → Big7)
           | 0 => acc
-          | suc r => indirectAliasLoop r (bigRevAddGo 7 acc (idBig acc))
+          | suc r => indirectAliasLoop r (bigRevAddGo 7 acc (chooseBig wtrue acc other)) other
 
     def runIndirectAliasOne : run Π (+x : Big7) → Big7 :=
-      λ (+x : Big7) → indirectAliasLoop 2 x
+      λ (+x : Big7) → indirectAliasLoop 2 x bigZero
 
     def runIndirectAlias : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
       λ (-n : Nat) → λ (xs : Vec Big7 n) → gmap Big7 Big7 n (λ (x : Big7) → runIndirectAliasOne x) xs
+
+    def indirectAliasPairLoop : run Π (+rem : Nat) → Π (+p : PairBig) → PairBig :=
+      λ (+rem : Nat) → λ (+p : PairBig) →
+        match rem motive (λ _ → PairBig)
+          | 0 => p
+          | suc r =>
+              match p motive (λ _ → PairBig)
+                | pairBig a b =>
+                    indirectAliasPairLoop r (pairBig (bigRevAddGo 7 a (firstOfPair p)) b)
+
+    def runIndirectAliasPairOne : run Π (+p : PairBig) → PairBig :=
+      λ (+p : PairBig) → indirectAliasPairLoop 2 p
+
+    def runIndirectAliasPair : run Π (-n : Nat) → Π (ps : Vec PairBig n) → Vec PairBig n :=
+      λ (-n : Nat) → λ (ps : Vec PairBig n) → gmap PairBig PairBig n (λ (p : PairBig) → runIndirectAliasPairOne p) ps
+
+    def indirectAliasInvLoop : run Π (+rem : Nat) → Π (+acc : Big7) → Big7 :=
+      λ (+rem : Nat) → λ (+acc : Big7) →
+        match rem motive (λ _ → Big7)
+          | 0 => acc
+          | suc r => indirectAliasInvLoop r (bigRevAddGo 7 acc (pickInvLoop 2 acc bigZero))
+
+    def runIndirectAliasInvLoopOne : run Π (+x : Big7) → Big7 :=
+      λ (+x : Big7) → indirectAliasInvLoop 2 x
+
+    def runIndirectAliasInvLoop : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
+      λ (-n : Nat) → λ (xs : Vec Big7 n) → gmap Big7 Big7 n (λ (x : Big7) → runIndirectAliasInvLoopOne x) xs
+
+    -- Round 4 Bug 1: mdata/letp/fst must never strip enclosing let/mdata/letp provenance tags
+    def runBugLocalTagStripOne : run Π (+x : Big7) → Big7 :=
+      λ (+x : Big7) →
+        (λ (+fresh : Big7) →
+          bigRevAddGo 7
+            (match fresh motive (λ _ → Big7) | big7 _ _ _ _ _ _ _ => fresh)
+            fresh)
+        (bigSet x 6 qOne)
+
+    def runBugLocalTagStrip : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
+      λ (-n : Nat) → λ (xs : Vec Big7 n) → gmap Big7 Big7 n (λ (x : Big7) → runBugLocalTagStripOne x) xs
+
+    def runBugLocalTagFieldOne : run Π (+x : Big7) → Big7 :=
+      λ (+x : Big7) →
+        (λ (+fp : PairBig) →
+          match fp motive (λ _ → Big7)
+            | pairBig a _ =>
+                bigRevAddGo 7
+                  (match fp motive (λ _ → Big7) | pairBig a2 _ => a2)
+                  a)
+        (pairBig (bigSet x 6 qOne) bigZero)
+
+    def runBugLocalTagField : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
+      λ (-n : Nat) → λ (xs : Vec Big7 n) → gmap Big7 Big7 n (λ (x : Big7) → runBugLocalTagFieldOne x) xs
+
+    def runTwoAliasesMutOne : run Π (+x : Big7) → Big7 :=
+      λ (+x : Big7) →
+        (λ (+fp : PairBig) →
+          (λ (+a : Big7) →
+            (λ (+b : Big7) →
+              bigRevAddGo 7
+                (match a motive (λ _ → Big7) | big7 _ _ _ _ _ _ _ => a)
+                b)
+            (match fp motive (λ _ → Big7) | pairBig y _ => y))
+          (match fp motive (λ _ → Big7) | pairBig y _ => y))
+        (pairBig (bigSet x 6 qOne) bigZero)
+
+    def runTwoAliasesMut : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
+      λ (-n : Nat) → λ (xs : Vec Big7 n) → gmap Big7 Big7 n (λ (x : Big7) → runTwoAliasesMutOne x) xs
+
+    def runNestedMdataFreshOne : run Π (+x : Big7) → Big7 :=
+      λ (+x : Big7) →
+        match (mkPairBig (bigSet x 6 qOne) bigZero) motive (λ _ → Big7)
+          | pairBig a _ =>
+              bigRevAddGo 7
+                (match a motive (λ _ → Big7) | big7 _ _ _ _ _ _ _ => a)
+                a
+
+    def runNestedMdataFresh : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
+      λ (-n : Nat) → λ (xs : Vec Big7 n) → gmap Big7 Big7 n (λ (x : Big7) → runNestedMdataFreshOne x) xs
+
+    def runLetpMdataFreshOne : run Π (+x : Big7) → Big7 :=
+      λ (+x : Big7) →
+        (λ (+pr : Big7 × Big7) →
+          let (a, _) = pr in
+            bigRevAddGo 7 a (fst pr))
+        (bigSet x 6 qOne, bigZero)
+
+    def runLetpMdataFresh : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
+      λ (-n : Nat) → λ (xs : Vec Big7 n) → gmap Big7 Big7 n (λ (x : Big7) → runLetpMdataFreshOne x) xs
+
+    def runLetFstAliasOne : run Π (+x : Big7) → Big7 :=
+      λ (+x : Big7) →
+        (λ (+pr : Big7 × Big7) →
+          bigRevAddGo 7 (fst pr) (fst pr))
+        (bigSet x 6 qOne, bigZero)
+
+    def runLetFstAlias : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
+      λ (-n : Nat) → λ (xs : Vec Big7 n) → gmap Big7 Big7 n (λ (x : Big7) → runLetFstAliasOne x) xs
+
+    -- Round 4 Bug 2: arena struct with medium-struct (8..23 words) fields updated via detect_arena_update_fn
+    def bigMedSet : run Π (+v : BigMed) → Π (+i : Nat) → Π (+m : Med8) → BigMed :=
+      λ (+v : BigMed) → λ (+i : Nat) → λ (+m : Med8) →
+        match v motive (λ _ → BigMed)
+          | bigMed s0 s1 s2 s3 =>
+              (match i motive (λ _ → BigMed)
+                | 0 => bigMed m s1 s2 s3
+                | suc i1 => (match i1 motive (λ _ → BigMed)
+                  | 0 => bigMed s0 m s2 s3
+                  | suc i2 => (match i2 motive (λ _ → BigMed)
+                    | 0 => bigMed s0 s1 m s3
+                    | suc _ => bigMed s0 s1 s2 m)))
+
+    def bigMedGet : run Π (+v : BigMed) → Π (+i : Nat) → Med8 :=
+      λ (+v : BigMed) → λ (+i : Nat) →
+        match v motive (λ _ → Med8)
+          | bigMed s0 s1 s2 s3 =>
+              (match i motive (λ _ → Med8)
+                | 0 => s0
+                | suc i1 => (match i1 motive (λ _ → Med8)
+                  | 0 => s1
+                  | suc i2 => (match i2 motive (λ _ → Med8)
+                    | 0 => s2
+                    | suc _ => s3)))
+
+    def bigMedMut : run Π (+v : BigMed) → Π (+m : Med8) → BigMed :=
+      λ (+v : BigMed) → λ (+m : Med8) → bigMedSet v 2 m
+
+    def bigMedLoop : run Π (+rem : Nat) → Π (+v : BigMed) → Π (+m : Med8) → BigMed :=
+      λ (+rem : Nat) → λ (+v : BigMed) → λ (+m : Med8) →
+        match rem motive (λ _ → BigMed)
+          | 0 => v
+          | suc r => bigMedLoop r (bigMedSet v r m) m
+
+    def runBigMedSetOne : run Π (+x : BigMed) → BigMed :=
+      λ (+x : BigMed) → bigMedSet (bigMedSet x 1 medOne) 3 (bigMedGet x 0)
+
+    def runBigMedSet : run Π (-n : Nat) → Π (xs : Vec BigMed n) → Vec BigMed n :=
+      λ (-n : Nat) → λ (xs : Vec BigMed n) → gmap BigMed BigMed n (λ (x : BigMed) → runBigMedSetOne x) xs
+
+    def runBigMedMutOne : run Π (+x : BigMed) → BigMed :=
+      λ (+x : BigMed) → bigMedMut x medOne
+
+    def runBigMedMut : run Π (-n : Nat) → Π (xs : Vec BigMed n) → Vec BigMed n :=
+      λ (-n : Nat) → λ (xs : Vec BigMed n) → gmap BigMed BigMed n (λ (x : BigMed) → runBigMedMutOne x) xs
+
+    def runBigMedLoopOne : run Π (+x : BigMed) → BigMed :=
+      λ (+x : BigMed) → bigMedLoop 2 x medOne
+
+    def runBigMedLoop : run Π (-n : Nat) → Π (xs : Vec BigMed n) → Vec BigMed n :=
+      λ (-n : Nat) → λ (xs : Vec BigMed n) → gmap BigMed BigMed n (λ (x : BigMed) → runBigMedLoopOne x) xs
 
     -- Bug 4: shadowed destructured binders in compile_mut_expr (let, mdata, mnat, duplicate)
     def overwriteA : run Π (+p : PairBig) → Π (+newA : Big7) → PairBig :=

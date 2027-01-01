@@ -2898,7 +2898,10 @@ defmodule Muro.EmitWgslTest do
     expected_kernels = ~w(
       runLoopOOB runLoopOOBStg runNonTailAlloc runLoopB1 runLoopB2 runLoopCycle
       runLoopChain runBadMut runBadLoop runLazyFieldAlias runSelfAliasFresh
-      runIndirectAlias runOverwriteA runOverwriteA2 runOverwriteNat runDupDestr
+      runIndirectAlias runIndirectAliasPair runIndirectAliasInvLoop
+      runBugLocalTagStrip runBugLocalTagField runTwoAliasesMut runNestedMdataFresh
+      runLetpMdataFresh runLetFstAlias runBigMedSet runBigMedMut runBigMedLoop
+      runOverwriteA runOverwriteA2 runOverwriteNat runDupDestr
       runBigSetShadow runShadowedMut runShadowedLoop runBadWrap runLetShadowLoop
       runShadowNatLoop runSetByOwnIdx runGetByOwnIdx runDupBind
     )
@@ -2972,9 +2975,103 @@ defmodule Muro.EmitWgslTest do
     assert dup_wgsl =~ ~r/fn muro_f_dupBind\([^)]*\) -> u32/,
            "dupBind should not lower as single-field mutator:\n#{dup_wgsl}"
 
+    # Round 4 Bug 1: mdata/letp/fst must preserve outer provenance and copy before bigRevAddGo
+    for k <- ~w(
+      runBugLocalTagStrip runBugLocalTagField runTwoAliasesMut
+      runNestedMdataFresh runLetpMdataFresh runLetFstAlias
+    ) do
+      wgsl = File.read!(Path.join([crate_dir, "kernels", "#{k}.wgsl"]))
+      [fn_src] = Regex.run(~r/fn muro_f_#{k}One\b.*?\n\}/s, wgsl)
+
+      assert fn_src =~ ~r/muro_a_copy\(_t\d+_mut,/,
+             "#{k} failed to copy aliased arena arg before mutator:\n#{fn_src}"
+
+      refute Regex.match?(~r/muro_f_bigRevAddGo\(7u,\s*([A-Za-z0-9_]+),\s*\1\)/, fn_src),
+             "#{k} passed identical aliased pointer to bigRevAddGo:\n#{fn_src}"
+    end
+
+    # Round 4 strengthened indirect-alias coverage: genuine mut_param == nil helpers (ret_prov)
+    ind_wgsl = File.read!(Path.join([crate_dir, "kernels", "runIndirectAlias.wgsl"]))
+
+    assert ind_wgsl =~ ~r/fn muro_f_chooseBig\([^)]*\) -> u32/,
+           "chooseBig must compile as mut_param == nil helper returning u32:\n#{ind_wgsl}"
+
+    [ind_loop_fn] = Regex.run(~r/fn muro_f_indirectAliasLoop\b.*?\n\}/s, ind_wgsl)
+
+    assert ind_loop_fn =~ "muro_a_copy(",
+           "indirectAliasLoop must copy aliased acc before bigRevAddGo:\n#{ind_loop_fn}"
+
+    ind_pair_wgsl = File.read!(Path.join([crate_dir, "kernels", "runIndirectAliasPair.wgsl"]))
+
+    assert ind_pair_wgsl =~ ~r/fn muro_f_firstOfPair\([^)]*\) -> u32/,
+           "firstOfPair must compile as mut_param == nil helper returning u32:\n#{ind_pair_wgsl}"
+
+    [ind_pair_fn] = Regex.run(~r/fn muro_f_indirectAliasPairLoop\b.*?\n\}/s, ind_pair_wgsl)
+
+    assert ind_pair_fn =~ "muro_a_copy(",
+           "indirectAliasPairLoop must copy aliased field before bigRevAddGo:\n#{ind_pair_fn}"
+
+    ind_inv_wgsl = File.read!(Path.join([crate_dir, "kernels", "runIndirectAliasInvLoop.wgsl"]))
+
+    assert ind_inv_wgsl =~ ~r/fn muro_f_pickInvLoop\([^)]*\) -> u32/,
+           "pickInvLoop must compile as mut_param == nil tail loop returning u32:\n#{ind_inv_wgsl}"
+
+    [ind_inv_fn] = Regex.run(~r/fn muro_f_indirectAliasInvLoop\b.*?\n\}/s, ind_inv_wgsl)
+
+    assert ind_inv_fn =~ "muro_a_copy(",
+           "indirectAliasInvLoop must copy aliased acc before bigRevAddGo:\n#{ind_inv_fn}"
+
+    # Round 4 Bug 2: arena struct with medium-struct (8..23 words) fields updated via detect_arena_update_fn
+    med_set_wgsl = File.read!(Path.join([crate_dir, "kernels", "runBigMedSet.wgsl"]))
+
+    assert med_set_wgsl =~
+             ~r/fn muro_f_bigMedSet\(p0_v: u32, p1_i: u32, p2_m: ptr<function, MuroD_Med8>\)/,
+           "bigMedSet must lower as pointer-accepting arena setter:\n#{med_set_wgsl}"
+
+    assert med_set_wgsl =~ "muro_a_store_MuroD_Med8((p0_v + (min(p1_i, 3u) * 8u)), (*p2_m));",
+           "bigMedSet must dereference medium struct ptr when storing:\n#{med_set_wgsl}"
+
     naga_check!(wgsl_files)
     cargo_check_crate!(crate_dir)
     cargo_clippy_crate(crate_dir)
+  end
+
+  test "storage arena provenance lattice fails closed on empty or unknown provenance and preserves outer roots" do
+    alias Muro.Emit.Wgsl.Structured
+
+    empty_roots = {:roots, MapSet.new()}
+    outer_let = {:roots, MapSet.new([[:let, 1]])}
+    written = MapSet.new([[:loop, 0]])
+
+    # Only explicit :fresh is safe to mutate in place; empty/unknown/non_arena fail closed.
+    assert Structured.arena_prov_fresh?(:fresh)
+    refute Structured.arena_prov_fresh?(empty_roots)
+    refute Structured.arena_prov_fresh?(:unknown)
+    refute Structured.arena_prov_fresh?(:non_arena)
+    refute Structured.arena_prov_fresh?(outer_let)
+
+    # Empty or unknown provenance conservatively overlaps any written root set.
+    refute Structured.prov_overlaps_roots?(:fresh, written)
+    assert Structured.prov_overlaps_roots?(empty_roots, written)
+    assert Structured.prov_overlaps_roots?(:unknown, written)
+    assert Structured.prov_overlaps_roots?(:non_arena, written)
+
+    # Inner mdata scope cannot erase an enclosing let scope tag.
+    inner_field = Structured.prov_enter_scope(outer_let, [:mdata, 2, 0])
+    assert Structured.prov_exit_scope(outer_let, [:mdata, 2], outer_let) == outer_let
+    assert Structured.prov_exit_scope(inner_field, [:mdata, 2], outer_let) == outer_let
+
+    # Distinct projections of the same outer binding retain their shared outer root.
+    proj_a = Structured.prov_enter_scope(outer_let, [:let, 3])
+    proj_b = Structured.prov_enter_scope(outer_let, [:let, 4])
+    assert Structured.prov_overlaps_roots?(proj_a, MapSet.new([[:let, 1]]))
+    assert Structured.prov_overlaps_roots?(proj_b, MapSet.new([[:let, 1]]))
+
+    # Joining with empty roots or unknown fails closed to :unknown.
+    assert Structured.prov_join(:fresh, empty_roots) == :unknown
+    assert Structured.prov_join(outer_let, :unknown) == :unknown
+    assert Structured.prov_enter_scope(empty_roots, [:mdata, 5, 0]) == :unknown
+    assert Structured.prov_exit_scope(empty_roots, [:mdata, 5], :fresh) == :unknown
   end
 
   test "storage arena verifier refuses unsafe schedules and host refuses u32 arena overflow" do

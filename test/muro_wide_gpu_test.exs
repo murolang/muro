@@ -452,6 +452,19 @@ defmodule Muro.WideGpuTest do
         {:pairBig, a, List.to_tuple([:big7 | b_quads])}
       end
 
+    big_med_inputs =
+      for lane <- 0..3 do
+        meds =
+          for slot <- 0..3 do
+            base = lane * 100 + slot * 10
+
+            {:med8, base + 1, base + 2, base + 3, base + 4, base + 5, base + 6, base + 7,
+             base + 8}
+          end
+
+        List.to_tuple([:bigMed | meds])
+      end
+
     big_kernels = [
       {:runLoopOOB, &ref_mod.runLoopOOBOne/1},
       {:runLoopOOBStg, &ref_mod.runLoopOOBStgOne/1},
@@ -461,6 +474,13 @@ defmodule Muro.WideGpuTest do
       {:runBadLoop, &ref_mod.runBadLoopOne/1},
       {:runSelfAliasFresh, &ref_mod.runSelfAliasFreshOne/1},
       {:runIndirectAlias, &ref_mod.runIndirectAliasOne/1},
+      {:runIndirectAliasInvLoop, &ref_mod.runIndirectAliasInvLoopOne/1},
+      {:runBugLocalTagStrip, &ref_mod.runBugLocalTagStripOne/1},
+      {:runBugLocalTagField, &ref_mod.runBugLocalTagFieldOne/1},
+      {:runTwoAliasesMut, &ref_mod.runTwoAliasesMutOne/1},
+      {:runNestedMdataFresh, &ref_mod.runNestedMdataFreshOne/1},
+      {:runLetpMdataFresh, &ref_mod.runLetpMdataFreshOne/1},
+      {:runLetFstAlias, &ref_mod.runLetFstAliasOne/1},
       {:runBigSetShadow, &ref_mod.runBigSetShadowOne/1},
       {:runShadowedMut, &ref_mod.runShadowedMutOne/1},
       {:runShadowedLoop, &ref_mod.runShadowedLoopOne/1},
@@ -475,6 +495,7 @@ defmodule Muro.WideGpuTest do
       {:runLoopCycle, &ref_mod.runLoopCycleOne/1},
       {:runBadMut, &ref_mod.runBadMutOne/1},
       {:runLazyFieldAlias, &ref_mod.runLazyFieldAliasOne/1},
+      {:runIndirectAliasPair, &ref_mod.runIndirectAliasPairOne/1},
       {:runOverwriteA, &ref_mod.runOverwriteAOne/1},
       {:runOverwriteA2, &ref_mod.runOverwriteA2One/1},
       {:runOverwriteNat, &ref_mod.runOverwriteNatOne/1},
@@ -484,6 +505,12 @@ defmodule Muro.WideGpuTest do
 
     quad_kernels = [
       {:runGetByOwnIdx, &ref_mod.runGetByOwnIdxOne/1}
+    ]
+
+    big_med_kernels = [
+      {:runBigMedSet, &ref_mod.runBigMedSetOne/1},
+      {:runBigMedMut, &ref_mod.runBigMedMutOne/1},
+      {:runBigMedLoop, &ref_mod.runBigMedLoopOne/1}
     ]
 
     fmt_quad = fn {:quad4, a, b, c, d} ->
@@ -496,6 +523,14 @@ defmodule Muro.WideGpuTest do
 
     fmt_pair = fn {:pairBig, a, b} ->
       "PairBig { a: #{fmt_big.(a)}, b: #{fmt_big.(b)} }"
+    end
+
+    fmt_med = fn {:med8, m0, m1, m2, m3, m4, m5, m6, m7} ->
+      "Med8 { m0: #{m0}, m1: #{m1}, m2: #{m2}, m3: #{m3}, m4: #{m4}, m5: #{m5}, m6: #{m6}, m7: #{m7} }"
+    end
+
+    fmt_big_med = fn {:bigMed, s0, s1, s2, s3} ->
+      "BigMed { s0: #{fmt_med.(s0)}, s1: #{fmt_med.(s1)}, s2: #{fmt_med.(s2)}, s3: #{fmt_med.(s3)} }"
     end
 
     big_checks =
@@ -531,13 +566,24 @@ defmodule Muro.WideGpuTest do
         """
       end)
 
+    big_med_checks =
+      Enum.map_join(big_med_kernels, "\n", fn {kname, ref_fn} ->
+        expected = Enum.map(big_med_inputs, ref_fn) |> Enum.map_join(", ", fmt_big_med)
+
+        """
+            let got = arena_reg::#{kname}(&gpu, &big_meds).unwrap();
+            let exp = vec![#{expected}];
+            assert_eq!(got, exp, "mismatch in #{kname}");
+        """
+      end)
+
     bin_dir = Path.join(crate_dir, "src/bin")
     File.mkdir_p!(bin_dir)
 
     File.write!(
       Path.join(bin_dir, "arena_reg_check.rs"),
       """
-      use arena_reg::{Big7, Gpu, PairBig, Quad4};
+      use arena_reg::{Big7, BigMed, Gpu, Med8, PairBig, Quad4};
 
       fn main() {
           let Some(gpu) = Gpu::open() else {
@@ -547,10 +593,12 @@ defmodule Muro.WideGpuTest do
 
           let bigs = vec![#{Enum.map_join(big_inputs, ", ", fmt_big)}];
           let pairs = vec![#{Enum.map_join(pair_inputs, ", ", fmt_pair)}];
+          let big_meds = vec![#{Enum.map_join(big_med_inputs, ", ", fmt_big_med)}];
 
       #{big_checks}
       #{pair_checks}
       #{quad_checks}
+      #{big_med_checks}
           println!("ARENA_REGRESSIONS_GPU_OK");
       }
       """
