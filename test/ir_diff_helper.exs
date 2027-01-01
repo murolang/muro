@@ -42,6 +42,10 @@ defmodule Muro.IRDiff do
   @ref_fuel 4_000
   @eval_fuel 100_000
   @ref_ms 15_000
+  # Hard per-evaluation BEAM heap limit (~384 MiB on 64-bit). Bounds memory
+  # per reference evaluation by construction; exceeding it raises by default
+  # (`on_heap_limit: :raise`) and is never confused with a wall-clock timeout.
+  @ref_max_heap_bytes 384 * 1024 * 1024
 
   # -- a book ----------------------------------------------------------------
 
@@ -487,74 +491,154 @@ defmodule Muro.IRDiff do
   defp erase_closures(t) when is_list(t), do: Enum.map(t, &erase_closures/1)
   defp erase_closures(t), do: t
 
-  @ref_worker_key {__MODULE__, :ref_worker}
+  @doc """
+  Default hard heap limit (in BEAM words) for each reference evaluation
+  process, corresponding to `@ref_max_heap_bytes` (384 MiB).
+  """
+  def default_ref_max_heap_words do
+    div(@ref_max_heap_bytes, :erlang.system_info(:wordsize))
+  end
 
   @doc """
-  Run `fun.(ctx)` with one persistent reference worker process for `ctx`.
-  The worker keeps `Muro.Check`'s process-local book index warm across
-  generated inputs instead of rebuilding it on every case, and is killed
-  and replaced only when a call hits the `@ref_ms` timeout.
+  Run `fun.()` in a dedicated short-lived process with a hard BEAM
+  `:max_heap_size` cap and a wall-clock `timeout_ms`.
+
+  - Normal return: returns whatever `fun.()` returns after the worker exits.
+  - Wall-clock timeout: kills the worker, waits for its termination so its
+    memory is reclaimed before returning, and returns `{:skip, :ref_timeout}`.
+    Only an actual timeout produces `:ref_timeout`.
+  - Unexpected exception, throw, or exit inside `fun.()`: re-raised in the
+    caller with the original kind, reason, and stacktrace so crashes fail
+    loudly.
+  - Hard heap-limit kill (`max_heap_size` exceeded before timeout): never
+    confused with `:ref_timeout`. By default (`on_heap_limit: :raise`),
+    raises a `RuntimeError` so memory blowups fail loudly. Callers that
+    explicitly opt in (`on_heap_limit: :skip`) receive
+    `{:skip, :ref_heap_limit}`.
+  - Caller termination: linked through a short-lived exit-trapping guard so
+    killing the caller kills the worker immediately and leaves no orphan.
   """
-  def with_ref_worker(ctx, fun) when is_function(fun, 1) do
-    prev = Process.get(@ref_worker_key)
-    worker = start_ref_worker(ctx)
-    Process.put(@ref_worker_key, {ctx.db, worker})
+  def eval_bounded(fun, opts \\ []) when is_function(fun, 0) do
+    timeout_ms = Keyword.get(opts, :timeout_ms, @ref_ms)
+    max_heap_words = Keyword.get(opts, :max_heap_words, default_ref_max_heap_words())
+    on_heap_limit = Keyword.get(opts, :on_heap_limit, :raise)
+    parent = self()
+    tag = make_ref()
 
-    try do
-      fun.(ctx)
-    after
-      case Process.get(@ref_worker_key) do
-        {_, current} -> stop_ref_worker(current)
-        _ -> :ok
+    {guard, mref} =
+      :erlang.spawn_opt(
+        fn -> run_bounded_guard(parent, tag, fun, timeout_ms, max_heap_words) end,
+        [:link, :monitor]
+      )
+
+    outcome =
+      receive do
+        {^tag, outcome} ->
+          Process.demonitor(mref, [:flush])
+          outcome
+
+        {:DOWN, ^mref, :process, ^guard, reason} ->
+          {:down, reason}
       end
 
-      if prev == nil do
-        Process.delete(@ref_worker_key)
-      else
-        Process.put(@ref_worker_key, prev)
-      end
-    end
-  end
+    case outcome do
+      {:ok, result} ->
+        result
 
-  defp start_ref_worker(ctx) do
-    ctor_table = Map.get(ctx, :ctor_table) || Ref.ctor_table(ctx.book)
-    ref_ctx = %{db: ctx.db, ctor_table: ctor_table}
-    Process.spawn(fn -> ref_worker_loop(ref_ctx) end, [:monitor, {:fullsweep_after, 5}])
-  end
+      :timeout ->
+        {:skip, :ref_timeout}
 
-  defp stop_ref_worker(:need_start), do: :ok
+      :heap_limit ->
+        case on_heap_limit do
+          :skip ->
+            {:skip, :ref_heap_limit}
 
-  defp stop_ref_worker({pid, mref}) do
-    Process.demonitor(mref, [:flush])
+          :raise ->
+            mib = div(max_heap_words * :erlang.system_info(:wordsize), 1_048_576)
 
-    if Process.alive?(pid) do
-      send(pid, :stop)
-      Process.exit(pid, :kill)
-    end
-  end
-
-  # Reclaim old-gen heap after heavy `Check.normalize` calls without dropping
-  # the process-local book index.
-  @ref_worker_gc_words 4_000_000
-
-  defp ref_worker_loop(ref_ctx) do
-    receive do
-      {:normalize, from, tag, ast, ref_fuel} ->
-        res = reference_now(Map.put(ref_ctx, :ref_fuel, ref_fuel), ast)
-        send(from, {tag, res})
-
-        case Process.info(self(), :total_heap_size) do
-          {:total_heap_size, words} when words > @ref_worker_gc_words ->
-            :erlang.garbage_collect()
-
-          _ ->
-            :ok
+            raise "Muro.IRDiff reference evaluation exceeded max_heap_size " <>
+                    "(#{max_heap_words} words, #{mib} MiB)"
         end
 
-        ref_worker_loop(ref_ctx)
+      {:crash, kind, reason, stacktrace} ->
+        :erlang.raise(kind, reason, stacktrace)
 
-      :stop ->
-        :ok
+      {:down, reason} ->
+        exit({:ref_eval_crashed, reason})
+    end
+  end
+
+  defp run_bounded_guard(parent, tag, fun, timeout_ms, max_heap_words) do
+    Process.flag(:trap_exit, true)
+
+    receive do
+      {:EXIT, ^parent, _reason} -> exit(:shutdown)
+    after
+      0 -> :ok
+    end
+
+    wtag = make_ref()
+    guard = self()
+
+    {worker, wref} =
+      :erlang.spawn_opt(
+        fn ->
+          try do
+            send(guard, {wtag, {:ok, fun.()}})
+          catch
+            kind, reason ->
+              send(guard, {wtag, {:crash, kind, reason, __STACKTRACE__}})
+          end
+        end,
+        [
+          :link,
+          :monitor,
+          {:max_heap_size, %{size: max_heap_words, kill: true, error_logger: false}}
+        ]
+      )
+
+    receive do
+      {^wtag, outcome} ->
+        receive do
+          {:DOWN, ^wref, :process, ^worker, _} -> :ok
+        end
+
+        flush_exit(worker)
+        send(parent, {tag, outcome})
+
+      {:EXIT, ^parent, _reason} ->
+        kill_and_wait(worker, wref)
+        exit(:shutdown)
+
+      {:DOWN, ^wref, :process, ^worker, :killed} ->
+        flush_exit(worker)
+        send(parent, {tag, :heap_limit})
+
+      {:DOWN, ^wref, :process, ^worker, reason} ->
+        flush_exit(worker)
+        send(parent, {tag, {:down, reason}})
+    after
+      timeout_ms ->
+        kill_and_wait(worker, wref)
+        send(parent, {tag, :timeout})
+    end
+  end
+
+  defp kill_and_wait(worker, wref) do
+    Process.exit(worker, :kill)
+
+    receive do
+      {:DOWN, ^wref, :process, ^worker, _} -> :ok
+    end
+
+    flush_exit(worker)
+  end
+
+  defp flush_exit(pid) do
+    receive do
+      {:EXIT, ^pid, _} -> :ok
+    after
+      0 -> :ok
     end
   end
 
@@ -562,53 +646,17 @@ defmodule Muro.IRDiff do
   def reference(ctx, ast) do
     ref_fuel = Map.get(ctx, :ref_fuel, @ref_fuel)
     ref_ms = Map.get(ctx, :ref_ms, @ref_ms)
-    db = ctx.db
+    max_heap_words = Map.get(ctx, :ref_max_heap_words, default_ref_max_heap_words())
+    on_heap_limit = Map.get(ctx, :on_heap_limit, :raise)
+    ctor_table = Map.get(ctx, :ctor_table) || Ref.ctor_table(ctx.book)
+    ref_ctx = %{db: ctx.db, ctor_table: ctor_table, ref_fuel: ref_fuel}
 
-    case Process.get(@ref_worker_key) do
-      {^db, :need_start} ->
-        worker = start_ref_worker(ctx)
-        Process.put(@ref_worker_key, {db, worker})
-        call_ref_worker(ctx, db, worker, ast, ref_fuel, ref_ms)
-
-      {^db, {_pid, _mref} = worker} ->
-        call_ref_worker(ctx, db, worker, ast, ref_fuel, ref_ms)
-
-      _ ->
-        ctor_table = Map.get(ctx, :ctor_table) || Ref.ctor_table(ctx.book)
-        ref_ctx = %{db: db, ctor_table: ctor_table, ref_fuel: ref_fuel}
-        task = Task.async(fn -> reference_now(ref_ctx, ast) end)
-
-        case Task.yield(task, ref_ms) || Task.shutdown(task, :brutal_kill) do
-          {:ok, r} -> r
-          _ -> {:skip, :ref_timeout}
-        end
-    end
-  end
-
-  defp call_ref_worker(_ctx, db, {pid, mref} = worker, ast, ref_fuel, ref_ms) do
-    tag = make_ref()
-    send(pid, {:normalize, self(), tag, ast, ref_fuel})
-
-    receive do
-      {^tag, r} ->
-        r
-
-      {:DOWN, ^mref, :process, ^pid, _reason} ->
-        Process.put(@ref_worker_key, {db, :need_start})
-        {:skip, :ref_timeout}
-    after
-      ref_ms ->
-        stop_ref_worker(worker)
-
-        receive do
-          {^tag, _} -> :ok
-        after
-          0 -> :ok
-        end
-
-        Process.put(@ref_worker_key, {db, :need_start})
-        {:skip, :ref_timeout}
-    end
+    eval_bounded(
+      fn -> reference_now(ref_ctx, ast) end,
+      timeout_ms: ref_ms,
+      max_heap_words: max_heap_words,
+      on_heap_limit: on_heap_limit
+    )
   end
 
   defp reference_now(ctx, ast) do

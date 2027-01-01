@@ -621,12 +621,18 @@ defmodule Muro.CliTest do
     refute ci =~ "vars.CI_RUNNER ||"
     assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, text)) == 1
     assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, release)) == 2
-    assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, ci)) == 7
+    assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, ci)) == 8
 
-    [_, after_agda] = String.split(ci, "\n  agda:\n", parts: 2)
+    [_, after_slow] = String.split(ci, "\n  elixir-slow:\n", parts: 2)
+    [slow_job, after_agda] = String.split(after_slow, "\n  agda:\n", parts: 2)
     [agda_job, after_agree] = String.split(after_agda, "\n  agda-agree:\n", parts: 2)
     [agda_agree_job, _] = String.split(after_agree, "\n  visor:\n", parts: 2)
     [publish_job, binaries_job] = String.split(text, "\n  binaries:\n", parts: 2)
+
+    assert slow_job =~ ~r/^\s*needs: changes$/m
+    assert slow_job =~ "if: ${{ !cancelled() && needs.changes.outputs.elixir != 'false' }}"
+    assert slow_job =~ "runs-on: ${{ vars.CI_RUNNER }}"
+    assert slow_job =~ "mix test --warnings-as-errors --only slow --max-cases 3"
 
     # Agda is gated by the changes job, never by a workflow paths: filter,
     # so the required Agda check reports (as skipped) on every pull request.
@@ -659,10 +665,10 @@ defmodule Muro.CliTest do
     assert ci =~
              ~S"docs='(^|/)[^/]*\.md$|^llms\.txt$|^(ui/)?LICENSE[^/]*$|^manual/manifest\.yml$'"
 
-    # The publish job is queued only after Elixir succeeds, so it never
-    # holds a runner while waiting, and it runs only for a push to main.
-    # Neither publish nor binaries depends on Agda, avoiding any cycle.
-    assert publish_job =~ ~r/^\s*needs: elixir$/m
+    # The publish job is queued only after Elixir and Elixir slow succeed, so
+    # it never holds a runner while waiting, and it runs only for a push to
+    # main. Neither publish nor binaries depends on Agda, avoiding any cycle.
+    assert publish_job =~ ~r/^\s*needs: \[elixir, elixir-slow\]$/m
     assert publish_job =~ "if: github.event_name == 'push' && github.ref == 'refs/heads/main'"
     assert binaries_job =~ ~r/^\s*needs: publish$/m
     assert binaries_job =~ "if: needs.publish.outputs.release == 'true'"

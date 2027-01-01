@@ -520,10 +520,42 @@ jobs:
             exit 1
           fi
           exit "$status"
-      - name: Slow synthesis certificate
-        run: mix test --warnings-as-errors --only slow
       - run: mix muro.check
       - run: bash scripts/archive-smoke.sh
+
+  elixir-slow:
+    name: Elixir slow
+    # Runs the :slow suite (4-queens synthesis certificate and the three
+    # HalfCheetah wide-integer IRDiff books) in parallel with Elixir so the
+    # Elixir job stays well inside its 40-minute limit. Each HalfCheetah
+    # module runs its two halves sequentially with a hard 256 MiB reference
+    # heap cap, so --max-cases 3 runs at most three workers concurrently with
+    # bounded memory and no CPU oversubscription on the self-hosted runner.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.elixir != 'false' }}
+    runs-on: ${{ vars.CI_RUNNER }}
+    timeout-minutes: 30
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: jdx/mise-action@v4
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
+          restore-keys: |
+            mix-${{ runner.os }}-${{ runner.arch }}-
+
+      - run: elixir --version
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      - name: Slow tests (synthesis certificate and HalfCheetah IRDiff)
+        run: mix test --warnings-as-errors --only slow --max-cases 3
 
   agda:
     name: Agda 2.8.0
@@ -992,14 +1024,14 @@ jobs:
       - run: mix deps.get
       - run: mix test test/muro_emit_csharp_test.exs test/muro_emit_csharp_format_test.exs test/muro_emit_fsharp_test.exs test/muro_emit_fantomas_test.exs
 
-  # A merge to main publishes the mix.exs version once the Elixir job on
-  # that commit is green. The job is queued only after Elixir succeeds, so
-  # it never holds a runner while it waits, and it does not wait for Agda
-  # or muro_visor. The concurrency group lives on this job only, so a
-  # binary build cannot delay the next publish.
+  # A merge to main publishes the mix.exs version once the Elixir and
+  # Elixir slow jobs on that commit are green. The job is queued only after
+  # they succeed, so it never holds a runner while it waits, and it does not
+  # wait for Agda or muro_visor. The concurrency group lives on this job
+  # only, so a binary build cannot delay the next publish.
   publish:
     name: Hex and tag
-    needs: elixir
+    needs: [elixir, elixir-slow]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.CI_RUNNER }}
     timeout-minutes: 30
