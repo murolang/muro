@@ -394,7 +394,54 @@ defmodule Muro.QuotientSugarTest do
     end)
   end
 
-  test "Form B telescope renaming preserves dependent constructors, dependent equations, and generated-name hygiene" do
+  test "an importing file cannot name a Form B raw carrier or its constructors" do
+  with_temp_dir("hide_raw", fn dir ->
+    File.write!(Path.join(dir, "alg.muro"), """
+    import "std:path.muro"
+
+    quotient Q : Type where
+      | pt : Q
+
+    def local : evidence Π (u : Q-raw) → Q :=
+      λ (u : Q-raw) → Q-cls u
+    """)
+
+    assert {:ok, _} = Load.file(Path.join(dir, "alg.muro"))
+
+    File.write!(Path.join(dir, "use.muro"), """
+    import "alg.muro"
+
+    def peek : evidence Π (u : Q-raw) → Q :=
+      λ (u : Q-raw) → Q-cls u
+    """)
+
+    assert {:error, msg} = Load.file(Path.join(dir, "use.muro"))
+    assert msg =~ "Q-raw is internal to the file that declares its quotient"
+
+    File.write!(Path.join(dir, "ctor.muro"), """
+    import "alg.muro"
+
+    def peekCtor : evidence Q := Q-cls pt-raw
+    """)
+
+    assert {:error, ctor_msg} = Load.file(Path.join(dir, "ctor.muro"))
+    assert ctor_msg =~ "pt-raw is internal to the file that declares its quotient"
+
+    File.write!(Path.join(dir, "ok.muro"), """
+    import "alg.muro"
+    import "std:path.muro"
+
+    def via : evidence Q → Nat :=
+      Q-rec Nat natIsSet 0
+
+    def beta : evidence {via pt ≡ 0 : Nat} := refl
+    """)
+
+    assert {:ok, _} = Load.file(Path.join(dir, "ok.muro"))
+  end)
+end
+
+test "Form B telescope renaming preserves dependent constructors, dependent equations, and generated-name hygiene" do
     valid_src = """
     import "std:path.muro"
 
