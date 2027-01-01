@@ -147,6 +147,7 @@ defmodule Muro.Quotient do
             avoid,
             include_rec: false,
             include_maps: false,
+            raw_helpers_internal: true,
             raw_rec_name: "#{name}--raw-rec",
             primary_extra: %{
               quotient_form: :algebraic,
@@ -235,6 +236,7 @@ defmodule Muro.Quotient do
   defp build_core_quotient(name, params, carrier, rel, loc, extent, avoid, opts) do
     include_rec? = Keyword.get(opts, :include_rec, true)
     include_maps? = Keyword.get(opts, :include_maps, true)
+    raw_helpers_internal? = Keyword.get(opts, :raw_helpers_internal, false)
     rec_name = Keyword.get(opts, :raw_rec_name, "#{name}-rec")
     primary_extra = Keyword.get(opts, :primary_extra, %{})
 
@@ -259,16 +261,18 @@ defmodule Muro.Quotient do
 
     cls_name = "#{name}-cls"
 
-    cls_def = %{
-      name: cls_name,
-      mode: :evidence,
-      type: pis(erased_params ++ [{:affine, a_v, carrier}], q_app),
-      body: lams(erased_params ++ [{:affine, a_v, carrier}], {:qcls, {:var, a_v}}),
-      loc: loc,
-      extent: extent,
-      quotient_generated: true,
-      quotient_parent: name
-    }
+    cls_def =
+      %{
+        name: cls_name,
+        mode: :evidence,
+        type: pis(erased_params ++ [{:affine, a_v, carrier}], q_app),
+        body: lams(erased_params ++ [{:affine, a_v, carrier}], {:qcls, {:var, a_v}}),
+        loc: loc,
+        extent: extent,
+        quotient_generated: true,
+        quotient_parent: name
+      }
+      |> maybe_internal(raw_helpers_internal?)
 
     cls_of = fn t -> apps({:def, cls_name}, param_vars ++ [t]) end
 
@@ -288,20 +292,22 @@ defmodule Muro.Quotient do
           {:affine, r_v, rel_ab}
         ]
 
-    eq_def = %{
-      name: eq_name,
-      mode: :evidence,
-      type: pis(eq_binders, path_ty(q_app, cls_of.({:var, a_v}), cls_of.({:var, b_v}))),
-      body:
-        lams(
-          eq_binders,
-          {:plam, i_v, {:qeq, {:var, a_v}, {:var, b_v}, {:var, r_v}, {:var, i_v}}}
-        ),
-      loc: loc,
-      extent: extent,
-      quotient_generated: true,
-      quotient_parent: name
-    }
+    eq_def =
+      %{
+        name: eq_name,
+        mode: :evidence,
+        type: pis(eq_binders, path_ty(q_app, cls_of.({:var, a_v}), cls_of.({:var, b_v}))),
+        body:
+          lams(
+            eq_binders,
+            {:plam, i_v, {:qeq, {:var, a_v}, {:var, b_v}, {:var, r_v}, {:var, i_v}}}
+          ),
+        loc: loc,
+        extent: extent,
+        quotient_generated: true,
+        quotient_parent: name
+      }
+      |> maybe_internal(raw_helpers_internal?)
 
     # 4. Q-pathIsProp : evidence Pi (-params...) -> hasPropPaths (Q params...)
     x_v = fresh("x", avoid)
@@ -457,21 +463,23 @@ defmodule Muro.Quotient do
           {:affine, z_dep_v, q_app}
         ]
 
-    ind_def = %{
-      name: "#{name}-ind",
-      mode: :evidence,
-      type: pis(ind_binders, {:app, {:var, p_fam_v}, {:var, z_dep_v}}),
-      body:
-        lams(
-          ind_binders,
-          {:qind, carrier, rel, {:var, p_fam_v}, {:var, hp_v}, {:var, f_dep_v},
-           {:var, resp_dep_v}, {:var, z_dep_v}}
-        ),
-      loc: loc,
-      extent: extent,
-      quotient_generated: true,
-      quotient_parent: name
-    }
+    ind_def =
+      %{
+        name: "#{name}-ind",
+        mode: :evidence,
+        type: pis(ind_binders, {:app, {:var, p_fam_v}, {:var, z_dep_v}}),
+        body:
+          lams(
+            ind_binders,
+            {:qind, carrier, rel, {:var, p_fam_v}, {:var, hp_v}, {:var, f_dep_v},
+             {:var, resp_dep_v}, {:var, z_dep_v}}
+          ),
+        loc: loc,
+        extent: extent,
+        quotient_generated: true,
+        quotient_parent: name
+      }
+      |> maybe_internal(raw_helpers_internal?)
 
     # 8. Self-contained Q-indPath (plus internal Q--pathSet and Q--respSquare)
     ind_path_decls =
@@ -485,7 +493,8 @@ defmodule Muro.Quotient do
         cls_of,
         loc,
         extent,
-        avoid
+        avoid,
+        raw_helpers_internal?
       )
 
     map_decls =
@@ -524,7 +533,8 @@ defmodule Muro.Quotient do
          cls_of,
          loc,
          extent,
-         avoid
+         avoid,
+         raw_helpers_internal?
        ) do
     # Internal helper 1: Q--pathSet : Pi (-D : Type) -> hasPropPaths D -> Pi (-x -y : D) -> isSet {x === y}
     d_v = fresh("D", avoid)
@@ -698,64 +708,66 @@ defmodule Muro.Quotient do
           {:affine, e_v, q_app}
         ]
 
-    ind_path_def = %{
-      name: "#{name}-indPath",
-      mode: :evidence,
-      quotient_generated: true,
-      quotient_parent: name,
-      type:
-        pis(
-          ind_path_binders,
-          path_ty(
-            {:var, d_v},
-            {:app, {:var, g_v}, {:var, e_v}},
-            {:app, {:var, k_v}, {:var, e_v}}
-          )
-        ),
-      body:
-        lams(
-          ind_path_binders,
-          {:qind, carrier, rel,
-           {:lam, :affine, q_app, z_v,
+    ind_path_def =
+      %{
+        name: "#{name}-indPath",
+        mode: :evidence,
+        quotient_generated: true,
+        quotient_parent: name,
+        type:
+          pis(
+            ind_path_binders,
             path_ty(
               {:var, d_v},
-              {:app, {:var, g_v}, {:var, z_v}},
-              {:app, {:var, k_v}, {:var, z_v}}
-            )},
-           {:lam, :affine, q_app, z_v,
-            apps({:def, path_set_name}, [
-              {:var, d_v},
-              {:var, hp_v},
-              {:app, {:var, g_v}, {:var, z_v}},
-              {:app, {:var, k_v}, {:var, z_v}}
-            ])},
-           {:lam, :affine, carrier, a_v, wrap_hcom.(ga, ka, {:app, {:var, f_v}, {:var, a_v}})},
-           lams(
-             [
-               {:affine, a_v, carrier},
-               {:affine, b_v, carrier},
-               {:affine, rel_v, rel_ab}
-             ],
-             apps(
-               {:def, resp_sq_name},
-               param_vars ++
-                 [
-                   {:var, d_v},
-                   {:var, hp_v},
-                   {:var, g_v},
-                   {:var, k_v},
-                   {:var, a_v},
-                   {:var, b_v},
-                   {:var, rel_v},
-                   {:app, {:var, f_v}, {:var, a_v}},
-                   {:app, {:var, f_v}, {:var, b_v}}
-                 ]
-             )
-           ), {:var, e_v}}
-        ),
-      loc: loc,
-      extent: extent
-    }
+              {:app, {:var, g_v}, {:var, e_v}},
+              {:app, {:var, k_v}, {:var, e_v}}
+            )
+          ),
+        body:
+          lams(
+            ind_path_binders,
+            {:qind, carrier, rel,
+             {:lam, :affine, q_app, z_v,
+              path_ty(
+                {:var, d_v},
+                {:app, {:var, g_v}, {:var, z_v}},
+                {:app, {:var, k_v}, {:var, z_v}}
+              )},
+             {:lam, :affine, q_app, z_v,
+              apps({:def, path_set_name}, [
+                {:var, d_v},
+                {:var, hp_v},
+                {:app, {:var, g_v}, {:var, z_v}},
+                {:app, {:var, k_v}, {:var, z_v}}
+              ])},
+             {:lam, :affine, carrier, a_v, wrap_hcom.(ga, ka, {:app, {:var, f_v}, {:var, a_v}})},
+             lams(
+               [
+                 {:affine, a_v, carrier},
+                 {:affine, b_v, carrier},
+                 {:affine, rel_v, rel_ab}
+               ],
+               apps(
+                 {:def, resp_sq_name},
+                 param_vars ++
+                   [
+                     {:var, d_v},
+                     {:var, hp_v},
+                     {:var, g_v},
+                     {:var, k_v},
+                     {:var, a_v},
+                     {:var, b_v},
+                     {:var, rel_v},
+                     {:app, {:var, f_v}, {:var, a_v}},
+                     {:app, {:var, f_v}, {:var, b_v}}
+                   ]
+               )
+             ), {:var, e_v}}
+          ),
+        loc: loc,
+        extent: extent
+      }
+      |> maybe_internal(raw_helpers_internal?)
 
     [path_set_def, resp_sq_def, ind_path_def]
   end

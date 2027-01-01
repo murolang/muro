@@ -90,6 +90,13 @@ defmodule Muro.Emit.Rattle do
 
   @doc false
   def glossary(book) when is_list(book) do
+    book =
+      if Muro.Emit.QuotientRaw.any_raw?(book) do
+        Muro.Emit.QuotientRaw.prune_for_ir(Muro.Grade.erase_book(book), refuse_f32: true)
+      else
+        book
+      end
+
     spell = &spell/1
     {types, taken} = type_names(book, MapSet.new(), spell)
     {ctor_fns, taken} = ctor_fn_names(book, taken, spell)
@@ -144,6 +151,8 @@ defmodule Muro.Emit.Rattle do
 
     case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
+
         with :ok <- Emit.refuse_may_fail(book),
              {:ok, runtime} <- runtime_opt(opts) do
           compile(book, Muro.IR.Share.funs(funs, Muro.IR.Share.opts(opts)), stem, runtime, facts)
@@ -181,6 +190,7 @@ defmodule Muro.Emit.Rattle do
 
     case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
 
         with :ok <- Emit.refuse_may_fail(book),

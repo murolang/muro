@@ -299,6 +299,7 @@ defmodule Muro.Emit.C do
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
         nm = name_map(book)
 
         with :ok <- Emit.refuse_may_fail(book),
@@ -385,6 +386,7 @@ defmodule Muro.Emit.C do
              refuse_f32: true,
              gfold2: gfold2_plans
            ),
+         book = Muro.Emit.QuotientRaw.prune(book, funs: funs),
          :ok <- Rep.check(funs, book) do
       nm = name_map(book, prefix)
 

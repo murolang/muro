@@ -139,6 +139,15 @@ defmodule Muro.Emit.Rust do
   # the image calls.
   @doc false
   def glossary(book) when is_list(book) do
+    book =
+      if Muro.Emit.QuotientRaw.any_raw?(book) do
+        gfold2_plans = Muro.Emit.Gfold2.plans(book)
+        erased = book |> Muro.Grade.erase_book() |> Muro.Emit.Gfold2.filter_book(gfold2_plans)
+        Muro.Emit.QuotientRaw.prune_for_ir(erased, refuse_f32: true, gfold2: gfold2_plans)
+      else
+        book
+      end
+
     spell = &spell/1
     {types, taken} = type_names(book, MapSet.new(), spell)
     {ctor_fns, taken} = ctor_fn_names(book, taken, spell)
@@ -193,6 +202,8 @@ defmodule Muro.Emit.Rust do
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
+
         with :ok <- Emit.refuse_may_fail(book),
              {:ok, runtime} <- runtime_opt(opts) do
           compile(book, Muro.IR.Share.funs(funs, Muro.IR.Share.opts(opts)), stem, runtime)
@@ -228,6 +239,7 @@ defmodule Muro.Emit.Rust do
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
 
         with :ok <- Emit.refuse_may_fail(book),

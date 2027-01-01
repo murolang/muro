@@ -141,6 +141,7 @@ defmodule Muro.Emit.Asm do
       :ok ->
         case IR.elaborate(book, refuse_f32: true) do
           {:ok, funs} ->
+            book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
             # A generated fold is `stepN` in the run image. A source run
             # may have that name. Rename the fold before either image
             # builds its label map, and retarget only the fold reference.
@@ -284,6 +285,7 @@ defmodule Muro.Emit.Asm do
 
   defp session_layout_strict(book, stem) do
     with {:ok, funs} <- IR.elaborate(book, refuse_f32: true) do
+      book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
       names = names_of(book, funs)
       sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
       proto? = not (scope_ok?(funs) and not sessions_only?)
@@ -821,6 +823,7 @@ defmodule Muro.Emit.Asm do
 
       :ok ->
         {:ok, funs, elab_skipped} = IR.elaborate_partial(book)
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
         funs = disambiguate_steps(funs, Enum.map(elab_skipped, &elem(&1, 0)))
         skipped = Map.new(elab_skipped)
         names = probe_names(funs, elab_skipped)

@@ -426,6 +426,15 @@ defmodule Muro.Ast do
   def to_db(:ivl, _, _), do: {:ok, :ivl}
   def to_db(:i0, _, _), do: {:ok, :i0}
   def to_db(:i1, _, _), do: {:ok, :i1}
+
+  def to_db({:def, n}, _env, {:book, _declared, _non_ctors, hidden}) do
+    if MapSet.member?(hidden, n) do
+      {:error, "#{n} is internal to the file that declares its quotient"}
+    else
+      {:ok, {:def, n}}
+    end
+  end
+
   def to_db({:def, n}, _, _), do: {:ok, {:def, n}}
   def to_db({:su, t}, env, declared), do: map1(t, env, declared, &{:su, &1})
 
@@ -831,12 +840,22 @@ defmodule Muro.Ast do
   end
 
   defp to_db_branches(branches, env, declared) do
-    Enum.reduce_while(branches, {:ok, []}, fn {cname, binders, body}, {:ok, acc} ->
-      env1 = Enum.reverse(binders) ++ env
+    hidden =
+      case declared do
+        {:book, _, _, h} -> h
+        _ -> MapSet.new()
+      end
 
-      case to_db(body, env1, declared) do
-        {:ok, b} -> {:cont, {:ok, acc ++ [{cname, length(binders), b}]}}
-        err -> {:halt, err}
+    Enum.reduce_while(branches, {:ok, []}, fn {cname, binders, body}, {:ok, acc} ->
+      if is_binary(cname) and MapSet.member?(hidden, cname) do
+        {:halt, {:error, "#{cname} is internal to the file that declares its quotient"}}
+      else
+        env1 = Enum.reverse(binders) ++ env
+
+        case to_db(body, env1, declared) do
+          {:ok, b} -> {:cont, {:ok, acc ++ [{cname, length(binders), b}]}}
+          err -> {:halt, err}
+        end
       end
     end)
   end
@@ -930,7 +949,8 @@ defmodule Muro.Ast do
   def book_to_db(book, opts \\ []) when is_list(book) and is_list(opts) do
     book = Muro.Doc.strip(book)
 
-    with :ok <- unique_names(book) do
+    with :ok <- unique_names(book),
+         :ok <- Muro.Ast.Visibility.check_book(book) do
       book_to_db_entries(book, Keyword.get(opts, :params, :closed))
     end
   end
@@ -1071,7 +1091,8 @@ defmodule Muro.Ast do
   # it is in the file that declared the quotient. Importers keep the
   # cross-file surface (`Q-rec`, `Q-elimPath`, point and equation
   # constructors) and cannot name the carrier.
-  defp internal_files(book) do
+  @doc false
+  def internal_files(book) when is_list(book) do
     Enum.reduce(book, %{}, fn d, acc ->
       if Map.get(d, :quotient_internal) == true or Map.get(d, :quotient_raw) == true do
         file = Map.get(d, :file)
@@ -1091,7 +1112,8 @@ defmodule Muro.Ast do
     {:book, MapSet.difference(all, hidden), MapSet.difference(non_ctors, hidden), hidden}
   end
 
-  defp hidden_internal_names(internal_files, file) do
+  @doc false
+  def hidden_internal_names(internal_files, file) when is_map(internal_files) do
     Enum.reduce(internal_files, MapSet.new(), fn {name, owner}, acc ->
       if owner != file, do: MapSet.put(acc, name), else: acc
     end)

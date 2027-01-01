@@ -418,7 +418,7 @@ defmodule Muro.Emit.Go.Pure do
         # choreography, or family. A session book that already emitted keeps
         # its image: its data stays in the session values.
         data_only? =
-          Enum.any?(book, &(Map.get(&1, :kind) == :data)) and
+          Enum.any?(book, &Muro.Emit.QuotientRaw.user_data?/1) and
             not Enum.any?(book, &(Map.get(&1, :kind) in [:session, :choreography, :family]))
 
         if reprs != :none or Enum.any?(book, &(Map.get(&1, :mode) == :run)) or data_only? do
@@ -428,6 +428,8 @@ defmodule Muro.Emit.Go.Pure do
                  gfold2: gfold2_plans
                ) do
             {:ok, funs} ->
+              book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
+
               with :ok <- scan(funs),
                    {:ok, env} <- build_env(book, funs, used, reprs),
                    :ok <- scan_data(env) do

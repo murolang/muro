@@ -117,7 +117,10 @@ defmodule Muro.Emit.PytestOrder do
         "_FAMILIES: dict[str, Any] = " <> families_literal(st),
         assign("_FAILS", Fsm.failure_table(book, st)),
         assign("_DUALS", Fsm.dual_table(st)),
-        assign("_DECLS", Session.payload_decls(book)),
+        assign(
+          "_DECLS",
+          book |> Muro.Emit.QuotientRaw.prune(funs: []) |> Session.payload_decls()
+        ),
         assign("_SAFE_TO_SOURCE", safe_from(book)),
         assign("_SOURCE_TO_SAFE", safe_to(book)),
         assign("_FINISH", finish_table(st)),
@@ -311,7 +314,10 @@ defmodule Muro.Emit.PytestOrder do
   end
 
   defp safe_pairs(book) do
-    Enum.flat_map(Session.payload_decls(book), fn {_name, %{ctors: ctors}} ->
+    book
+    |> Muro.Emit.QuotientRaw.prune(funs: [])
+    |> Session.payload_decls()
+    |> Enum.flat_map(fn {_name, %{ctors: ctors}} ->
       Enum.flat_map(ctors, fn {ctor, _fields} ->
         safe = Emit.elixir_atom_name(ctor)
         if safe == ctor, do: [], else: [{ctor, safe}]

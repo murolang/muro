@@ -4,7 +4,9 @@ defmodule Muro.QuotientSugarTest do
   use ExUnit.Case, async: false
 
   alias Muro.{Agree, Lexer, Load, Prelude, Words}
+  alias Muro.Ast.Visibility
   alias Muro.Check.Report
+  alias Muro.Emit.QuotientRaw
   alias Muro.Lsp.{Analyze, Position}
 
   @agree_checker "agda/_build/agree/Main"
@@ -394,50 +396,271 @@ defmodule Muro.QuotientSugarTest do
     end)
   end
 
-  test "an importing file cannot name a Form B raw carrier or its constructors" do
+  test "an importing file cannot name Form B internal quotient names across any AST form" do
     with_temp_dir("hide_raw", fn dir ->
-      File.write!(Path.join(dir, "alg.muro"), """
+      File.write!(Path.join(dir, "base.muro"), """
       import "std:path.muro"
 
-      quotient Q : Type where
-        | pt : Q
+      def EqN : spec Nat → Nat → Type := λ (a : Nat) → λ (b : Nat) → {a ≡ b : Nat}
 
-      def local : evidence Π (u : Q-raw) → Q :=
-        λ (u : Q-raw) → Q-cls u
+      quotient QN := Nat / EqN
+
+      quotient Two : Type where
+        | aTwo : Two
+        | bTwo : Two
+        | abEq : {aTwo ≡ bTwo : Two}
+
+      def mkRaw : run Two-raw := aTwo-raw
+      def localCls : evidence Π (u : Two-raw) → Two := λ (u : Two-raw) → Two-cls u
+      def localEq : evidence Π (u : Two-raw) → Π (v : Two-raw) → Two-rel u v → {Two-cls u ≡ Two-cls v : (_ : I) → Two} :=
+        λ (u : Two-raw) → λ (v : Two-raw) → λ (r : Two-rel u v) → Two-eq u v r
       """)
 
-      assert {:ok, _} = Load.file(Path.join(dir, "alg.muro"))
+      assert {:ok, base_book} = Load.file(Path.join(dir, "base.muro"))
 
-      File.write!(Path.join(dir, "use.muro"), """
-      import "alg.muro"
-
-      def peek : evidence Π (u : Q-raw) → Q :=
-        λ (u : Q-raw) → Q-cls u
-      """)
-
-      assert {:error, msg} = Load.file(Path.join(dir, "use.muro"))
-      assert msg =~ "Q-raw is internal to the file that declares its quotient"
-
-      File.write!(Path.join(dir, "ctor.muro"), """
-      import "alg.muro"
-
-      def peekCtor : evidence Q := Q-cls pt-raw
-      """)
-
-      assert {:error, ctor_msg} = Load.file(Path.join(dir, "ctor.muro"))
-      assert ctor_msg =~ "pt-raw is internal to the file that declares its quotient"
-
+      # Importers can use Form A `QN-cls`/`QN-eq`/`QN-ind`/`QN-indPath` and Form B's
+      # public surface (`Two`, `aTwo`, `bTwo`, `abEq`, `Two-rec`, `Two-elimPath`).
       File.write!(Path.join(dir, "ok.muro"), """
-      import "alg.muro"
+      import "base.muro"
       import "std:path.muro"
 
-      def via : evidence Q → Nat :=
-        Q-rec Nat natIsSet 0
+      def okA : evidence QN := QN-cls 0
+      def okAEq : evidence {QN-cls 0 ≡ QN-cls 0 : (_ : I) → QN} := QN-eq 0 0 refl
 
-      def beta : evidence {via pt ≡ 0 : Nat} := refl
+      def via : evidence Two → Nat :=
+        Two-rec Nat natIsSet 0 0 (reflP Nat 0)
+
+      def beta : evidence {via aTwo ≡ 0 : Nat} := refl
+
+      def okLocalShadow : run Nat → Nat := λ (aTwo-raw : Nat) → aTwo-raw
       """)
 
       assert {:ok, _} = Load.file(Path.join(dir, "ok.muro"))
+
+      # Every cross-file reference form to Form B internal names must be rejected
+      # through the normal parser and loader.
+      bypasses = [
+        {"var_type",
+         """
+         import "base.muro"
+         def peek : evidence Π (u : Two-raw) → Two := λ (u : Two-raw) → aTwo
+         """, "Two-raw"},
+        {"var_ctor",
+         """
+         import "base.muro"
+         def peekCtor : evidence {aTwo-raw ≡ aTwo-raw : Nat} := refl
+         """, "aTwo-raw"},
+        {"match_pattern",
+         """
+         import "base.muro"
+         def peek : run Nat :=
+           match mkRaw motive (λ _ → Nat)
+             | aTwo-raw => 0
+             | bTwo-raw => 1
+         """, "aTwo-raw"},
+        {"session_payload",
+         """
+         import "base.muro"
+         session s := send Two-raw end
+         """, "Two-raw"},
+        {"choreography_payload",
+         """
+         import "base.muro"
+         choreography c
+           roles alice, bob
+           alice -> bob : msg Two-raw
+         """, "Two-raw"},
+        {"talk_payload",
+         """
+         import "base.muro"
+         talk t := say alice bob Two-raw over
+         """, "Two-raw"},
+        {"repr_target",
+         """
+         import "base.muro"
+         repr Two-raw := aTwo-raw => "a" | bTwo-raw => "b"
+         """, "Two-raw"},
+        {"repr_nested_ref",
+         """
+         import "base.muro"
+         data Wrap : Type where
+           mkW : Nat → Wrap
+         repr Wrap := map { "v" => Two-raw }
+         """, "Two-raw"},
+        {"repr_else_ctor",
+         """
+         import "base.muro"
+         data Wrap : Type where
+           mkW : Nat → Wrap
+         repr Wrap := integer else aTwo-raw
+         """, "aTwo-raw"},
+        {"conform_put",
+         """
+         import "base.muro"
+         session s := send Nat end
+         conform p : s := put aTwo-raw done
+         """, "aTwo-raw"},
+        {"read_put",
+         """
+         import "base.muro"
+         place home := ambient
+         scheme local := fixed home
+         session s := send Nat end
+         endpoint ep := s at local
+         read stay r : ep at home := put aTwo-raw done
+         """, "aTwo-raw"},
+        {"session_case_arm",
+         """
+         import "base.muro"
+         session s := recv (x : Nat) (case x | aTwo-raw => end)
+         """, "aTwo-raw"},
+        {"conform_match_arm",
+         """
+         import "base.muro"
+         session s := recv Nat end
+         conform p : s := get (x : Nat) (match x | aTwo-raw => done)
+         """, "aTwo-raw"},
+        {"family_key",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         family fam : slot per key of Two-raw
+           aTwo-raw never held
+         """, "Two-raw"},
+        {"prefix_move",
+         """
+         import "base.muro"
+         session s := send Nat end
+         prefix pr : s :=
+           send aTwo-raw
+         """, "aTwo-raw"},
+        {"temporal_forall_and_atom",
+         """
+         import "base.muro"
+         data Rep : Type where
+           repOk : Rep
+         session s-work := send Rep end
+         session s-wait := recv Rep end
+         conform p-work : s-work := put repOk done
+         conform p-wait : s-wait := get (r : Rep) done
+         meet slot : p-wait with p-work buffer 1
+         temporal t : slot := forall (k : Two-raw). always true
+         """, "Two-raw"},
+        {"doc_clause",
+         """
+         import "base.muro"
+         doc Two-raw "doc from importer"
+         """, "Two-raw"},
+        {"form_b_rel",
+         """
+         import "base.muro"
+         def badRel : spec Type := Two-rel
+         """, "Two-rel"},
+        {"form_b_cls",
+         """
+         import "base.muro"
+         def badCls : evidence Two := Two-cls mkRaw
+         """, "Two-cls"},
+        {"form_b_eq",
+         """
+         import "base.muro"
+         def badEq : evidence Nat := (λ (_ : Type) → 0) Two-eq
+         """, "Two-eq"},
+        {"form_b_ind",
+         """
+         import "base.muro"
+         def badInd : evidence Nat := (λ (_ : Type) → 0) Two-ind
+         """, "Two-ind"},
+        {"form_b_indPath",
+         """
+         import "base.muro"
+         def badIndPath : evidence Nat := (λ (_ : Type) → 0) Two-indPath
+         """, "Two-indPath"}
+      ]
+
+      for {label, src, expected_name} <- bypasses do
+        p = Path.join(dir, "bad_#{label}.muro")
+        File.write!(p, src)
+
+        assert {:error, msg} = Load.file(p),
+               "expected #{label} to be refused, got {:ok, _}"
+
+        assert msg =~ "#{expected_name} is internal to the file that declares its quotient",
+               "expected #{label} error to name #{expected_name}, got: #{inspect(msg)}"
+      end
+
+      # Exhaustiveness: unknown declaration kinds or AST forms raise instead of bypassing.
+      hidden = MapSet.new(["Two-raw", "aTwo-raw"])
+
+      assert_raise ArgumentError, ~r/unhandled declaration kind/, fn ->
+        Visibility.check_decl(%{kind: :future_decl, name: "x"}, hidden)
+      end
+
+      assert_raise ArgumentError, ~r/unhandled term/, fn ->
+        Visibility.check_decl(%{name: "x", mode: :run, type: :nat, body: {:future_tm}}, hidden)
+      end
+
+      assert_raise ArgumentError, ~r/unhandled repr shape/, fn ->
+        Visibility.check_decl(%{kind: :repr, name: "Nat", body: {:future_shape}}, hidden)
+      end
+
+      assert_raise ArgumentError, ~r/unhandled session protocol/, fn ->
+        Visibility.check_decl(
+          %{kind: :session, name: "s", params: [], proto: {:future_proto}},
+          hidden
+        )
+      end
+
+      assert_raise ArgumentError, ~r/unhandled choreography node/, fn ->
+        Visibility.check_decl(%{kind: :choreography, name: "c", body: {:future_choreo}}, hidden)
+      end
+
+      assert_raise ArgumentError, ~r/unhandled talk node/, fn ->
+        Visibility.check_decl(%{kind: :talk, name: "t", body: {:future_talk}}, hidden)
+      end
+
+      assert_raise ArgumentError, ~r/unhandled process node/, fn ->
+        Visibility.check_decl(
+          %{kind: :conform, name: "p", session: "s", proc: {:future_proc}},
+          hidden
+        )
+      end
+
+      assert_raise ArgumentError, ~r/unhandled payload type/, fn ->
+        Visibility.check_decl(
+          %{kind: :session, name: "s", params: [], proto: {:send, {:future_pay}, :end}},
+          hidden
+        )
+      end
+
+      assert_raise ArgumentError, ~r/unhandled temporal formula/, fn ->
+        Visibility.check_decl(
+          %{kind: :temporal, name: "t", meeting: "m", formula: {:future_formula}},
+          hidden
+        )
+      end
+
+      assert_raise ArgumentError, ~r/unhandled family hold/, fn ->
+        Visibility.check_decl(
+          %{
+            kind: :family,
+            name: "f",
+            meeting: "m",
+            key: nil,
+            rules: [%{ctor: "a", hold: :future}]
+          },
+          hidden
+        )
+      end
+
+      # Direct `check_book` on a book with no cross-file violations succeeds cleanly.
+      assert :ok = Visibility.check_book(base_book)
     end)
   end
 
@@ -909,170 +1132,7 @@ defmodule Muro.QuotientSugarTest do
     end)
   end
 
-  test "Prelude.for_emit strips Q-raw when mentioned only in erased run positions and retains it when used live" do
-    erased_src = """
-    quotient Bag (B : Type) : Type where
-      nilB  : Bag B
-      consB : B → Bag B → Bag B
-      swapB : Π (x : B) → Π (y : B) → Π (xs : Bag B) →
-              {consB y (consB x xs) ≡ consB x (consB y xs) : Bag B}
-
-    def fEq : run Π (-h : {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → Nat :=
-      λ (-h : {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → 10
-
-    def gEq : run Nat := fEq refl
-
-    def fRaw : run Π (-b : Bag-raw Nat) → Nat :=
-      λ (-b : Bag-raw Nat) → 20
-
-    def gRaw : run Nat := fRaw nilB-raw
-
-    def eq-gEq : evidence {gEq ≡ 10 : Nat} := refl
-    def eq-gRaw : evidence {gRaw ≡ 20 : Nat} := refl
-    """
-
-    with_temp_muro("erased_raw_strip", erased_src, fn path ->
-      assert {:ok, loaded} = Load.file(path)
-      assert Enum.any?(loaded, &(Map.get(&1, :name) == "Bag-raw"))
-
-      emitted_book = Prelude.for_emit(loaded)
-      refute Enum.any?(emitted_book, &(Map.get(&1, :name) == "Bag-raw"))
-
-      assert {:ok, ir_funs} = Muro.IR.elaborate(emitted_book)
-      assert :ok = Muro.IR.Check.check(ir_funs)
-
-      pic = Muro.EmitExamples.picture(path)
-
-      for backend <- [:elixir, :c, :rust, :zig, :js, :go, :lean, :haskell, :mbi, :exunit] do
-        res = Map.fetch!(pic, backend)
-
-        assert is_tuple(res) and elem(res, 0) == :ok,
-               "expected backend #{inspect(backend)} to succeed, got: #{inspect(res)}"
-
-        text = inspect(res)
-        refute text =~ "Bag-raw"
-        refute text =~ "nilB-raw"
-      end
-
-      assert {:ok, cobol_src} = Muro.Emit.Cobol.render(loaded, path)
-      refute cobol_src =~ "Bag-raw"
-      refute cobol_src =~ "nilB-raw"
-
-      assert {:ok, py_src, pyi_src} = Muro.Emit.Python.render(emitted_book, "erased_raw_strip")
-      refute py_src <> "\n" <> pyi_src =~ "Bag-raw"
-
-      assert {:ok, rattle_src} = Muro.Emit.Rattle.render(emitted_book, path)
-      refute rattle_src =~ "Bag-raw"
-
-      assert {:ok, v_src} = Muro.Emit.V.render(loaded, path)
-      refute v_src =~ "Bag-raw"
-
-      assert {:ok, bend_src} = Muro.Emit.Bend.render(loaded, path)
-      refute bend_src =~ "Bag-raw"
-
-      assert {:ok, asm_src} = Muro.Emit.Asm.render(emitted_book, path)
-      refute asm_src =~ "Bag-raw"
-
-      assert {:ok, %{source: pytest_src}} = Muro.emit_pytest(path)
-      refute pytest_src =~ "Bag-raw"
-
-      assert {:ok, %{source: rust_test_src}} = Muro.emit_rust_test(path)
-      refute rust_test_src =~ "Bag-raw"
-
-      assert {:ok, %{source: cs_test_src}} = Muro.emit_csharp_test(path)
-      refute cs_test_src =~ "Bag-raw"
-
-      assert {:ok, %{source: fs_test_src}} = Muro.emit_fsharp_test(path)
-      refute fs_test_src =~ "Bag-raw"
-    end)
-
-    # Monomorphic and parameterized data constructors with erased Q-raw fields also strip Q-raw.
-    erased_wrap_src = """
-    quotient Bag (B : Type) : Type where
-      nilB  : Bag B
-      consB : B → Bag B → Bag B
-
-    data Wrap : Type where
-      mkWrap : Π (-b : Bag-raw Nat) → Nat → Wrap
-
-    def mkW : run Wrap := mkWrap nilB-raw 42
-
-    def gWrap : run Nat :=
-      match mkW motive (λ _ → Nat)
-        | mkWrap _ n => n
-    """
-
-    with_temp_muro("erased_wrap_raw_strip", erased_wrap_src, fn path ->
-      assert {:ok, loaded} = Load.file(path)
-      emitted_book = Prelude.for_emit(loaded)
-      refute Enum.any?(emitted_book, &(Map.get(&1, :name) == "Bag-raw"))
-
-      assert {:ok, cobol_src} = Muro.Emit.Cobol.render(loaded, path)
-      refute cobol_src =~ "Bag-raw"
-      assert {:ok, "42"} = Muro.Run.eval(path, "gWrap", [])
-    end)
-
-    erased_poly_src = """
-    quotient Bag (B : Type) : Type where
-      nilB  : Bag B
-      consB : B → Bag B → Bag B
-
-    data WrapP (A : Type) : Type where
-      mkWrapP : Π (-b : Bag-raw A) → A → WrapP A
-
-    def mkWP : run WrapP Nat := mkWrapP nilB-raw 7
-
-    def gWrapP : run Nat :=
-      match mkWP motive (λ _ → Nat)
-        | mkWrapP _ n => n
-    """
-
-    with_temp_muro("erased_poly_raw_strip", erased_poly_src, fn path ->
-      assert {:ok, loaded} = Load.file(path)
-      emitted_book = Prelude.for_emit(loaded)
-      refute Enum.any?(emitted_book, &(Map.get(&1, :name) == "Bag-raw"))
-
-      for backend <- [:elixir, :c, :rust, :zig, :js, :go, :lean, :haskell] do
-        res = Map.fetch!(Muro.EmitExamples.picture(path), backend)
-        assert is_tuple(res) and elem(res, 0) == :ok
-        refute inspect(res) =~ "Bag-raw"
-      end
-    end)
-
-    # Positive controls: when a `run` truly uses `Q-raw` at runtime (directly, via a live
-    # `spec` alias, or via a live `data` field), `Q-raw` is retained.
-    live_src = """
-    quotient Bag (B : Type) : Type where
-      nilB  : Bag B
-      consB : B → Bag B → Bag B
-
-    def MyRaw : spec Type := Bag-raw Nat
-
-    data BoxRaw : Type where
-      mkBR : MyRaw → BoxRaw
-
-    def rawCount : run MyRaw → Nat :=
-      λ (b : MyRaw) →
-        match b motive (λ _ → Nat)
-          | nilB-raw => 0
-          | consB-raw _ rest => suc (rawCount rest)
-
-    def mkBox : run BoxRaw := mkBR (consB-raw 7 nilB-raw)
-
-    def sampleRaw : run Nat :=
-      match mkBox motive (λ _ → Nat)
-        | mkBR b => rawCount b
-    """
-
-    with_temp_muro("live_raw_keep", live_src, fn path ->
-      assert {:ok, loaded} = Load.file(path)
-      emitted_book = Prelude.for_emit(loaded)
-      assert Enum.any?(emitted_book, &(Map.get(&1, :name) == "Bag-raw"))
-      assert {:ok, "1"} = Muro.Run.eval(path, "sampleRaw", [])
-    end)
-  end
-
-  test "Prelude.for_emit strips Form B raw carrier on quotient_algebra.muro with zero quotient residue" do
+  test "quotient_algebra.muro emits cleanly with zero Form B raw carrier residue across every backend" do
     path = "examples/quotient_algebra.muro"
     {:ok, loaded} = Load.file(path)
 
@@ -1080,37 +1140,69 @@ defmodule Muro.QuotientSugarTest do
     assert Enum.any?(loaded, &(Map.get(&1, :name) == "CMon-raw"))
 
     emitted_book = Prelude.for_emit(loaded)
-    refute Enum.any?(emitted_book, &(Map.get(&1, :name) in ["BagH-raw", "CMon-raw"]))
+    erased = Muro.Grade.erase_book(emitted_book)
 
-    assert {:ok, ir_funs} = Muro.IR.elaborate_file(path)
+    assert {:ok, ir_funs} = Muro.IR.elaborate(erased, refuse_f32: true)
     assert :ok = Muro.IR.Check.check(ir_funs)
+    pruned = QuotientRaw.prune(erased, funs: ir_funs)
+    refute Enum.any?(pruned, &(Map.get(&1, :name) in ["BagH-raw", "CMon-raw"]))
 
     pic = Muro.EmitExamples.picture(path)
 
-    for backend <- [:elixir, :c, :rust, :zig, :js, :go, :lean, :haskell, :mbi, :exunit] do
+    for backend <- [
+          :elixir,
+          :c,
+          :rust,
+          :zig,
+          :asm,
+          :js,
+          :go,
+          :lean,
+          :haskell,
+          :otp,
+          :node,
+          :mbi,
+          :exunit,
+          :wgsl
+        ] do
       res = Map.fetch!(pic, backend)
 
       assert is_tuple(res) and elem(res, 0) == :ok,
              "expected backend #{inspect(backend)} to succeed, got: #{inspect(res)}"
 
-      text = inspect(res)
-      refute text =~ "BagH-raw"
-      refute text =~ "CMon-raw"
-      refute text =~ "nilB-raw"
-      refute text =~ "zeroM-raw"
+      text = flatten_output(res)
+      refute text =~ "BagH-raw", "unexpected BagH-raw in #{backend}"
+      refute text =~ "CMon-raw", "unexpected CMon-raw in #{backend}"
+      refute text =~ "nilB-raw", "unexpected nilB-raw in #{backend}"
+      refute text =~ "zeroM-raw", "unexpected zeroM-raw in #{backend}"
     end
 
-    assert {:ok, py_src, pyi_src} = Muro.Emit.Python.render(emitted_book, "quotient_algebra")
-    py_text = py_src <> "\n" <> pyi_src
-    refute py_text =~ "BagH-raw"
-    refute py_text =~ "CMon-raw"
+    for {label, res} <- [
+          {:python, Muro.Emit.Python.render(erased, "quotient_algebra")},
+          {:rattle, Muro.Emit.Rattle.render(erased, "quotient_algebra")},
+          {:v, Muro.Emit.V.render(erased, path)},
+          {:bend, Muro.Emit.Bend.render(emitted_book, path)},
+          {:cobol, Muro.Emit.Cobol.render(erased, path)},
+          {:haskell_linear, Muro.Emit.Haskell.render(emitted_book, path, linear: true)},
+          {:pytest, Muro.emit_pytest(path)},
+          {:rust_test, Muro.emit_rust_test(path)},
+          {:csharp_test, Muro.emit_csharp_test(path)},
+          {:fsharp_test, Muro.emit_fsharp_test(path)}
+        ] do
+      assert is_tuple(res) and elem(res, 0) == :ok,
+             "expected #{label} to succeed, got: #{inspect(res)}"
 
-    assert {:ok, cobol_src} = Muro.Emit.Cobol.render(loaded, path)
-    refute cobol_src =~ "BagH-raw"
-    refute cobol_src =~ "CMon-raw"
+      text = flatten_output(res)
+      refute text =~ "BagH-raw", "unexpected BagH-raw in #{label}"
+      refute text =~ "CMon-raw", "unexpected CMon-raw in #{label}"
+      refute text =~ "BagHzdraw", "unexpected BagHzdraw in #{label}"
+      refute text =~ "CMonzdraw", "unexpected CMonzdraw in #{label}"
+    end
+
+    assert {:ok, "12"} = Muro.Run.eval(path, "batchSum", ["3", "4", "5"])
   end
 
-  test "Prelude.for_emit systematically retains needed Q-raw and drops erased Q-raw across declaration, alias, data, param, quantity, protocol, and import kinds" do
+  test "per-backend QuotientRaw pruning strips erased Q-raw and retains live Q-raw across data, param, alias, protocol, repr, and import kinds" do
     bag = """
     quotient Bag (B : Type) : Type where
       nilB  : Bag B
@@ -1126,159 +1218,227 @@ defmodule Muro.QuotientSugarTest do
       abEq : {aTwo ≡ bTwo : Two}
     """
 
-    # 1. Data types with erased type parameters (-A : Type), phantom type params,
-    #    multi-quantity type params, erased data fields, unboxed data, and value vs Type indices.
+    # 1. Erased run positions and erased data fields drop Q-raw across backends.
+    for {label, src, eval_fn, expected_val} <- [
+          {"erased_raw_strip",
+           bag <>
+             """
+             def fEq : run Π (-h : {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → Nat :=
+               λ (-h : {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → 10
+             def gEq : run Nat := fEq refl
+             def fRaw : run Π (-b : Bag-raw Nat) → Nat := λ (-b : Bag-raw Nat) → 20
+             def gRaw : run Nat := fRaw nilB-raw
+             def eq-gEq : evidence {gEq ≡ 10 : Nat} := refl
+             def eq-gRaw : evidence {gRaw ≡ 20 : Nat} := refl
+             """, "gRaw", "20"},
+          {"erased_wrap_raw_strip",
+           bag <>
+             """
+             data Wrap : Type where
+               mkWrap : Π (-b : Bag-raw Nat) → Nat → Wrap
+             def mkW : run Wrap := mkWrap nilB-raw 42
+             def gWrap : run Nat := match mkW motive (λ _ → Nat) | mkWrap _ n => n
+             """, "gWrap", "42"},
+          {"erased_poly_raw_strip",
+           bag <>
+             """
+             data WrapP (A : Type) : Type where
+               mkWrapP : Π (-b : Bag-raw A) → A → WrapP A
+             def mkWP : run WrapP Nat := mkWrapP nilB-raw 7
+             def gWrapP : run Nat := match mkWP motive (λ _ → Nat) | mkWrapP _ n => n
+             """, "gWrapP", "7"},
+          {"erased_field_box_and_unboxed_drop",
+           bag <>
+             """
+             data Box (-A : Type) : Type where
+               mkBox : A → Box A
+             data WrapE : Type where
+               mkWE : Π (-b : Box (Bag-raw Nat)) → Nat → WrapE
+             unboxed data WordWrap : Type where
+               mkWW : Π (-b : Bag-raw Nat) → U32 → WordWrap
+             def mkW : run WrapE := mkWE (mkBox nilB-raw) 7
+             def unW : run Nat := match mkW motive (λ _ → Nat) | mkWE _ n => n
+             def mkU : run WordWrap := mkWW nilB-raw (toU32 3)
+             """, "unW", "7"},
+          {"data_value_index_drop",
+           bag <>
+             """
+             data Idx : Bag-raw Nat → Type where
+               mkIdx : Idx nilB-raw
+             data IdxE : Π (-b : Bag-raw Nat) → Type where
+               mkIdxE : IdxE nilB-raw
+             def f1 : run Idx nilB-raw → Nat :=
+               λ (v : Idx nilB-raw) →
+                 match v motive (λ (b : Bag-raw Nat) → λ (_ : Idx b) → Nat)
+                   | mkIdx => 1
+             def f2 : run IdxE nilB-raw → Nat :=
+               λ (v : IdxE nilB-raw) →
+                 match v motive (λ (-b : Bag-raw Nat) → λ (_ : IdxE b) → Nat)
+                   | mkIdxE => 2
+             def g : run Nat := plus (f1 mkIdx) (f2 mkIdxE)
+             """, "g", "3"},
+          {"quantity_grade0_proof_type_drop",
+           bag <>
+             """
+             def f : run Π (h : (0, ω) {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → Nat :=
+               λ (h : (0, ω) {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → 5
+             def g : run Nat := f refl
+             """, "g", "5"},
+          {"poly_run_erased_type_arg_quot_drop",
+           bag <>
+             """
+             def tag : run Π (-A : Type) → Nat := λ (-A : Type) → 42
+             def useQuot : run Nat := tag (Bag Nat)
+             """, "useQuot", "42"},
+          {"closed_aliases_and_beta_drop",
+           bag <>
+             """
+             def K : spec Π (-A : Type) → Π (-B : Type) → Type := λ (-A : Type) → λ (-B : Type) → B
+             def ViaDrop : spec Type := (λ (-A : Type) → Nat) (Bag-raw Nat)
+             def Choose : spec Nat → Type :=
+               λ (n : Nat) → match n motive (λ _ → Type) | 0 => Bag-raw Nat | suc _ => Nat
+             def fK : run K (Bag-raw Nat) Nat := 5
+             def fV : run ViaDrop → Nat := λ (x : ViaDrop) → x
+             def fC : run Choose 1 := 9
+             def g : run Nat := fV 1
+             """, "g", "1"}
+        ] do
+      with_temp_muro(label, src, fn path ->
+        assert {:ok, loaded} = Load.file(path)
+        emitted = Prelude.for_emit(loaded)
+        erased = Muro.Grade.erase_book(emitted)
+        assert {:ok, ^expected_val} = Muro.Run.eval(path, eval_fn, [])
+
+        # Bend (which respects `(0, ω)` kernel erasure) and JS/Haskell/Go/Rust/C all drop Bag-raw
+        # when the book is within their fragments.
+        if label != "quantity_grade0_proof_type_drop" do
+          assert {:ok, mjs, dts} = Muro.Emit.JS.render(erased, label, path: path)
+          refute mjs <> "\n" <> dts =~ "Bag_raw"
+          refute mjs <> "\n" <> dts =~ "Bag-raw"
+        end
+
+        if label in [
+             "erased_raw_strip",
+             "erased_wrap_raw_strip",
+             "quantity_grade0_proof_type_drop"
+           ] do
+          assert {:ok, bend_src} = Muro.Emit.Bend.render(emitted, path)
+          refute bend_src =~ "Bagzdraw"
+        end
+
+        if label == "poly_run_erased_type_arg_quot_drop" do
+          assert {:ok, rs_src} = Muro.Emit.Rust.render(erased, label)
+          refute rs_src =~ "Bagzdraw"
+
+          assert {:ok, c_h, c_c} =
+                   Muro.Emit.C.render(erased, label, path: path)
+                   |> then(fn {:ok, {h, c}} -> {:ok, h, c} end)
+
+          refute c_h <> "\n" <> c_c =~ "Bag_raw"
+        end
+
+        if label in ["erased_raw_strip", "erased_wrap_raw_strip"] do
+          assert {:ok, cobol_src} = Muro.Emit.Cobol.render(erased, path)
+          refute cobol_src =~ "Bag-raw"
+        end
+      end)
+    end
+
+    # 2. Live Q-raw uses (direct, spec alias, erased type params, type index, Bend type arg,
+    #    transitive Form B, repr, session, choreography, talk, family) retain Q-raw.
     with_temp_muro(
-      "erased_tparam_wrap",
+      "live_raw_keep",
+      bag <>
+        """
+        def MyRaw : spec Type := Bag-raw Nat
+
+        data BoxRaw : Type where
+          mkBR : MyRaw → BoxRaw
+
+        def rawCount : run MyRaw → Nat :=
+          λ (b : MyRaw) →
+            match b motive (λ _ → Nat)
+              | nilB-raw => 0
+              | consB-raw _ rest => suc (rawCount rest)
+
+        def mkBox : run BoxRaw := mkBR (consB-raw 7 nilB-raw)
+
+        def sampleRaw : run Nat :=
+          match mkBox motive (λ _ → Nat)
+            | mkBR b => rawCount b
+        """,
+      fn path ->
+        assert {:ok, loaded} = Load.file(path)
+        erased = loaded |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        assert {:ok, "1"} = Muro.Run.eval(path, "sampleRaw", [])
+        pruned = QuotientRaw.prune(erased, funs: [])
+        assert Enum.any?(pruned, &(Map.get(&1, :name) == "Bag-raw"))
+      end
+    )
+
+    with_temp_muro(
+      "live_raw_direct_all_backends",
+      bag <>
+        """
+        def rawCount : run Bag-raw Nat → Nat :=
+          λ (b : Bag-raw Nat) →
+            match b motive (λ _ → Nat)
+              | nilB-raw => 0
+              | consB-raw _ rest => suc (rawCount rest)
+
+        def sampleRaw : run Nat := rawCount (consB-raw 7 nilB-raw)
+        def eqSample : evidence {sampleRaw ≡ 1 : Nat} := refl
+        """,
+      fn path ->
+        assert {:ok, "1"} = Muro.Run.eval(path, "sampleRaw", [])
+        res = run_all_backends(path, "live_raw_direct_all_backends")
+
+        for bk <- [
+              :elixir,
+              :c,
+              :rust,
+              :rattle,
+              :zig,
+              :js,
+              :python,
+              :go,
+              :lean,
+              :haskell,
+              :haskell_linear,
+              :v,
+              :bend
+            ] do
+          assert elem(res[bk], 0) == :ok, "expected #{bk} ok, got #{inspect(res[bk])}"
+        end
+
+        for bk <- [:c, :rust, :rattle, :zig, :js, :go, :lean, :haskell, :v, :bend] do
+          text = flatten_output(res[bk])
+
+          assert String.contains?(text, "Bag") and
+                   (String.contains?(text, "raw") or String.contains?(text, "Raw")),
+                 "expected #{bk} to emit Bag-raw"
+        end
+
+        for bk <- [:exunit, :pytest, :rust_test, :csharp_test, :fsharp_test] do
+          assert {:ok, %{tests: 1, skips: []}} = res[bk]
+        end
+      end
+    )
+
+    with_temp_muro(
+      "erased_tparam_idbox_and_type_index_keep",
       bag <>
         """
         data Box (-A : Type) : Type where
           mkBox : A → Box A
 
-        data Wrap : Type where
-          mkW : Box (Bag-raw Nat) → Wrap
-
-        def unWrap : run Wrap → Nat :=
-          λ (w : Wrap) → match w motive (λ _ → Nat) | mkW _ => 1
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        erased = Muro.Grade.erase_book(emitted)
-
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-        assert {:ok, _} = Muro.Emit.Lean.render(book, path)
-        assert {:ok, _} = Muro.Emit.Bend.render(book, path)
-        assert {:ok, _} = Muro.Emit.Go.render(erased, path)
-        assert {:ok, _} = Muro.Emit.V.render(book, path)
-        assert {:ok, _} = Muro.Emit.Rust.render(erased, "erased_tparam_wrap")
-      end
-    )
-
-    with_temp_muro(
-      "erased_tparam_idbox",
-      bag <>
-        """
-        data Box (-A : Type) : Type where
-          mkBox : A → Box A
-
-        def idBox : run Box (Bag-raw Nat) → Box (Bag-raw Nat) :=
-          λ (b : Box (Bag-raw Nat)) → b
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        erased = Muro.Grade.erase_book(emitted)
-
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-        assert {:ok, _} = Muro.Emit.Lean.render(book, path)
-        assert {:ok, _} = Muro.Emit.Bend.render(book, path)
-        assert {:ok, go_src} = Muro.Emit.Go.render(erased, path)
-        assert go_src =~ "func IdBox(b Box[BagRaw[MuroNat]]) (Box[BagRaw[MuroNat]], error)"
-        assert {:ok, v_src} = Muro.Emit.V.render(book, path)
-        assert v_src =~ "pub fn id_box(b Box[Bagzdraw[u64]]) Box[Bagzdraw[u64]]"
-      end
-    )
-
-    with_temp_muro(
-      "phantom_and_multi_tparam",
-      bag <>
-        """
-        data Phantom (-A : Type) : Type where
-          mkP : Nat → Phantom A
-
-        data Multi (-A : Type) (B : Type) (%1 C : Type) (D : (0, ω) Type) : Type where
-          mkM : A → B → C → D → Multi A B C D
-
-        def useP : run Phantom (Bag-raw Nat) → Nat :=
-          λ (p : Phantom (Bag-raw Nat)) → match p motive (λ _ → Nat) | mkP n => n
-
-        def useM : run Multi (Bag-raw Nat) Nat Nat Nat → Nat :=
-          λ (m : Multi (Bag-raw Nat) Nat Nat Nat) → match m motive (λ _ → Nat) | mkM _ n _ _ => n
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-        assert {:ok, _} = Muro.Emit.Lean.render(book, path)
-        assert {:ok, _} = Muro.Emit.Bend.render(book, path)
-      end
-    )
-
-    with_temp_muro(
-      "erased_field_box_and_unboxed_drop",
-      bag <>
-        """
-        data Box (-A : Type) : Type where
-          mkBox : A → Box A
-
-        data WrapE : Type where
-          mkWE : Π (-b : Box (Bag-raw Nat)) → Nat → WrapE
-
-        unboxed data WordWrap : Type where
-          mkWW : Π (-b : Bag-raw Nat) → U32 → WordWrap
-
-        def mkW : run WrapE := mkWE (mkBox nilB-raw) 7
-        def unW : run Nat := match mkW motive (λ _ → Nat) | mkWE _ n => n
-        def mkU : run WordWrap := mkWW nilB-raw (toU32 3)
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        erased = Muro.Grade.erase_book(emitted)
-        assert {:ok, hs} = Muro.Emit.Haskell.render(book, path)
-        refute hs =~ "BagRaw"
-        assert {:ok, go} = Muro.Emit.Go.render(erased, path)
-        refute go =~ "BagRaw"
-        assert {:ok, rust} = Muro.Emit.Rust.render(erased, "erased_field_box")
-        refute rust =~ "Bag_raw"
-      end
-    )
-
-    with_temp_muro(
-      "data_value_index_drop",
-      bag <>
-        """
-        data Idx : Bag-raw Nat → Type where
-          mkIdx : Idx nilB-raw
-
-        data IdxE : Π (-b : Bag-raw Nat) → Type where
-          mkIdxE : IdxE nilB-raw
-
-        def f1 : run Idx nilB-raw → Nat :=
-          λ (v : Idx nilB-raw) →
-            match v motive (λ (b : Bag-raw Nat) → λ (_ : Idx b) → Nat)
-              | mkIdx => 1
-
-        def f2 : run IdxE nilB-raw → Nat :=
-          λ (v : IdxE nilB-raw) →
-            match v motive (λ (-b : Bag-raw Nat) → λ (_ : IdxE b) → Nat)
-              | mkIdxE => 2
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        erased = Muro.Grade.erase_book(emitted)
-        assert {:ok, mjs, dts} = Muro.Emit.JS.render(erased, "data_value_index_drop")
-        refute mjs <> dts =~ "Bag_raw"
-        assert {:ok, hs} = Muro.Emit.Haskell.render(book, path)
-        refute hs =~ "BagRaw"
-      end
-    )
-
-    with_temp_muro(
-      "data_type_index_keep",
-      bag <>
-        """
         data TIdx : Type → Type where
           mkT : TIdx (Bag-raw Nat)
 
-        def f : run TIdx (Bag-raw Nat) → Nat :=
+        def idBox : run Box (Bag-raw Nat) → Box (Bag-raw Nat) :=
+          λ (b : Box (Bag-raw Nat)) → b
+
+        def useTIdx : run TIdx (Bag-raw Nat) → Nat :=
           λ (v : TIdx (Bag-raw Nat)) →
             match v motive (λ (A : Type) → λ (_ : TIdx A) → Nat)
               | mkT => 1
@@ -1286,314 +1446,56 @@ defmodule Muro.QuotientSugarTest do
       fn path ->
         assert {:ok, book} = Load.file(path)
         emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        assert {:ok, _} = Muro.Emit.Lean.render(book, path)
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-        assert {:ok, _} = Muro.Emit.Bend.render(book, path)
-      end
-    )
-
-    # 2. Params (`param ... : run`, `: spec`, `: evidence`), including rust-test emission.
-    with_temp_muro(
-      "param_run_keep_rust_test",
-      two <>
-        """
-        param extTag : run Two-raw → Nat
-        param ax : evidence {extTag aTwo-raw ≡ 0 : Nat}
-        def eq1 : evidence {extTag aTwo-raw ≡ 0 : Nat} := ax
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path, params: :open)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-
-        assert {:ok, %{tests: 1, skips: [], source: rs_test}} = Muro.emit_rust_test(path)
-        assert rs_test =~ "extTag("
-        assert rs_test =~ "aTwozdraw()"
-        assert {:ok, %{tests: 1, skips: []}} = Muro.emit_exunit(path, ParamRunKeepTest)
-        assert {:ok, %{tests: 1, skips: []}} = Muro.emit_pytest(path)
-      end
-    )
-
-    with_temp_muro(
-      "param_erased_spec_evid_drop",
-      two <>
-        """
-        param extErased : run Π (-x : Two-raw) → Nat
-        param SpecP : spec Two-raw → Type
-        param EvP : evidence {aTwo-raw ≡ aTwo-raw : Two-raw}
-        def g : run Nat := extErased aTwo-raw
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path, params: :open)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-      end
-    )
-
-    # 3. Aliases: nullary, nested, parameterized, curried codomain, beta-redexes,
-    #    live Id vs dropping K, closed vs open/recursive type-level match, higher-order locals.
-    for {label, extra} <- [
-          {"nullary_erased_pi_alias",
-           """
-           def ErasedFn : spec Type := Π (-x : Bag-raw Nat) → Nat
-           def f : run ErasedFn := λ (-x : Bag-raw Nat) → 5
-           def g : run Nat := f nilB-raw
-           """},
-          {"nested_erased_pi_alias",
-           """
-           def A1 : spec Type := Π (-x : Bag-raw Nat) → Nat
-           def A2 : spec Type := A1
-           def f : run A2 := λ (-x : Bag-raw Nat) → 5
-           def g : run Nat := f nilB-raw
-           """},
-          {"param_erased_pi_alias",
-           """
-           def Ignorer : spec Π (-A : Type) → Type := λ (-A : Type) → Π (-x : A) → Nat
-           def f : run Ignorer (Bag-raw Nat) := λ (-x : Bag-raw Nat) → 5
-           def g : run Nat := f nilB-raw
-           """},
-          {"curried_codomain_alias",
-           """
-           def Inner : spec Type := Π (-x : Bag-raw Nat) → Nat
-           def Outer : spec Type := Nat → Inner
-           def f : run Outer := λ (n : Nat) → λ (-x : Bag-raw Nat) → n
-           def g : run Nat := f 5 nilB-raw
-           """},
-          {"ho_box_and_pair_erased_fn_drop",
-           """
-           def ErasedFn : spec Type := Π (-x : Bag-raw Nat) → Nat
-           data Box (A : Type) : Type where
-             mkBox : A → Box A
-           def boxF : run Box ErasedFn := mkBox (λ (-x : Bag-raw Nat) → 5)
-           def useBox : run Nat := match boxF motive (λ _ → Nat) | mkBox h => h nilB-raw
-           def p : run ErasedFn × Nat := (λ (-x : Bag-raw Nat) → 5, 1)
-           def useP : run Nat := let (h, n) = p in plus (h nilB-raw) n
-           """}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to drop Bag-raw"
-
-        assert {:error, "c:unsupported" <> _} =
-                 Muro.Emit.JS.render(Muro.Grade.erase_book(emitted), label)
-      end)
-    end
-
-    for {label, extra} <- [
-          {"const_k_alias_drop",
-           """
-           def K : spec Π (-A : Type) → Π (-B : Type) → Type := λ (-A : Type) → λ (-B : Type) → B
-           def f : run K (Bag-raw Nat) Nat := 5
-           """},
-          {"beta_redex_drop",
-           """
-           def ViaDrop : spec Type := (λ (-A : Type) → Nat) (Bag-raw Nat)
-           def f : run ViaDrop → Nat := λ (x : ViaDrop) → x
-           """},
-          {"closed_match_alias_drop",
-           """
-           def Choose : spec Nat → Type :=
-             λ (n : Nat) → match n motive (λ _ → Type) | 0 => Bag-raw Nat | suc _ => Nat
-           def f : run Choose 1 := 5
-           """}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to drop Bag-raw"
-
-        assert {:ok, mjs, dts} = Muro.Emit.JS.render(Muro.Grade.erase_book(emitted), label)
-        refute mjs <> dts =~ "Bag-raw"
-        refute mjs <> dts =~ "Bag_raw"
-        refute mjs <> dts =~ "nilB-raw"
-      end)
-    end
-
-    for {label, extra} <- [
-          {"id_erased_param_alias_keep",
-           """
-           def Id : spec Π (-A : Type) → Type := λ (-A : Type) → A
-           def mk : run Id (Bag-raw Nat) := nilB-raw
-           """},
-          {"k_second_param_alias_keep",
-           """
-           def K : spec Π (-A : Type) → Π (-B : Type) → Type := λ (-A : Type) → λ (-B : Type) → B
-           def mk : run K Nat (Bag-raw Nat) := nilB-raw
-           """},
-          {"beta_redex_keep",
-           """
-           def Via : spec Type := (λ (-A : Type) → A) (Bag-raw Nat)
-           def f : run Via → Via := λ (x : Via) → x
-           """},
-          {"open_rec_match_alias_keep",
-           """
-           def RecTy : spec Nat → Type :=
-             λ (n : Nat) → match n motive (λ _ → Type) | 0 => Bag-raw Nat | suc k => RecTy k
-           param ext : run Π (n : Nat) → RecTy n → Nat
-           """}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        opts = if String.contains?(extra, "param "), do: [params: :open], else: []
-        assert {:ok, book} = Load.file(path, opts)
-        emitted = Prelude.for_emit(book)
-
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to retain Bag-raw"
-      end)
-    end
-
-    # 4. Quantities (`affine`, `+`, `%1`, `(0, ω)`, `([0, 0], ω)`), polymorphic `-A : Type` args,
-    #    `run internal`, and `axiom`/`spec`/`evidence` declarations.
-    with_temp_muro(
-      "quantities_grade0_live_keep",
-      bag <>
-        """
-        def f0 : run Π (b : (0, ω) Bag-raw Nat) → Nat := λ (b : (0, ω) Bag-raw Nat) → 5
-        def f00 : run Π (b : ([0, 0], ω) Bag-raw Nat) → Nat := λ (b : ([0, 0], ω) Bag-raw Nat) → 6
-        def flin : run Π (%1 b : Bag-raw Nat) → Nat :=
-          λ (%1 b : Bag-raw Nat) → match b motive (λ _ → Nat) | nilB-raw => 0 | consB-raw _ _ => 1
-        def freuse : run Π (+b : Bag-raw Nat) → Nat :=
-          λ (+b : Bag-raw Nat) → match b motive (λ _ → Nat) | nilB-raw => 0 | consB-raw _ _ => 1
-        def g : run Nat := plus (f0 nilB-raw) (f00 nilB-raw)
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
         erased = Muro.Grade.erase_book(emitted)
-
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path, linear: true)
-        assert {:ok, _} = Muro.Emit.Lean.render(book, path)
-        assert {:ok, _} = Muro.Emit.Bend.render(book, path)
-        assert {:ok, _} = Muro.Emit.Go.render(erased, path)
-        assert {:ok, _} = Muro.Emit.V.render(book, path)
-        assert {:ok, _} = Muro.Emit.Rust.render(erased, "quantities_grade0_live_keep")
-        assert {:ok, _, _} = Muro.Emit.JS.render(erased, "quantities_grade0_live_keep")
-        assert {:ok, "11"} = Muro.Run.eval(path, "g", [])
+        assert {:ok, hs} = Muro.Emit.Haskell.render(erased, path)
+        assert hs =~ "Bagzdraw"
+        assert {:ok, lean} = Muro.Emit.Lean.render(erased, path)
+        assert lean =~ "«Bag-raw»"
+        assert {:ok, bend} = Muro.Emit.Bend.render(emitted, path)
+        assert bend =~ "Bagzdraw"
+        assert {:ok, go_src} = Muro.Emit.Go.render(erased, path)
+        assert go_src =~ "func IdBox(b Box[BagRaw[MuroNat]]) (Box[BagRaw[MuroNat]], error)"
+        assert {:ok, v_src} = Muro.Emit.V.render(erased, path)
+        assert v_src =~ "pub fn id_box(b Box[Bagzdraw[u64]]) Box[Bagzdraw[u64]]"
       end
     )
 
     with_temp_muro(
-      "quantity_grade0_proof_type_drop",
-      bag <>
-        """
-        def f : run Π (h : (0, ω) {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → Nat :=
-          λ (h : (0, ω) {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → 5
-        def g : run Nat := f refl
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        assert {:ok, "5"} = Muro.Run.eval(path, "g", [])
-      end
-    )
-
-    with_temp_muro(
-      "poly_run_erased_type_arg_raw_vs_quot",
+      "poly_run_erased_type_arg_raw_keep_in_bend",
       bag <>
         """
         def tag : run Π (-A : Type) → Nat := λ (-A : Type) → 42
+        def tag0 : run Π (A : (0, ω) Type) → Nat := λ (A : (0, ω) Type) → 42
         def useRaw : run Nat := tag (Bag-raw Nat)
+        def useProd : run Nat := tag0 (Bag-raw Nat × Nat)
         """,
       fn path ->
         assert {:ok, book} = Load.file(path)
         emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        assert {:ok, bend_src} = Muro.Emit.Bend.render(book, path)
+        assert {:ok, bend_src} = Muro.Emit.Bend.render(emitted, path)
         assert bend_src =~ "tag(Bagzdraw<Nat>)"
+        assert bend_src =~ "Bagzdraw<Nat>"
+        assert {:ok, "42"} = Muro.Run.eval(path, "useRaw", [])
+        assert {:error, "evaluation failed: erased term"} = Muro.Run.eval(path, "useProd", [])
       end
     )
 
     with_temp_muro(
-      "poly_run_erased_type_arg_quot_drop",
-      bag <>
-        """
-        def tag : run Π (-A : Type) → Nat := λ (-A : Type) → 42
-        def useQuot : run Nat := tag (Bag Nat)
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-      end
-    )
-
-    with_temp_muro(
-      "run_internal_and_axiom_only",
+      "formB_transitive_live_vs_erased",
       two <>
         """
-        axiom ax : evidence {aTwo-raw ≡ bTwo-raw : Two-raw}
-        def helper : run internal Π (-t : Two-raw) → Nat := λ (-t : Two-raw) → 3
-        def top : run Nat := helper aTwo-raw
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-      end
-    )
+        quotient OuterLive : Type where
+          mkOutL : Two-raw → OuterLive
 
-    with_temp_muro(
-      "run_internal_live_keep",
-      two <>
-        """
-        def helper : run internal Two-raw → Nat :=
-          λ (t : Two-raw) → match t motive (λ _ → Nat) | aTwo-raw => 0 | bTwo-raw => 1
-        def top : run Nat := helper aTwo-raw
+        def fL : run OuterLive-raw → Nat :=
+          λ (o : OuterLive-raw) → match o motive (λ _ → Nat) | mkOutL-raw _ => 1
         """,
       fn path ->
         assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-        assert {:ok, _} = Muro.Emit.Lean.render(book, path)
-        assert {:ok, _} = Muro.Emit.Bend.render(book, path)
-      end
-    )
-
-    # 5. Quotients of both forms (Form A over Form B, Form B transitive live & erased).
-    with_temp_muro(
-      "formA_over_formB_drop",
-      two <>
-        """
-        def Same : spec Two-raw → Two-raw → Type := λ (x : Two-raw) → λ (y : Two-raw) → {x ≡ y : Two-raw}
-        quotient Q2 := Two-raw / Same
-        def f : run Π (-q : Q2) → Nat := λ (-q : Q2) → 9
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-      end
-    )
-
-    with_temp_muro(
-      "formB_transitive_live_keep",
-      two <>
-        """
-        quotient Outer : Type where
-          mkOut : Two-raw → Outer
-        def f : run Outer-raw → Nat :=
-          λ (o : Outer-raw) → match o motive (λ _ → Nat) | mkOut-raw _ => 1
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Outer-raw"))
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-        assert {:ok, _} = Muro.Emit.Lean.render(book, path)
-        assert {:ok, _} = Muro.Emit.Bend.render(book, path)
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        assert {:ok, hs} = Muro.Emit.Haskell.render(erased, path)
+        assert hs =~ "OuterLivezdraw"
+        assert hs =~ "Twozdraw"
       end
     )
 
@@ -1601,198 +1503,110 @@ defmodule Muro.QuotientSugarTest do
       "formB_transitive_erased_inner_drop",
       two <>
         """
-        quotient Outer : Type where
-          mkOut : Π (-x : Two-raw) → Nat → Outer
-        def f : run Outer-raw → Nat :=
-          λ (o : Outer-raw) → match o motive (λ _ → Nat) | mkOut-raw _ n => n
+        quotient OuterErased : Type where
+          mkOutE : Π (-x : Two-raw) → Nat → OuterErased
+
+        def fE : run OuterErased-raw → Nat :=
+          λ (o : OuterErased-raw) → match o motive (λ _ → Nat) | mkOutE-raw _ n => n
         """,
       fn path ->
         assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Outer-raw"))
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        assert {:ok, hs} = Muro.Emit.Haskell.render(book, path)
-        refute hs =~ "TwoRaw"
-        assert {:ok, _} = Muro.Emit.Lean.render(book, path)
-        assert {:ok, _} = Muro.Emit.Bend.render(book, path)
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        assert {:ok, hs} = Muro.Emit.Haskell.render(erased, path)
+        assert hs =~ "OuterErasedzdraw"
+        refute hs =~ "Twozdraw"
       end
     )
 
-    # 6. Protocols (`repr`, `session`) referencing vs not referencing `Q-raw`.
-    with_temp_muro(
-      "repr_keep_and_literal_drop",
-      two <>
-        """
-        repr Two-raw := aTwo-raw => "a"
-                      | bTwo-raw => "b"
-        def ok : run Nat := 1
-        """,
-      fn path ->
+    # 3. Protocols, repr, family, and non-payload name collisions.
+    for {label, extra, expect_kept?} <- [
+          {"repr_keep",
+           """
+           repr Two-raw := aTwo-raw => "a" | bTwo-raw => "b"
+           def ok : run Nat := 1
+           """, true},
+          {"repr_string_and_atom_collision_drop",
+           """
+           data Flag : Type where
+             onF : Flag
+             offF : Flag
+           repr Flag := onF => "Two-raw" | offF => "other"
+           def ok : run Nat := 1
+           """, false},
+          {"session_keep",
+           """
+           session Ping := send Two-raw end
+           def ok : run Nat := 1
+           """, true},
+          {"session_drop",
+           """
+           session Ping := send Nat end
+           def ok : run Nat := 1
+           """, false},
+          {"choreography_keep",
+           """
+           choreography send-two
+             roles a, b
+             a -> b : msg Two-raw
+           def ok : run Nat := 1
+           """, true},
+          {"choreography_label_role_choice_collision_drop",
+           """
+           choreography c_label
+             roles aTwo-raw, b
+             aTwo-raw -> b : Two-raw { aTwo-raw : Nat }
+           def ok : run Nat := 1
+           """, false},
+          {"family_key_keep",
+           """
+           data Rep : Type where
+             repOk : Rep
+           session s-work := send Rep end
+           session s-wait := recv Rep end
+           conform p-work : s-work := put repOk done
+           conform p-wait : s-wait := get (r : Rep) done
+           meet slot : p-wait with p-work buffer 1
+           family fam : slot per key of Two-raw
+             aTwo-raw never held
+             bTwo-raw held until aTwo-raw resolved
+           def ok : run Nat := 1
+           """, true},
+          {"family_once_collision_drop",
+           """
+           data Step : Type where
+             stepA : Step
+           data Rep : Type where
+             repOk : Rep
+           session s-work := send Rep end
+           session s-wait := recv Rep end
+           conform p-work : s-work := put repOk done
+           conform p-wait : s-wait := get (r : Rep) done
+           meet slot : p-wait with p-work buffer 1
+           family fam : slot per key of Step
+             stepA never held
+             aTwo-raw once, held until stepA resolved for every key
+           def ok : run Nat := 1
+           """, false}
+        ] do
+      with_temp_muro(label, two <> extra, fn path ->
         assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        erased = Muro.Grade.erase_book(emitted)
-        assert Muro.Emit.emit_module(ReprTwoRawTestMod, erased) =~ "def decode_two_raw"
-        assert {:ok, _, _} = Muro.Emit.JS.render(erased, "repr_keep")
-        assert {:ok, _} = Muro.Emit.Go.render(erased, path)
-      end
-    )
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        {:ok, funs} = Muro.IR.elaborate(erased, refuse_f32: true)
+        pruned = QuotientRaw.prune(erased, funs: funs)
+        kept? = Enum.any?(pruned, &(Map.get(&1, :name) == "Two-raw"))
 
-    with_temp_muro(
-      "repr_string_literal_does_not_retain",
-      two <>
-        """
-        data Flag : Type where
-          onF : Flag
-          offF : Flag
+        assert kept? == expect_kept?,
+               "expected #{label} kept=#{expect_kept?}, got #{kept?}"
 
-        repr Flag := onF => "Two-raw"
-                   | offF => "other"
-
-        def ok : run Nat := 1
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-      end
-    )
-
-    with_temp_muro(
-      "session_keep",
-      two <>
-        """
-        session Ping := send Two-raw end
-        def ok : run Nat := 1
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        erased = Muro.Grade.erase_book(emitted)
-        assert {:ok, _} = Muro.Emit.Go.render(erased, path)
-        assert {:ok, _} = Muro.Emit.Rust.render(erased, "session_keep")
-        assert {:ok, _} = Muro.Emit.Haskell.render(book, path)
-      end
-    )
-
-    with_temp_muro(
-      "session_drop",
-      two <>
-        """
-        session Ping := send Nat end
-        def ok : run Nat := 1
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        erased = Muro.Grade.erase_book(emitted)
         assert {:ok, go_src} = Muro.Emit.Go.render(erased, path)
-        refute go_src =~ "TwoRaw"
-        assert {:ok, hs_src} = Muro.Emit.Haskell.render(book, path)
-        refute hs_src =~ "TwoRaw"
-      end
-    )
+        assert go_src =~ "TwoRaw" == expect_kept?
+      end)
+    end
 
-    with_temp_muro(
-      "choreography_keep_and_drop",
-      two <>
-        """
-        choreography send-two
-          roles a, b
-          a -> b : msg Two-raw
-        def ok : run Nat := 1
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        erased = Muro.Grade.erase_book(emitted)
-        assert {:ok, _} = Muro.Emit.Go.render(erased, path)
-        assert {:ok, _} = Muro.Emit.Rust.render(erased, "choreo_keep")
-      end
-    )
-
-    with_temp_muro(
-      "choreography_drop",
-      two <>
-        """
-        choreography send-nat
-          roles a, b
-          a -> b : msg Nat
-        def ok : run Nat := 1
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        erased = Muro.Grade.erase_book(emitted)
-        assert {:ok, go_src} = Muro.Emit.Go.render(erased, path)
-        refute go_src =~ "TwoRaw"
-      end
-    )
-
-    # 7. Imported declarations (both retention and dropping across files, plus imported param library,
-    #    respecting cross-file hiding of `Q-raw` and its constructors).
-    with_temp_dir("imported_raw_retention", fn dir ->
-      lib_drop_path = Path.join(dir, "lib_q_drop.muro")
-      lib_keep_path = Path.join(dir, "lib_q_keep.muro")
-      drop_path = Path.join(dir, "use_drop.muro")
-      keep_path = Path.join(dir, "use_keep.muro")
-      bad_import_path = Path.join(dir, "use_bad_raw.muro")
+    # 4. Open `param : run` library with `rust-test` and cross-file imports.
+    with_temp_dir("param_and_import_retention", fn dir ->
       param_lib = Path.join(dir, "lib_param.muro")
       supply_path = Path.join(dir, "use_supply.muro")
-
-      File.write!(
-        lib_drop_path,
-        bag <>
-          """
-          def ErasedFn : spec Type := Π (-x : Bag-raw Nat) → Nat
-          def fDrop : run ErasedFn := λ (-x : Bag-raw Nat) → 5
-          def gDrop : run Nat := fDrop nilB-raw
-          """
-      )
-
-      File.write!(
-        drop_path,
-        """
-        import "lib_q_drop.muro"
-
-        def hDrop : run Nat := gDrop
-        """
-      )
-
-      File.write!(
-        lib_keep_path,
-        bag <>
-          """
-          data Box (-A : Type) : Type where
-            mkBox : A → Box A
-
-          def idBox : run Box (Bag-raw Nat) → Box (Bag-raw Nat) :=
-            λ (b : Box (Bag-raw Nat)) → b
-          """
-      )
-
-      File.write!(
-        keep_path,
-        """
-        import "lib_q_keep.muro"
-
-        def okKeep : run Nat := 1
-        """
-      )
-
-      File.write!(
-        bad_import_path,
-        """
-        import "lib_q_keep.muro"
-
-        def peekRaw : run Box (Bag-raw Nat) → Nat :=
-          λ (_ : Box (Bag-raw Nat)) → 0
-        """
-      )
 
       File.write!(
         param_lib,
@@ -1822,28 +1636,18 @@ defmodule Muro.QuotientSugarTest do
         """
       )
 
-      assert {:ok, drop_book} = Load.file(drop_path)
-      drop_emitted = Prelude.for_emit(drop_book)
-      refute Enum.any?(drop_emitted, &(Map.get(&1, :name) == "Bag-raw"))
+      assert {:ok, %{tests: 1, skips: [], source: rs_test}} = Muro.emit_rust_test(param_lib)
+      assert rs_test =~ "extTag("
+      assert rs_test =~ "aTwozdraw()"
+      assert {:ok, %{tests: 1, skips: []}} = Muro.emit_exunit(param_lib, ParamRetTest)
+      assert {:ok, %{tests: 1, skips: []}} = Muro.emit_pytest(param_lib)
 
-      assert {:error, bad_msg} = Load.file(bad_import_path)
-      assert bad_msg =~ "Bag-raw is internal to the file that declares its quotient"
-
-      assert {:ok, keep_book} = Load.file(keep_path)
-      keep_emitted = Prelude.for_emit(keep_book)
-      assert Enum.any?(keep_emitted, &(Map.get(&1, :name) == "Bag-raw"))
-      assert {:ok, _} = Muro.Emit.Haskell.render(keep_book, keep_path)
-      assert {:ok, _} = Muro.Emit.Lean.render(keep_book, keep_path)
-      assert {:ok, _} = Muro.Emit.Bend.render(keep_book, keep_path)
-      assert {:ok, go_src} = Muro.Emit.Go.render(Muro.Grade.erase_book(keep_emitted), keep_path)
-      assert go_src =~ "func IdBox(b Box[BagRaw[MuroNat]]) (Box[BagRaw[MuroNat]], error)"
-
-      assert {:ok, %{tests: 1, skips: []}} = Muro.emit_rust_test(param_lib)
       assert {:ok, supply_book} = Load.file(supply_path)
-      supply_emitted = Prelude.for_emit(supply_book)
-      assert Enum.any?(supply_emitted, &(Map.get(&1, :name) == "Two-raw"))
-      assert {:ok, _} = Muro.Emit.Haskell.render(supply_book, supply_path)
-      assert {:ok, _} = Muro.Emit.Rust.render(Muro.Grade.erase_book(supply_emitted), "supply")
+      erased = supply_book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+      assert {:ok, rs} = Muro.Emit.Rust.render(erased, "supply")
+      assert rs =~ "Twozdraw"
+      assert {:ok, hs} = Muro.Emit.Haskell.render(erased, supply_path)
+      assert hs =~ "Twozdraw"
     end)
   end
 
@@ -1975,19 +1779,20 @@ defmodule Muro.QuotientSugarTest do
              "is" => 12
            }
 
+    assert Map.has_key?(defs_by_name, "Mod2-cls")
+    assert Map.has_key?(defs_by_name, "Mod2-rec")
+    assert Map.has_key?(defs_by_name, "BagH-rec")
+    assert Map.has_key?(defs_by_name, "BagH-elimPath")
     refute Map.has_key?(defs_by_name, "BagH-raw")
+    refute Map.has_key?(defs_by_name, "BagH-rel")
+    refute Map.has_key?(defs_by_name, "BagH-cls")
+    refute Map.has_key?(defs_by_name, "BagH-eq")
+    refute Map.has_key?(defs_by_name, "BagH-ind")
+    refute Map.has_key?(defs_by_name, "BagH-indPath")
     refute Map.has_key?(defs_by_name, "CMon--eval")
   end
 
-  test "Prelude.for_emit handles stuck applied type-level eliminators, higher-kinded type families, grade-0 type arguments, dependent match motives, and general nu uncons" do
-    bag = """
-    quotient Bag (B : Type) : Type where
-      nilB  : Bag B
-      consB : B → Bag B → Bag B
-      swapB : Π (x : B) → Π (y : B) → Π (xs : Bag B) →
-              {consB y (consB x xs) ≡ consB x (consB y xs) : Bag B}
-    """
-
+  test "every emitted backend and Muro.Run.eval handle higher-kinded cyclic specs, (0, ω) proofs, and deep closed specs without crashes or dropped carriers" do
     two = """
     quotient Two : Type where
       aTwo : Two
@@ -1995,1142 +1800,302 @@ defmodule Muro.QuotientSugarTest do
       abEq : {aTwo ≡ bTwo : Two}
     """
 
-    # 1. Stuck applied type-level eliminators (KEEP + rust-test + idempotency).
-    for {label, extra} <- [
-          {"stuck_app_mnat_head_keep",
-           """
-           def PickF : spec Nat → Type → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type → Type)
-                 | 0 => λ (_ : Type) → Two-raw
-                 | suc _ => λ (A : Type) → A
+    plain_two = """
+    data Two-raw : Type where
+      aTwo-raw : Two-raw
+      bTwo-raw : Two-raw
+    """
 
-           def idPick : run Π (n : Nat) → PickF n Nat → Nat :=
-             λ (n : Nat) → λ (_ : PickF n Nat) → 0
+    # 1. Higher-kinded cyclic `spec` families (Review #5 Bug #1: HKDrop1, HKDrop2, HKErased).
+    hk_repros = [
+      {"hk_drop1",
+       """
+       def HKDrop1 : spec Nat → (Type → Type) → Type :=
+         λ (n : Nat) → λ (F : Type → Type) →
+           match n motive (λ _ → Type)
+             | 0 => F Two-raw
+             | suc k => HKDrop1 k (λ (A : Type) → A)
 
-           def eq1 : evidence {idPick 0 aTwo-raw ≡ 0 : Nat} := refl
-           """},
-          {"stuck_app_mnat_arg_keep",
-           """
-           def PickId : spec Nat → Type → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type → Type)
-                 | 0 => λ (A : Type) → A
-                 | suc _ => λ (_ : Type) → Nat
+       def idHK1 : run Π (n : Nat) → HKDrop1 n (λ (_ : Type) → Nat) → Nat :=
+         λ (n : Nat) → λ (_ : HKDrop1 n (λ (_ : Type) → Nat)) → 0
 
-           def idPick : run Π (n : Nat) → PickId n Two-raw → Nat :=
-             λ (n : Nat) → λ (_ : PickId n Two-raw) → 0
+       def eq1 : evidence {idHK1 1 aTwo-raw ≡ 0 : Nat} := refl
+       """, false},
+      {"hk_drop2",
+       """
+       def HKDrop2 : spec Nat → (Type → Type → Type) → Type :=
+         λ (n : Nat) → λ (F : Type → Type → Type) →
+           match n motive (λ _ → Type)
+             | 0 => F Nat Two-raw
+             | suc k => HKDrop2 k (λ (_ : Type) → λ (B : Type) → B)
 
-           def eq1 : evidence {idPick 0 aTwo-raw ≡ 0 : Nat} := refl
-           """},
-          {"stuck_app_letp_arg_keep",
-           """
-           def FromPair : spec (Nat × Nat) → Type → Type :=
-             λ (p : Nat × Nat) → let (_, _) = p in λ (A : Type) → A
+       def idHK2 : run Π (n : Nat) → HKDrop2 n (λ (A : Type) → λ (_ : Type) → A) → Nat :=
+         λ (n : Nat) → λ (_ : HKDrop2 n (λ (A : Type) → λ (_ : Type) → A)) → 0
 
-           def idP : run Π (p : Nat × Nat) → FromPair p Two-raw → Nat :=
-             λ (p : Nat × Nat) → λ (_ : FromPair p Two-raw) → 0
+       def eq1 : evidence {idHK2 1 aTwo-raw ≡ 0 : Nat} := refl
+       """, false},
+      {"hk_erased",
+       """
+       def HKErased : spec Nat → (Type → Type) → Type :=
+         λ (n : Nat) → λ (F : Type → Type) →
+           match n motive (λ _ → Type)
+             | 0 => F Two-raw
+             | suc k => HKErased k (λ (A : Type) → A)
 
-           def eq1 : evidence {idP (0, 0) aTwo-raw ≡ 0 : Nat} := refl
-           """},
-          {"stuck_app_mdata_mwbool_mopt_matom_munit_keep",
-           """
-           data Flag : Type where
-             fA : Flag
-             fB : Flag
+       def f : run Π (n : Nat) → Π (h : (0, ω) (HKErased n (λ (_ : Type) → {0 ≡ 0 : Nat}))) → Nat :=
+         λ (n : Nat) → λ (h : (0, ω) (HKErased n (λ (_ : Type) → {0 ≡ 0 : Nat}))) → 1
 
-           def PickFlag : spec Flag → Type → Type :=
-             λ (f : Flag) → match f motive (λ _ → Type → Type)
-               | fA => λ (A : Type) → A
-               | fB => λ (_ : Type) → Nat
+       def eq1 : evidence {f 1 aTwo-raw ≡ 1 : Nat} := refl
+       """, true}
+    ]
 
-           def PickBool : spec WBool → Type → Type :=
-             λ (b : WBool) → match b motive (λ _ → Type → Type)
-               | wtrue => λ (A : Type) → A
-               | wfalse => λ (_ : Type) → Nat
+    for {label, body, bend_ok?} <- hk_repros do
+      with_temp_muro(label, two <> body, fn q_path ->
+        with_temp_muro(label <> "_plain", plain_two <> body, fn p_path ->
+          q_res = run_all_backends(q_path, label)
+          p_res = run_all_backends(p_path, label <> "_plain")
 
-           def PickOpt : spec Opt Nat → Type → Type :=
-             λ (o : Opt Nat) → match o motive (λ _ → Type → Type)
-               | wsome _ => λ (A : Type) → A
-               | wnone => λ (_ : Type) → Nat
+          # Rust, C, Rattle, Zig, JS, Go, V must retain Two-raw and emit it cleanly.
+          for bk <- [:c, :rust, :rattle, :zig, :js, :go, :v] do
+            assert match?({:ok, _}, q_res[bk]) or match?({:ok, _, _}, q_res[bk]),
+                   "expected #{label} #{bk} to succeed, got: #{inspect(q_res[bk])}"
 
-           def PickAtom : spec Atom → Type → Type :=
-             λ (a : Atom) → match a motive (λ _ → Type → Type)
-               | :go => λ (A : Type) → A
+            assert mentions_two_raw?(flatten_output(q_res[bk])),
+                   "expected #{label} #{bk} to declare Two-raw"
+          end
 
-           def PickUnit : spec Unit → Type → Type :=
-             λ (u : Unit) → match u motive (λ _ → Type → Type)
-               | tt => λ (A : Type) → A
+          # Test-suite backends must match plain `data`: 1 test, 0 skips!
+          for bk <- [:exunit, :pytest, :rust_test, :csharp_test, :fsharp_test] do
+            assert {:ok, %{tests: 1, skips: []}} = q_res[bk],
+                   "expected #{label} #{bk} to emit 1 test with 0 skips, got: #{inspect(q_res[bk])}"
 
-           def useFlag : run Π (f : Flag) → PickFlag f Two-raw → Nat :=
-             λ (f : Flag) → λ (_ : PickFlag f Two-raw) → 0
+            assert {:ok, %{tests: 1, skips: []}} = p_res[bk]
+          end
 
-           def useBool : run Π (b : WBool) → PickBool b Two-raw → Nat :=
-             λ (b : WBool) → λ (_ : PickBool b Two-raw) → 0
+          # Elixir, Python, Asm, Wgsl, Otp, Node, Mbi succeed cleanly; Bend drops Two-raw
+          # on `hk_erased` because Bend erases `(0, ω)` binders.
+          for bk <- [:elixir, :python, :asm, :wgsl, :otp, :node, :mbi] do
+            assert elem(q_res[bk], 0) == :ok,
+                   "expected #{label} #{bk} to succeed, got: #{inspect(q_res[bk])}"
+          end
 
-           def useOpt : run Π (o : Opt Nat) → PickOpt o Two-raw → Nat :=
-             λ (o : Opt Nat) → λ (_ : PickOpt o Two-raw) → 0
+          if bend_ok? do
+            assert {:ok, bend_src} = q_res[:bend]
+            refute bend_src =~ "Twozdraw"
+          end
 
-           def useAtom : run Π (a : Atom) → PickAtom a Two-raw → Nat :=
-             λ (a : Atom) → λ (_ : PickAtom a Two-raw) → 0
+          # Backends outside the opaque fragment match plain `data` (status parity, zero crashes).
+          for bk <- [:lean, :haskell, :haskell_linear, :cobol, :verilog] do
+            assert elem(q_res[bk], 0) == elem(p_res[bk], 0),
+                   "expected #{label} #{bk} status to match plain data"
+          end
+        end)
+      end)
+    end
 
-           def useUnit : run Π (u : Unit) → PickUnit u Two-raw → Nat :=
-             λ (u : Unit) → λ (_ : PickUnit u Two-raw) → 0
+    # 2. `(0, ω)` proof arguments matching on `Q-raw` (Review #5 Bug #2: all 5 repros).
+    #    Elixir and `Muro.Run.eval` MUST succeed (returning "5", zero KeyError), Bend erases
+    #    `(0, ω)` and drops `Two-raw`, and every other backend matches plain `data` status.
+    g0_repros = [
+      {"g0_bare_id_match_raw",
+       """
+       def f : run Π (h : (0, ω) {0 ≡ 0 : Nat}) → Nat :=
+         λ (h : (0, ω) {0 ≡ 0 : Nat}) → 5
 
-           def eq1 : evidence {useFlag fA aTwo-raw ≡ 0 : Nat} := refl
-           """},
-          {"higher_kinded_rec_spec_keep",
-           """
-           def RecHK : spec Nat → (Type → Type) → Type :=
-             λ (n : Nat) → λ (F : Type → Type) →
-               match n motive (λ _ → Type)
-                 | 0 => F Nat
-                 | suc k => RecHK k (λ (_ : Type) → Two-raw)
+       def g : run Nat :=
+         f (match aTwo-raw motive (λ _ → {0 ≡ 0 : Nat}) | aTwo-raw => refl | bTwo-raw => refl)
+       """},
+      {"g0_pi_id_match_raw",
+       """
+       def f : run Π (h : (0, ω) (Nat → {0 ≡ 0 : Nat})) → Nat :=
+         λ (h : (0, ω) (Nat → {0 ≡ 0 : Nat})) → 5
 
-           def idRec : run Π (n : Nat) → RecHK n (λ (A : Type) → A) → Nat :=
-             λ (n : Nat) → λ (_ : RecHK n (λ (A : Type) → A)) → 0
+       def g : run Nat :=
+         f (λ (_ : Nat) → match aTwo-raw motive (λ _ → {0 ≡ 0 : Nat}) | aTwo-raw => refl | bTwo-raw => refl)
+       """},
+      {"g0_prod_id_match_raw",
+       """
+       def f : run Π (h : (0, ω) ({0 ≡ 0 : Nat} × {0 ≡ 0 : Nat})) → Nat :=
+         λ (h : (0, ω) ({0 ≡ 0 : Nat} × {0 ≡ 0 : Nat})) → 5
 
-           def eq1 : evidence {idRec 1 aTwo-raw ≡ 0 : Nat} := refl
-           """}
-        ] do
-      with_temp_muro(label, two <> extra, fn path ->
+       def g : run Nat :=
+         f (match aTwo-raw motive (λ _ → {0 ≡ 0 : Nat}) | aTwo-raw => refl | bTwo-raw => refl, refl)
+       """},
+      {"g0_mixed_pair_match_raw",
+       """
+       def f : run Π (h : (0, ω) (Nat × {0 ≡ 0 : Nat})) → Nat :=
+         λ (h : (0, ω) (Nat × {0 ≡ 0 : Nat})) → 5
+
+       def g : run Nat :=
+         f (0, match aTwo-raw motive (λ _ → {0 ≡ 0 : Nat}) | aTwo-raw => refl | bTwo-raw => refl)
+       """},
+      {"g0_inline_beta_match_raw",
+       """
+       def g : run Nat :=
+         (λ (h : (0, ω) {0 ≡ 0 : Nat}) → 5)
+           (match aTwo-raw motive (λ _ → {0 ≡ 0 : Nat}) | aTwo-raw => refl | bTwo-raw => refl)
+       """}
+    ]
+
+    for {label, body} <- g0_repros do
+      with_temp_muro(label, two <> body, fn q_path ->
+        with_temp_muro(label <> "_plain", plain_two <> body, fn p_path ->
+          assert {:ok, "5"} = Muro.Run.eval(q_path, "g", [])
+          assert {:ok, "5"} = Muro.Run.eval(p_path, "g", [])
+
+          q_res = run_all_backends(q_path, label)
+          p_res = run_all_backends(p_path, label <> "_plain")
+
+          assert {:ok, _} = q_res[:elixir]
+          assert {:ok, bend_src} = q_res[:bend]
+          refute bend_src =~ "Twozdraw"
+
+          # Every single emitted backend must match plain `data`'s status (zero crashes).
+          for {bk, res} <- q_res do
+            assert elem(res, 0) == elem(p_res[bk], 0),
+                   "expected #{label} #{bk} status #{inspect(elem(res, 0))} to match plain data #{inspect(elem(p_res[bk], 0))}"
+          end
+        end)
+      end)
+    end
+
+    # 3. Closed deep cyclic spec (`Rec10 10 0`, depth > 8) reduces via `Check.reduce` and
+    #    drops `Two-raw`; cyclic proof-only spec with live type param (`AllEqOn n Two-raw`)
+    #    under `(0, ω)` drops `Two-raw` in Bend and succeeds safely across all backends.
+    with_temp_muro(
+      "rec10_closed_depth_drop",
+      two <>
+        """
+        def Rec10 : spec Nat → Nat → Type :=
+          λ (n : Nat) → λ (m : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => Nat
+              | suc k =>
+                  match m motive (λ _ → Type)
+                    | 0 => Rec10 k 0
+                    | suc _ => Two-raw
+
+        def f : run Rec10 10 0 → Nat := λ (_ : Rec10 10 0) → 7
+        def g : run Nat := f 0
+        """,
+      fn path ->
+        assert {:ok, "7"} = Muro.Run.eval(path, "g", [])
+        res = run_all_backends(path, "rec10_closed_depth_drop")
+
+        for bk <- [
+              :elixir,
+              :c,
+              :rust,
+              :rattle,
+              :zig,
+              :js,
+              :python,
+              :go,
+              :v,
+              :asm,
+              :wgsl,
+              :otp,
+              :node
+            ] do
+          assert elem(res[bk], 0) == :ok, "expected #{bk} ok on Rec10, got #{inspect(res[bk])}"
+
+          refute mentions_two_raw?(flatten_output(res[bk])),
+                 "unexpected Two-raw in #{bk} on Rec10"
+        end
+      end
+    )
+
+    with_temp_muro(
+      "all_eq_on_grade0_bend_drop",
+      two <>
+        """
+        def AllEqOn : spec Nat → Type → Type :=
+          λ (n : Nat) → λ (A : Type) →
+            match n motive (λ _ → Type)
+              | 0 => {0 ≡ 0 : Nat}
+              | suc k => AllEqOn k A
+
+        def f : run Π (n : Nat) → Π (h : (0, ω) (AllEqOn n Two-raw)) → Nat :=
+          λ (n : Nat) → λ (h : (0, ω) (AllEqOn n Two-raw)) → 1
+        """,
+      fn path ->
+        res = run_all_backends(path, "all_eq_on_grade0_bend_drop")
+        assert {:ok, bend_src} = res[:bend]
+        refute bend_src =~ "Twozdraw"
+        assert {:ok, _} = res[:elixir]
+      end
+    )
+  end
+
+  test "QuotientRaw terminates on wrapped, mutual, and non-shrinking cyclic specs and raises on unhandled protocol/repr AST forms" do
+    two = """
+    quotient Two : Type where
+      aTwo : Two
+      bTwo : Two
+      abEq : {aTwo ≡ bTwo : Two}
+    """
+
+    # Closed mutual cycle drops Two-raw; open mutual / flag-flipping cycles retain Two-raw
+    # and terminate quickly.
+    with_temp_muro(
+      "mutual_closed_and_open",
+      two <>
+        """
+        def EvenTy : spec Nat → Type :=
+          λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => Nat
+              | suc k => (λ (A : Type) → A) (OddTy k)
+
+        def OddTy : spec Nat → Type :=
+          λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => Two-raw
+              | suc k => (λ (A : Type) → A) (EvenTy k)
+
+        def idEven2 : run EvenTy 2 → Nat := λ (_ : EvenTy 2) → 0
+        """,
+      fn path ->
         assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        pruned = prune_with_timeout(erased)
+        refute Enum.any?(pruned, &(Map.get(&1, :name) == "Two-raw"))
+        assert {:ok, rs} = Muro.Emit.Rust.render(erased, "mutual_closed")
+        refute rs =~ "Twozdraw"
+      end
+    )
 
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw")),
-               "expected #{label} to retain Two-raw"
+    with_temp_muro(
+      "mutual_open_keep",
+      two <>
+        """
+        def EvenTy : spec Nat → Type :=
+          λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => Nat
+              | suc k => (λ (A : Type) → A) (OddTy k)
 
-        assert Prelude.for_emit(emitted) == emitted
+        def OddTy : spec Nat → Type :=
+          λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => Two-raw
+              | suc k => (λ (A : Type) → A) (EvenTy k)
+
+        def idEven : run Π (n : Nat) → EvenTy n → Nat := λ (n : Nat) → λ (_ : EvenTy n) → 0
+        def eq1 : evidence {idEven 1 aTwo-raw ≡ 0 : Nat} := refl
+        """,
+      fn path ->
+        assert {:ok, book} = Load.file(path)
+        erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
+        pruned = prune_with_timeout(erased)
+        assert Enum.any?(pruned, &(Map.get(&1, :name) == "Two-raw"))
         assert {:ok, %{tests: 1, skips: []}} = Muro.emit_rust_test(path)
-      end)
-    end
-
-    # Higher-kinded `param : spec (Type → Type) → Type` and `data HKBox (F : Type → Type)` KEEP.
-    with_temp_muro(
-      "higher_kinded_param_keep",
-      bag <>
-        """
-        param P : spec (Type → Type) → Type
-        def BoxRaw : spec Type → Type := λ (A : Type) → Bag-raw A
-        param useP : run P BoxRaw → Nat
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path, params: :open)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        assert Prelude.for_emit(emitted) == emitted
       end
     )
 
-    with_temp_muro(
-      "higher_kinded_data_and_run_keep",
-      bag <>
-        """
-        data HKIdx : (Type → Type) → Type where
-          mkHK : HKIdx (λ (A : Type) → Bag-raw A)
-
-        def useHKIdx : run HKIdx (λ (A : Type) → Bag-raw A) → Nat :=
-          λ (v : HKIdx (λ (A : Type) → Bag-raw A)) →
-            match v motive (λ (F : Type → Type) → λ (_ : HKIdx F) → Nat)
-              | mkHK => 1
-
-        def useHKRun : run Π (-F : Type → Type) → F (Bag-raw Nat) → Nat :=
-          λ (-F : Type → Type) → λ (_ : F (Bag-raw Nat)) → 0
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-      end
-    )
-
-    # Dual DROP: stuck applied eliminators and higher-kinded families that ignore/erase Q-raw.
-    for {label, extra} <- [
-          {"stuck_app_mnat_ignore_and_erased_drop",
-           """
-           def IgnoreF : spec Nat → Type → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type → Type)
-                 | 0 => λ (_ : Type) → Nat
-                 | suc _ => λ (_ : Type) → Unit
-
-           def ErasedBranch : spec Nat → Type → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type → Type)
-                 | 0 => λ (A : Type) → Π (-x : A) → Nat
-                 | suc _ => λ (_ : Type) → Nat
-
-           def FromPairDrop : spec (Nat × Nat) → Type → Type :=
-             λ (p : Nat × Nat) → let (_, _) = p in λ (_ : Type) → Nat
-
-           def f1 : run Π (n : Nat) → IgnoreF n (Bag-raw Nat) → Nat :=
-             λ (n : Nat) → λ (_ : IgnoreF n (Bag-raw Nat)) → n
-
-           def f2 : run Π (n : Nat) → ErasedBranch n (Bag-raw Nat) → Nat :=
-             λ (n : Nat) → λ (_ : ErasedBranch n (Bag-raw Nat)) → n
-
-           def f3 : run Π (p : Nat × Nat) → FromPairDrop p (Bag-raw Nat) → Nat :=
-             λ (p : Nat × Nat) → λ (_ : FromPairDrop p (Bag-raw Nat)) → 0
-           """},
-          {"higher_kinded_erased_drop",
-           """
-           def EraseHK : spec (Type → Type) → Type :=
-             λ (F : Type → Type) → Π (-x : F Nat) → Nat
-
-           def useEraseHK : run EraseHK (λ (A : Type) → Bag-raw A) :=
-             λ (-x : Bag-raw Nat) → 0
-
-           def useValIdxHK : run Π (-F : Bag-raw Nat → Type) → F nilB-raw → Nat :=
-             λ (-F : Bag-raw Nat → Type) → λ (_ : F nilB-raw) → 0
-           """}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to drop Bag-raw"
-      end)
-    end
-
-    # 2. Compound type arguments passed to grade-0 Type binders `(0, ω) Type` / `([0, 0], ω) Type`.
-    for {label, extra, check_bend?} <- [
-          {"grade0_type_prod_keep",
-           """
-           def tag0 : run Π (A : (0, ω) Type) → Nat := λ (A : (0, ω) Type) → 42
-           def useProd : run Nat := tag0 (Bag-raw Nat × Nat)
-           """, true},
-          {"grade00_type_prod_keep",
-           """
-           def tag00 : run Π (A : ([0, 0], ω) Type) → Nat := λ (A : ([0, 0], ω) Type) → 42
-           def useProd : run Nat := tag00 (Bag-raw Nat × Nat)
-           """, true},
-          {"grade0_type_opt_and_alias_and_beta_keep",
-           """
-           def MyRaw : spec Type := Bag-raw Nat
-           def tag0 : run Π (A : (0, ω) Type) → Nat := λ (A : (0, ω) Type) → 42
-           def useOpt : run Nat := tag0 (Opt MyRaw)
-           def useBeta : run Nat := (λ (A : (0, ω) Type) → 42) (Bag-raw Nat × Nat)
-           """, false},
-          {"grade0_type_stream_and_fn_keep",
-           """
-           def tag0 : run Π (A : (0, ω) Type) → Nat := λ (A : (0, ω) Type) → 42
-           def useStream : run Nat := tag0 (Stream (Bag-raw Nat))
-           def useFn : run Nat := tag0 (Bag-raw Nat → Nat)
-           """, false}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to retain Bag-raw"
-
-        assert Prelude.for_emit(emitted) == emitted
-
-        if check_bend? do
-          assert {:ok, bend_src} = Muro.Emit.Bend.render(book, path)
-          assert bend_src =~ "Bagzdraw<Nat>"
-        end
-      end)
-    end
-
-    for {label, extra} <- [
-          {"grade0_type_erased_arg_drop",
-           """
-           def K : spec Π (-A : Type) → Π (-B : Type) → Type := λ (-A : Type) → λ (-B : Type) → B
-           def tag0 : run Π (A : (0, ω) Type) → Nat := λ (A : (0, ω) Type) → 42
-           def useQuot : run Nat := tag0 (Bag Nat)
-           def useErasedPi : run Nat := tag0 (Π (-x : Bag-raw Nat) → Nat)
-           def useIdt : run Nat := tag0 {nilB-raw ≡ nilB-raw : Bag-raw Nat}
-           def useK : run Nat := tag0 (K (Bag-raw Nat) Nat)
-           """},
-          {"grade0_proof_arg_evidence_call_drop",
-           """
-           def f : run Π (h : (0, ω) {nilB-raw ≡ nilB-raw : Bag-raw Nat}) → Nat :=
-             λ (h : (0, ω) {nilB-raw ≡ nilB-raw : Bag-raw Nat}) → 5
-           def g : run Nat :=
-             f (cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl)
-           """}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to drop Bag-raw"
-      end)
-    end
-
-    # 3. Dependent match motives in `mdata`, indexed `mdata`, `mwbool`, `mopt`, `matom`, `munit`,
-    #    and `rwt` drop erased `Bag-raw` (verified cleanly in JS .mjs/.d.ts and Python .py/.pyi).
-    for {label, extra, check_js_py?} <- [
-          {"dep_mdata_drop",
-           """
-           data Tag : Type where
-             tRaw : Tag
-             tNat : Tag
-
-           def TOf : spec Tag → Type :=
-             λ (t : Tag) →
-               match t motive (λ _ → Type)
-                 | tRaw => Π (-x : Bag-raw Nat) → Nat
-                 | tNat => Nat
-
-           def applyTag : run Π (t : Tag) → TOf t → Nat :=
-             λ (t : Tag) →
-               match t motive (λ (k : Tag) → TOf k → Nat)
-                 | tRaw => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
-                 | tNat => λ (n : Nat) → n
-           """, true},
-          {"dep_indexed_mdata_drop",
-           """
-           data ITag : Nat → Type where
-             iRaw : ITag 0
-             iNat : ITag 1
-
-           def IOf : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Π (-x : Bag-raw Nat) → Nat
-                 | suc _ => Nat
-
-           def applyITag : run Π (n : Nat) → Π (t : ITag n) → IOf n → Nat :=
-             λ (n : Nat) → λ (t : ITag n) →
-               match t motive (λ (k : Nat) → λ (_ : ITag k) → IOf k → Nat)
-                 | iRaw => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
-                 | iNat => λ (m : Nat) → m
-           """, true},
-          {"dep_mwbool_drop",
-           """
-           def BOf : spec WBool → Type :=
-             λ (b : WBool) →
-               match b motive (λ _ → Type)
-                 | wtrue => Π (-x : Bag-raw Nat) → Nat
-                 | wfalse => Nat
-
-           def applyBool : run Π (b : WBool) → BOf b → Nat :=
-             λ (b : WBool) →
-               match b motive (λ (k : WBool) → BOf k → Nat)
-                 | wtrue => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
-                 | wfalse => λ (n : Nat) → n
-           """, true},
-          {"dep_mopt_drop",
-           """
-           def OOf : spec Opt U32 → Type :=
-             λ (o : Opt U32) →
-               match o motive (λ _ → Type)
-                 | wsome _ => Π (-x : Bag-raw Nat) → Nat
-                 | wnone => Nat
-
-           def applyOpt : run Π (o : Opt U32) → OOf o → Nat :=
-             λ (o : Opt U32) →
-               match o motive (λ (k : Opt U32) → OOf k → Nat)
-                 | wsome _ => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
-                 | wnone => λ (n : Nat) → n
-           """, true},
-          {"dep_matom_drop",
-           """
-           def AOf : spec Atom → Type :=
-             λ (a : Atom) →
-               match a motive (λ _ → Type)
-                 | :raw => Π (-x : Bag-raw Nat) → Nat
-                 | :num => Nat
-
-           def applyAtom : run Π (a : Atom) → AOf a → Nat :=
-             λ (a : Atom) →
-               match a motive (λ (k : Atom) → AOf k → Nat)
-                 | :raw => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
-                 | :num => λ (n : Nat) → n
-           """, true},
-          {"dep_munit_and_rwt_drop",
-           """
-           data Tag : Type where
-             tRaw : Tag
-             tNat : Tag
-
-           data Tagged : Tag → Type where
-             mkTRaw : (Π (-x : Bag-raw Nat) → Nat) → Tagged tRaw
-             mkTNat : Nat → Tagged tNat
-
-           def UOf : spec Unit → Type :=
-             λ (u : Unit) → match u motive (λ _ → Type) | tt => Π (-x : Bag-raw Nat) → Nat
-
-           def applyUnit : run Π (u : Unit) → UOf u → Nat :=
-             λ (u : Unit) →
-               match u motive (λ (k : Unit) → UOf k → Nat)
-                 | tt => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
-
-           def runTagged : run Tagged tRaw → Nat :=
-             λ (v : Tagged tRaw) →
-               match v motive (λ (k : Tag) → λ (_ : Tagged k) → Nat)
-                 | mkTRaw f => f nilB-raw
-                 | mkTNat n => n
-
-           def applyRwt : run Π (t : Tag) → Π (eq : {tRaw ≡ t : Tag}) → Tagged t → Nat :=
-             λ (t : Tag) → λ (eq : {tRaw ≡ t : Tag}) → λ (v : Tagged t) →
-               runTagged (rewrite eq motive (λ k → Tagged k) in v)
-
-           def applySymRwt : run Π (t : Tag) → Π (eq : {t ≡ tRaw : Tag}) → Tagged t → Nat :=
-             λ (t : Tag) → λ (eq : {t ≡ tRaw : Tag}) → λ (v : Tagged t) →
-               runTagged (rewrite (sym Tag t tRaw eq) motive (λ k → Tagged k) in v)
-
-           def rwtRawEq : run Π (eq : {nilB-raw ≡ nilB-raw : Bag-raw Nat}) → Nat :=
-             λ (eq : {nilB-raw ≡ nilB-raw : Bag-raw Nat}) →
-               (rewrite eq motive (λ _ → Π (-x : Bag-raw Nat) → Nat) in (λ (-x : Bag-raw Nat) → 0)) nilB-raw
-
-           def betaErasedFn : run Nat :=
-             (λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw) (λ (-x : Bag-raw Nat) → 0)
-           """, false}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to drop Bag-raw"
-
-        if check_js_py? do
-          erased = Muro.Grade.erase_book(emitted)
-          assert {:ok, mjs, dts} = Muro.Emit.JS.render(erased, label)
-          refute mjs <> "\n" <> dts =~ "Bag-raw"
-          refute mjs <> "\n" <> dts =~ "Bag_raw"
-          refute mjs <> "\n" <> dts =~ "nilB-raw"
-
-          assert {:ok, py_src, pyi_src} = Muro.Emit.Python.render(erased, label)
-          refute py_src <> "\n" <> pyi_src =~ "Bag-raw"
-          refute py_src <> "\n" <> pyi_src =~ "Bag_raw"
-          refute py_src <> "\n" <> pyi_src =~ "nilB-raw"
-        end
-      end)
-    end
-
-    # Positive KEEP duals for inline `Opt (Bag-raw Nat)` beta-redex and `memp`.
-    for {label, extra} <- [
-          {"beta_wnone_opt_raw_keep",
-           """
-           def f : run Nat :=
-             (λ (o : Opt (Bag-raw Nat)) →
-               match o motive (λ _ → Nat)
-                 | wsome _ => 1
-                 | wnone => 0) wnone
-           """},
-          {"memp_returning_raw_keep",
-           """
-           def absurdRaw : run Empty → Nat :=
-             λ (e : Empty) →
-               match (matchEmpty e motive (λ _ → Bag-raw Nat)) motive (λ _ → Nat)
-                 | nilB-raw => 0
-                 | consB-raw _ _ => 1
-           """}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to retain Bag-raw"
-      end)
-    end
-
-    # 4. `Stream` / general `ν` / `unfold` / `uncons` / `Always` (Nit #2, both DROP and KEEP).
-    with_temp_muro(
-      "general_nu_uncons_drop",
-      bag <>
-        """
-        ν Stream (A : Type) : Type where
-          uncons : Stream A → A × Stream A
-
-        def erasedStream : run Stream (Π (-x : Bag-raw Nat) → Nat) :=
-          unfold 0 (λ (+n : Nat) → (λ (-x : Bag-raw Nat) → n, suc n))
-
-        def headErasedStream : run Nat :=
-          let (h, _tl) = uncons erasedStream in h nilB-raw
-
-        def zeros : run Stream Nat := unfold 0 (λ (_ : Nat) → (0, 0))
-
-        def zeros_ok : evidence Always Nat (λ (_ : Nat) → {nilB-raw ≡ nilB-raw : Bag-raw Nat}) zeros :=
-          unfold tt (refl, zeros_ok)
-
-        def useErasedAlways : run Π (-h : Always Nat (λ (_ : Nat) → {nilB-raw ≡ nilB-raw : Bag-raw Nat}) zeros) → Nat :=
-          λ (-h : Always Nat (λ (_ : Nat) → {nilB-raw ≡ nilB-raw : Bag-raw Nat}) zeros) → 0
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-
-        # General non-Stream `{:nu, f}` where `f` unfolds to `(Π (-x : Bag-raw Nat) → Nat) × (Nat × X)`:
-        # `ucons` unfolds via `Subst.inst(f, s_ty)`, so `h nilB-raw` still drops `Bag-raw`.
-        gen_nu_ty =
-          {:nu, "X",
-           {:prod, {:pi, :erased, {:app, {:var, "Bag-raw"}, :nat}, "x", :nat},
-            {:prod, :nat, {:var, "X"}}}}
-
-        file = hd(book).file
-
-        gen_book =
-          book ++
-            [
-              %{
-                file: file,
-                name: "useGenNu",
-                mode: :run,
-                type: {:pi, :affine, gen_nu_ty, "s", :nat},
-                body:
-                  {:lam, :affine, gen_nu_ty, "s",
-                   {:letp, {:ucons, {:var, "s"}}, "h", "rest",
-                    {:app, {:var, "h"}, {:var, "nilB-raw"}}}}
-              }
-            ]
-
-        gen_emitted = Prelude.for_emit(gen_book)
-        refute Enum.any?(gen_emitted, &(Map.get(&1, :name) == "Bag-raw"))
-      end
-    )
-
-    with_temp_muro(
-      "general_nu_uncons_keep",
-      bag <>
-        """
-        ν Stream (A : Type) : Type where
-          uncons : Stream A → A × Stream A
-
-        def rawStream : run Stream (Bag-raw Nat) :=
-          unfold 0 (λ (n : Nat) → (nilB-raw, suc n))
-
-        def headRawStream : run Nat :=
-          let (h, _tl) = uncons rawStream in
-            match h motive (λ _ → Nat)
-              | nilB-raw => 0
-              | consB-raw _ _ => 1
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-      end
-    )
-  end
-
-  test "Prelude.for_emit protocol walkers ignore non-payload names and exhaustively audit all AST constructors" do
-    bag = """
-    quotient Bag (B : Type) : Type where
-      nilB  : Bag B
-      consB : B → Bag B → Bag B
-    """
-
-    two = """
-    quotient Two : Type where
-      aTwo : Two
-      bTwo : Two
-      abEq : {aTwo ≡ bTwo : Two}
-    """
-
-    # 1. Protocol/repr/family name collisions do NOT falsely retain Q-raw (Nit #1).
-    for {label, extra, check_go_rust?} <- [
-          {"choreo_label_role_choice_recfield_collision_drop",
-           """
-           choreography c_label
-             roles a, b
-             a -> b : aTwo-raw Nat
-
-           choreography c_role
-             roles aTwo-raw, b
-             aTwo-raw -> b : msg { aTwo-raw : Nat }
-
-           choreography c_choice
-             roles a, b
-             a chooses
-               aTwo-raw: a -> b : ok Nat
-               bTwo-raw: a -> b : no Nat
-
-           def ok : run Nat := 1
-           """, true},
-          {"session_binder_param_collision_drop",
-           """
-           session s_dep := send (aTwo-raw : Nat) end
-           session s_par (aTwo-raw : Nat) := send (Vec Nat aTwo-raw) end
-           def ok : run Nat := 1
-           """, false},
-          {"talk_party_collision_drop",
-           """
-           talk t_col := say aTwo-raw b Nat over
-           def ok : run Nat := 1
-           """, false},
-          {"repr_map_key_and_atom_collision_drop",
-           """
-           data Flag : Type where
-             onF : Flag
-             offF : Flag
-
-           data Box : Type where
-             mkB : Nat → Box
-
-           repr Flag := onF => :aTwo-raw
-                      | offF => :other
-
-           repr Box := map { "Two-raw" => integer }
-
-           def ok : run Nat := 1
-           """, false},
-          {"family_once_step_collision_drop",
-           """
-           data Step : Type where
-             stepA : Step
-
-           data Rep : Type where
-             repOk : Rep
-
-           session s-work := send Rep end
-           session s-wait := recv Rep end
-           conform p-work : s-work := put repOk done
-           conform p-wait : s-wait := get (r : Rep) done
-           meet slot : p-wait with p-work buffer 1
-
-           family fam : slot per key of Step
-             stepA never held
-             aTwo-raw once, held until stepA resolved for every key
-
-           def ok : run Nat := 1
-           """, false}
-        ] do
-      with_temp_muro(label, two <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw")),
-               "expected #{label} to drop Two-raw"
-
-        if check_go_rust? do
-          erased = Muro.Grade.erase_book(emitted)
-          assert {:ok, go_src} = Muro.Emit.Go.render(erased, path)
-          refute go_src =~ "TwoRaw"
-          assert {:ok, rs_src} = Muro.Emit.Rust.render(erased, label)
-          refute rs_src =~ "Two_raw"
-          assert {:ok, mjs, dts} = Muro.Emit.JS.render(erased, label)
-          refute mjs <> dts =~ "Two_raw"
-          assert {:ok, lean_src} = Muro.Emit.Lean.render(book, path)
-          refute lean_src =~ "TwoRaw"
-        end
-      end)
-    end
-
-    # Positive protocol KEEP: nested choreography/talk/repr payloads.
-    for {label, extra} <- [
-          {"choreo_nested_payload_keep",
-           """
-           choreography c_nested
-             roles a, b
-             a -> b : msg (Nat * { x : Vec Two-raw 2 })
-           def ok : run Nat := 1
-           """},
-          {"talk_payload_keep",
-           """
-           talk t_pay := say a b Two-raw over
-           def ok : run Nat := 1
-           """},
-          {"repr_nested_ref_and_else_ctor_keep",
-           """
-           data Holder : Type where
-             mkH : Two-raw → Holder
-
-           repr Two-raw := aTwo-raw => "a"
-                         | bTwo-raw => "b"
-
-           repr Holder := map { "v" => Two-raw else aTwo-raw }
-
-           def ok : run Nat := 1
-           """},
-          {"family_key_kind_keep",
-           """
-           data Rep : Type where
-             repOk : Rep
-
-           session s-work := send Rep end
-           session s-wait := recv Rep end
-           conform p-work : s-work := put repOk done
-           conform p-wait : s-wait := get (r : Rep) done
-           meet slot : p-wait with p-work buffer 1
-
-           family fam : slot per key of Two-raw
-             aTwo-raw never held
-             bTwo-raw held until aTwo-raw resolved
-
-           def ok : run Nat := 1
-           """}
-        ] do
-      with_temp_muro(label, two <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw")),
-               "expected #{label} to retain Two-raw"
-      end)
-    end
-
-    # 2. Strings, Bytes, Slices, `sliceFold`/`bytesFold`, Words, I64, F32, Tensor audit (DROP & KEEP).
-    with_temp_muro(
-      "prim_ops_erased_drop",
-      bag <>
-        """
-        import "std:maybe.muro"
-
-        def ignS : run Π (-b : Bag-raw Nat) → String := λ (-b : Bag-raw Nat) → "a"
-        def ignB : run Π (-b : Bag-raw Nat) → Bytes := λ (-b : Bag-raw Nat) → b"ab"
-        def ignU : run Π (-b : Bag-raw Nat) → U32 := λ (-b : Bag-raw Nat) → toU32 1
-        def ignI : run Π (-b : Bag-raw Nat) → I64 := λ (-b : Bag-raw Nat) → toI64 1
-        def ignF : run Π (-b : Bag-raw Nat) → F32 := λ (-b : Bag-raw Nat) → f32 1.0
-
-        def useStrEq : run WBool := strEq (strCat (ignS nilB-raw) "b") "ab"
-        def useStrLen : run Nat := strLen (ignS nilB-raw)
-
-        def useBytesEq : run WBool :=
-          bytesEq (bytesCat (ignB nilB-raw) (strBytes (ignS nilB-raw))) b"aba"
-
-        def useSliceEq : run WBool :=
-          sliceEq (slice (ignB nilB-raw) (toU64 0) (toU64 1)) (sliceUntil (ignB nilB-raw) (toU8 98))
-
-        def useSliceAfter : run Slice := sliceAfter (ignB nilB-raw) (toU8 97)
-        def useSliceGet : run Opt U8 := sliceGet (ignB nilB-raw) (toU64 0)
-        def useBytesGet : run Opt U8 := bytesGet (ignB nilB-raw) (toU64 0)
-        def useSliceUncons : run Maybe (U8 × Slice) := sliceUncons (ignB nilB-raw)
-        def useLens : run U64 := addi (bytesLen (ignB nilB-raw)) (sliceLen (ignB nilB-raw))
-
-        def useSliceFold : run Nat :=
-          (sliceFold (Π (-x : Bag-raw Nat) → Nat)
-            (λ (-x : Bag-raw Nat) → 0)
-            (λ (_ : U8) → λ (_ : Slice) → λ (acc : Π (-x : Bag-raw Nat) → Nat) → λ (-x : Bag-raw Nat) → acc nilB-raw)
-            (ignB nilB-raw)) nilB-raw
-
-        def useBytesFold : run Nat :=
-          (bytesFold (Π (-x : Bag-raw Nat) → Nat)
-            (λ (-x : Bag-raw Nat) → 0)
-            (λ (_ : U8) → λ (_ : Slice) → λ (acc : Π (-x : Bag-raw Nat) → Nat) → λ (-x : Bag-raw Nat) → acc nilB-raw)
-            (ignB nilB-raw)) nilB-raw
-
-        def useAddc : run Opt U32 := addc (ignU nilB-raw) (toU32 1)
-        def useSubc : run Opt U32 := subc (ignU nilB-raw) (toU32 1)
-        def useMulc : run Opt U32 := mulc (ignU nilB-raw) (toU32 2)
-        def useDivi : run Opt U32 := divi (ignU nilB-raw) (toU32 1)
-        def useRemi : run Opt U32 := remi (ignU nilB-raw) (toU32 1)
-        def useEqi : run WBool := eqi (ignU nilB-raw) (toU32 1)
-        def useLti : run WBool := lti (ignU nilB-raw) (toU32 2)
-        def useLei : run WBool := lei (ignU nilB-raw) (toU32 2)
-
-        def useBitwise : run U32 :=
-          andi (ori (xori (noti (ignU nilB-raw)) (toU32 1)) (toU32 2)) (toU32 3)
-
-        def useArithShift : run Nat :=
-          toNat (asU64 (shri (shli (subi (muli (addi (ignU nilB-raw) (toU32 1)) (toU32 2)) (toU32 1)) 1) 1))
-
-        def useI64AndTensor : run Tensor I64 (toI64 2) :=
-          addt (packI (addi (ignI nilB-raw) (toI64 1)) (muli (ignI nilB-raw) (toI64 2)))
-               (packI (toI64 0) (toI64 0))
-
-        def useF32Val : run F32 :=
-          fadd (fsub (fmul (fdiv (fmin (fmax (fneg (ignF nilB-raw)) (frsqrt (ignF nilB-raw))) (f32 1.0)) (f32 1.0)) (f32 1.0)) (f32 0.0)) (f32 0.0)
-
-        def useFlt : run WBool := flt (ignF nilB-raw) (f32 2.0)
-        def useFle : run WBool := fle (ignF nilB-raw) (f32 2.0)
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-      end
-    )
-
-    with_temp_muro(
-      "prim_ops_live_keep",
-      bag <>
-        """
-        def keepSliceFold : run Bag-raw Nat :=
-          sliceFold (Bag-raw Nat) nilB-raw
-            (λ (_ : U8) → λ (_ : Slice) → λ (acc : Bag-raw Nat) → acc)
-            b"ab"
-
-        def keepBytesFold : run Bag-raw Nat :=
-          bytesFold (Bag-raw Nat) nilB-raw
-            (λ (_ : U8) → λ (_ : Slice) → λ (acc : Bag-raw Nat) → acc)
-            b"ab"
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = Prelude.for_emit(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-      end
-    )
-
-    # 3. Exhaustiveness guard: unrecognized term, op, protocol, payload, or repr nodes
-    #    raise `ArgumentError` instead of silently dropping or retaining `Q-raw`.
-    with_temp_muro(
-      "exhaustiveness_base",
-      two <> "def ok : run Nat := 0\n",
-      fn path ->
-        assert {:ok, base_book} = Load.file(path)
-
-        assert_raise ArgumentError, ~r/unhandled word op/, fn ->
-          Prelude.for_emit(
-            base_book ++ [%{name: "bad_word", mode: :run, type: :nat, body: {:word, :future, []}}]
-          )
-        end
-
-        assert_raise ArgumentError, ~r/unhandled f32 op/, fn ->
-          Prelude.for_emit(
-            base_book ++ [%{name: "bad_f32", mode: :run, type: :f32ty, body: {:f32, :future, []}}]
-          )
-        end
-
-        assert_raise ArgumentError, ~r/unhandled term in live_type/, fn ->
-          Prelude.for_emit(
-            base_book ++
-              [%{name: "bad_ty", mode: :run, type: {:word, :future_ty, []}, body: :ze}]
-          )
-        end
-
-        assert_raise ArgumentError, ~r/unhandled choreography node/, fn ->
-          Prelude.for_emit(
-            base_book ++ [%{kind: :choreography, name: "c", roles: ["a"], body: {:future_op}}]
-          )
-        end
-
-        assert_raise ArgumentError, ~r/unhandled session protocol/, fn ->
-          Prelude.for_emit(
-            base_book ++ [%{kind: :session, name: "s", params: [], proto: {:future_proto}}]
-          )
-        end
-
-        assert_raise ArgumentError, ~r/unhandled payload type/, fn ->
-          Prelude.for_emit(
-            base_book ++
-              [%{kind: :session, name: "sp", params: [], proto: {:send, {:future_pay}, :end}}]
-          )
-        end
-
-        assert_raise ArgumentError, ~r/unhandled repr shape/, fn ->
-          Prelude.for_emit(base_book ++ [%{kind: :repr, name: "Nat", body: {:future_shape}}])
-        end
-
-        assert_raise ArgumentError, ~r/unhandled talk node/, fn ->
-          Prelude.for_emit(base_book ++ [%{kind: :talk, name: "tk", body: {:future_talk}}])
-        end
-
-        assert_raise ArgumentError, ~r/unhandled process node/, fn ->
-          Prelude.for_emit(
-            base_book ++ [%{kind: :conform, name: "cf", session: "s", proc: {:future_proc}}]
-          )
-        end
-
-        assert_raise ArgumentError, ~r/unhandled term in erased_type\?/, fn ->
-          Prelude.for_emit(
-            base_book ++
-              [
-                %{
-                  name: "f",
-                  mode: :evidence,
-                  type: {:pi, {:grade, 0, :w}, {:word, :future_ty, []}, "h", :nat},
-                  body: {:lam, {:grade, 0, :w}, {:word, :future_ty, []}, "h", :ze}
-                },
-                %{name: "g", mode: :run, type: :nat, body: {:app, {:var, "f"}, :ze}}
-              ]
-          )
-        end
-      end
-    )
-  end
-
-  defp for_emit_with_timeout(book, timeout_ms \\ 5_000) do
-    task = Task.async(fn -> Prelude.for_emit(book) end)
-
-    case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} ->
-        result
-
-      nil ->
-        flunk("Muro.Prelude.for_emit/1 timed out after #{timeout_ms}ms (nontermination)")
-    end
-  end
-
-  test "Prelude.for_emit terminates on wrapped/mutual/helper cyclic specs and handles beta-redexes, compound grade-0 proofs, rewrite forms, and combined stress cases" do
-    bag = """
-    quotient Bag (B : Type) : Type where
-      nilB  : Bag B
-      consB : B → Bag B → Bag B
-      swapB : Π (x : B) → Π (y : B) → Π (xs : Bag B) →
-              {consB y (consB x xs) ≡ consB x (consB y xs) : Bag B}
-    """
-
-    two = """
-    quotient Two : Type where
-      aTwo : Two
-      bTwo : Two
-      abEq : {aTwo ≡ bTwo : Two}
-    """
-
-    # 1. Bug #1: wrapped recursive spec type families terminate and drop unused Q-raw,
-    #    non-recursive helpers are never poisoned, and flag-flipping/mutual specs retain needed Q-raw.
-    for {label, extra} <- [
-          {"rec_beta_wrapper_drop",
-           """
-           def RecBeta : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc k => (λ (A : Type) → A) (RecBeta k)
-
-           def idRB : run Π (n : Nat) → RecBeta n → Nat :=
-             λ (n : Nat) → λ (_ : RecBeta n) → 0
-           """},
-          {"rec_match_wrapper_drop",
-           """
-           def RecMatch : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc k => match 0 motive (λ _ → Type) | 0 => RecMatch k | suc _ => Nat
-
-           def idRM : run Π (n : Nat) → RecMatch n → Nat :=
-             λ (n : Nat) → λ (_ : RecMatch n) → 0
-           """},
-          {"rec_app_hk_wrapper_drop",
-           """
-           def RecApp : spec Nat → Type → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type → Type)
-                 | 0 => λ (A : Type) → A
-                 | suc k => λ (A : Type) → (λ (B : Type) → B) (RecApp k A)
-
-           def idRA : run Π (n : Nat) → RecApp n Nat → Nat :=
-             λ (n : Nat) → λ (_ : RecApp n Nat) → 0
-           """},
-          {"rec_data_wrapper_drop",
-           """
-           data Peano : Type where
-             pz : Peano
-             ps : Peano → Peano
-
-           def RecData : spec Peano → Type :=
-             λ (p : Peano) →
-               match p motive (λ _ → Type)
-                 | pz => Nat
-                 | ps k => (λ (A : Type) → A) (RecData k)
-
-           def idRD : run Π (p : Peano) → RecData p → Nat :=
-             λ (p : Peano) → λ (_ : RecData p) → 0
-           """},
-          {"rec_pick2_helper_no_poison_drop",
-           """
-           def Pick2 : spec Type → Type → Type :=
-             λ (_ : Type) → λ (B : Type) → B
-
-           def RecK : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc k => Pick2 Two-raw (RecK k)
-
-           def idRK : run Π (n : Nat) → RecK n → Nat :=
-             λ (n : Nat) → λ (_ : RecK n) → 0
-           """},
-          {"rec_const_flag_drop",
-           """
-           def RecConst : spec Nat → Nat → Type :=
-             λ (n : Nat) → λ (flag : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Two-raw
-                 | suc k => RecConst k flag
-
-           def idRC : run Π (n : Nat) → RecConst n 0 → Nat :=
-             λ (n : Nat) → λ (_ : RecConst n 0) → 0
-           """},
-          {"rec_mutual_closed_even_drop",
-           """
-           def EvenTy : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc k => (λ (A : Type) → A) (OddTy k)
-
-           def OddTy : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Two-raw
-                 | suc k => (λ (A : Type) → A) (EvenTy k)
-
-           def idEven2 : run EvenTy 2 → Nat :=
-             λ (_ : EvenTy 2) → 0
-           """},
-          {"rec_cycle_through_helper_drop",
-           """
-           def WrapId : spec Type → Type := λ (A : Type) → A
-
-           def StepH : spec Nat → Type :=
-             λ (k : Nat) →
-               match k motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc j => WrapId ((λ (A : Type) → A) (LoopH j))
-
-           def LoopH : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc k => WrapId (StepH k)
-
-           def idLH : run Π (n : Nat) → LoopH n → Nat :=
-             λ (n : Nat) → λ (_ : LoopH n) → 0
-           """}
-        ] do
-      with_temp_muro(label, two <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw")),
-               "expected #{label} to drop Two-raw"
-
-        assert for_emit_with_timeout(emitted) == emitted
-      end)
-    end
-
-    for {label, extra} <- [
-          {"rec_drop_prod_helper_no_poison_keep",
-           """
-           def Choose : spec Nat → Type → Type :=
-             λ (m : Nat) → λ (A : Type) →
-               match m motive (λ _ → Type)
-                 | 0 => A
-                 | suc _ => Two-raw
-
-           def RecDrop : spec Nat → Nat → Type :=
-             λ (n : Nat) → λ (flag : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Nat × Choose 1 Nat
-                 | suc k => Choose 0 (RecDrop k 1)
-
-           def idRD : run Π (n : Nat) → RecDrop n 0 → Nat :=
-             λ (n : Nat) → λ (_ : RecDrop n 0) → 0
-
-           def eq1 : evidence {idRD 1 (0, aTwo-raw) ≡ 0 : Nat} := refl
-           """},
-          {"rec_app_hk_wrapper_keep",
-           """
-           def RecApp : spec Nat → Type → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type → Type)
-                 | 0 => λ (A : Type) → A
-                 | suc k => λ (A : Type) → (λ (B : Type) → B) (RecApp k A)
-
-           def idRA : run Π (n : Nat) → RecApp n Two-raw → Nat :=
-             λ (n : Nat) → λ (_ : RecApp n Two-raw) → 0
-
-           def eq1 : evidence {idRA 1 aTwo-raw ≡ 0 : Nat} := refl
-           """},
-          {"rec_flag_direct_keep",
-           """
-           def RecFlag : spec Nat → Nat → Type :=
-             λ (n : Nat) → λ (flag : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Two-raw
-                 | suc k => RecFlag k 1
-
-           def idRF : run Π (n : Nat) → RecFlag n 0 → Nat :=
-             λ (n : Nat) → λ (_ : RecFlag n 0) → 0
-
-           def eq1 : evidence {idRF 1 aTwo-raw ≡ 0 : Nat} := refl
-           """},
-          {"rec_countdown_keep",
-           """
-           def RecCD : spec Nat → Nat → Type :=
-             λ (n : Nat) → λ (m : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 =>
-                     match m motive (λ _ → Type)
-                       | 0 => Nat
-                       | suc j =>
-                           match j motive (λ _ → Type)
-                             | 0 => Nat
-                             | suc _ => Two-raw
-                 | suc k => RecCD k (suc m)
-
-           def idRCD : run Π (n : Nat) → RecCD n 0 → Nat :=
-             λ (n : Nat) → λ (_ : RecCD n 0) → 0
-
-           def eq1 : evidence {idRCD 2 aTwo-raw ≡ 0 : Nat} := refl
-           """},
-          {"rec_mutual_open_keep",
-           """
-           def EvenTy : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc k => (λ (A : Type) → A) (OddTy k)
-
-           def OddTy : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Two-raw
-                 | suc k => (λ (A : Type) → A) (EvenTy k)
-
-           def idEven : run Π (n : Nat) → EvenTy n → Nat :=
-             λ (n : Nat) → λ (_ : EvenTy n) → 0
-
-           def eq1 : evidence {idEven 1 aTwo-raw ≡ 0 : Nat} := refl
-           """},
-          {"rec_mutual_flag_flip_keep",
-           """
-           def EvenF : spec Nat → Nat → Type :=
-             λ (n : Nat) → λ (flag : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Two-raw
-                 | suc k => OddF k 1
-
-           def OddF : spec Nat → Nat → Type :=
-             λ (n : Nat) → λ (flag : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc k => EvenF k flag
-
-           def idEF : run Π (n : Nat) → EvenF n 0 → Nat :=
-             λ (n : Nat) → λ (_ : EvenF n 0) → 0
-
-           def eq1 : evidence {idEF 2 aTwo-raw ≡ 0 : Nat} := refl
-           """},
-          {"rec_sibling_no_poison_keep",
-           """
-           def Choose : spec Nat → Type → Type :=
-             λ (m : Nat) → λ (A : Type) →
-               match m motive (λ _ → Type)
-                 | 0 => A
-                 | suc _ => Two-raw
-
-           def RecSib : spec Nat → Nat → Type :=
-             λ (n : Nat) → λ (flag : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Choose 1 Nat
-                 | suc k => Choose 0 (RecSib k 1)
-
-           def useSib : run RecSib 0 0 × RecSib 1 0 → Nat :=
-             λ (_ : RecSib 0 0 × RecSib 1 0) → 0
-
-           def eq1 : evidence {useSib (0, aTwo-raw) ≡ 0 : Nat} := refl
-           """}
-        ] do
-      with_temp_muro(label, two <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw")),
-               "expected #{label} to retain Two-raw"
-
-        assert for_emit_with_timeout(emitted) == emitted
-        assert {:ok, %{tests: 1, skips: []}} = Muro.emit_rust_test(path)
-      end)
-    end
-
-    # Non-shrinking / cyclic synthetic spec definitions must still terminate cleanly.
-    with_temp_muro("nonshrinking_base", two <> "def ok : run Nat := 0\n", fn path ->
+    # Non-shrinking synthetic cyclic specs must still terminate immediately.
+    with_temp_muro("nonshrinking_cycles", two <> "def ok : run Nat := 0\n", fn path ->
       assert {:ok, base} = Load.file(path)
-
       file = hd(base).file
 
       nonshrinking =
@@ -3172,8 +2137,8 @@ defmodule Muro.QuotientSugarTest do
             }
           ]
 
-      emitted_drop = for_emit_with_timeout(nonshrinking)
-      refute Enum.any?(emitted_drop, &(Map.get(&1, :name) == "Two-raw"))
+      pruned_drop = prune_with_timeout(nonshrinking)
+      refute Enum.any?(pruned_drop, &(Map.get(&1, :name) == "Two-raw"))
 
       with_mut =
         nonshrinking ++
@@ -3187,452 +2152,108 @@ defmodule Muro.QuotientSugarTest do
             }
           ]
 
-      emitted_keep = for_emit_with_timeout(with_mut)
-      assert Enum.any?(emitted_keep, &(Map.get(&1, :name) == "Two-raw"))
+      pruned_keep = prune_with_timeout(with_mut)
+      assert Enum.any?(pruned_keep, &(Map.get(&1, :name) == "Two-raw"))
+
+      # Exhaustiveness on `QuotientRaw`: unrecognized declaration/protocol/repr forms raise.
+      assert_raise ArgumentError, ~r/unhandled declaration kind/, fn ->
+        QuotientRaw.prune(base ++ [%{kind: :future_decl, name: "x"}], funs: [])
+      end
+
+      assert_raise ArgumentError, ~r/unhandled repr shape/, fn ->
+        QuotientRaw.prune(base ++ [%{kind: :repr, name: "Nat", body: {:future_shape}}], funs: [])
+      end
+
+      assert_raise ArgumentError, ~r/unhandled session protocol/, fn ->
+        QuotientRaw.prune(
+          base ++ [%{kind: :session, name: "s", params: [], proto: {:future_proto}}],
+          funs: []
+        )
+      end
+
+      assert_raise ArgumentError, ~r/unhandled choreography node/, fn ->
+        QuotientRaw.prune(
+          base ++ [%{kind: :choreography, name: "c", body: {:future_choreo}}],
+          funs: []
+        )
+      end
+
+      assert_raise ArgumentError, ~r/unhandled talk node/, fn ->
+        QuotientRaw.prune(base ++ [%{kind: :talk, name: "t", body: {:future_talk}}], funs: [])
+      end
+
+      assert_raise ArgumentError, ~r/unhandled process node/, fn ->
+        QuotientRaw.prune(
+          base ++ [%{kind: :conform, name: "p", session: "s", proc: {:future_proc}}],
+          funs: []
+        )
+      end
+
+      assert_raise ArgumentError, ~r/unhandled payload type/, fn ->
+        QuotientRaw.prune(
+          base ++ [%{kind: :session, name: "s", params: [], proto: {:send, {:future_pay}, :end}}],
+          funs: []
+        )
+      end
     end)
+  end
 
-    # 2. Bug #2: inline non-erased beta-redexes, nested chains, higher-order beta-redexes,
-    #    `letp`, and `rest != []` with dependent binder types (DROP & KEEP, verified on JS & Bend).
-    for {label, extra, check_js?, check_bend?} <- [
-          {"beta_dep_binder_drop",
-           """
-           def ChooseLive : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc _ => Bag-raw Nat
+  defp prune_with_timeout(book, timeout_ms \\ 5_000) do
+    task = Task.async(fn -> QuotientRaw.prune(book, funs: []) end)
 
-           def f : run Nat :=
-             (λ (n : Nat) → λ (x : ChooseLive n) → 0) 0 5
-           """, true, true},
-          {"beta_nested_and_ho_drop",
-           """
-           def ChooseLive : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc _ => Bag-raw Nat
-
-           def fNested : run Nat :=
-             (λ (n : Nat) → (λ (m : Nat) → λ (x : ChooseLive m) → 0) n) 0 5
-
-           def fHO : run Nat :=
-             (λ (h : Nat → Nat) → λ (x : ChooseLive (h 0)) → 0) (λ (k : Nat) → k) 5
-
-           def fLetp : run Nat :=
-             (λ (p : Nat × Nat) → λ (x : ChooseLive (let (a, _) = p in a)) → 0) (0, 1) 5
-           """, true, true},
-          {"beta_dep_partial_drop",
-           """
-           def ChooseLive : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc _ => Bag-raw Nat
-
-           def fPartial : run Nat → Nat :=
-             (λ (n : Nat) → λ (x : ChooseLive n) → 0) 0
-           """, true, false}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to drop Bag-raw"
-
-        if check_js? do
-          erased = Muro.Grade.erase_book(emitted)
-          assert {:ok, mjs, dts} = Muro.Emit.JS.render(erased, label)
-          refute mjs <> "\n" <> dts =~ "Bag-raw"
-          refute mjs <> "\n" <> dts =~ "Bag_raw"
-        end
-
-        if check_bend? do
-          assert {:ok, bend_src} = Muro.Emit.Bend.render(book, path)
-          refute bend_src =~ "Bagzdraw"
-        end
-      end)
+    case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      nil -> flunk("Muro.Emit.QuotientRaw.prune/2 timed out after #{timeout_ms}ms")
     end
+  end
 
-    for {label, extra} <- [
-          {"beta_dep_binder_keep",
-           """
-           def ChooseLive : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Nat
-                 | suc _ => Bag-raw Nat
+  defp run_all_backends(path, stem) do
+    {:ok, book} = Load.file(path)
+    emitted = Prelude.for_emit(book)
+    erased = Muro.Grade.erase_book(emitted)
+    mod = Module.concat([QuotientMatrixMod, Macro.camelize(stem)])
+    test_mod = Module.concat([QuotientMatrixMod, Macro.camelize(stem) <> "Test"])
 
-           def f : run Nat :=
-             (λ (n : Nat) → λ (x : ChooseLive n) → 0) 1 nilB-raw
-           """},
-          {"beta_rest_nullary_spec_alias_keep",
-           """
-           def MyRaw : spec Type := Bag-raw Nat
+    %{
+      elixir: Muro.emit_file(path, mod),
+      c: Muro.Emit.C.render(erased, stem, path: path),
+      rust: Muro.Emit.Rust.render(erased, stem),
+      rattle: Muro.Emit.Rattle.render(erased, stem),
+      zig: Muro.Emit.Zig.render(erased, stem),
+      js: Muro.Emit.JS.render(erased, stem, path: path),
+      python: Muro.Emit.Python.render(erased, stem),
+      go: Muro.Emit.Go.render(erased, path),
+      lean: Muro.Emit.Lean.render(erased, path),
+      haskell: Muro.Emit.Haskell.render(erased, path),
+      haskell_linear: Muro.Emit.Haskell.render(emitted, path, linear: true),
+      v: Muro.Emit.V.render(erased, path),
+      bend: Muro.Emit.Bend.render(emitted, path),
+      cobol: Muro.Emit.Cobol.render(erased, path),
+      asm: Muro.Emit.Asm.render(erased, stem),
+      verilog: Muro.Emit.Verilog.render(erased, stem, entry: path),
+      wgsl: Muro.Emit.Wgsl.render(erased, stem),
+      otp: Muro.Emit.Otp.render(erased, stem),
+      node: Muro.Emit.Node.render(erased, stem, :a),
+      mbi: Muro.Emit.Mbi.render(emitted),
+      exunit: Muro.emit_exunit(path, test_mod),
+      pytest: Muro.emit_pytest(path),
+      rust_test: Muro.emit_rust_test(path),
+      csharp_test: Muro.emit_csharp_test(path),
+      fsharp_test: Muro.emit_fsharp_test(path)
+    }
+  end
 
-           def PickTyFn : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => Π (A : (0, ω) Type) → Nat
-                 | suc _ => Nat → Nat
+  defp flatten_output({:ok, %{source: s}}) when is_binary(s), do: s
+  defp flatten_output({:ok, {a, b}}) when is_binary(a) and is_binary(b), do: a <> "\n" <> b
+  defp flatten_output({:ok, a, b}) when is_binary(a) and is_binary(b), do: a <> "\n" <> b
+  defp flatten_output({:ok, a}) when is_binary(a), do: a
+  defp flatten_output(other), do: inspect(other, printable_limit: :infinity, limit: :infinity)
 
-           def f : run Nat :=
-             (λ (n : Nat) →
-               match n motive (λ k → PickTyFn k)
-                 | 0 => λ (A : (0, ω) Type) → 42
-                 | suc _ => λ (x : Nat) → x) 0 MyRaw
-           """}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to retain Bag-raw"
-      end)
-    end
-
-    # 3. Bug #3: compound proof-only types under `(0, ω)` / `([0, 0], ω)` drop Q-raw in Bend,
-    #    while mixed/swapping live-data types retain Q-raw.
-    for {label, extra, check_bend?} <- [
-          {"grade0_pi_proof_drop",
-           """
-           def f : run Π (h : (0, ω) (Nat → {nilB-raw ≡ nilB-raw : Bag-raw Nat})) → Nat :=
-             λ (h : (0, ω) (Nat → {nilB-raw ≡ nilB-raw : Bag-raw Nat})) → 5
-
-           def g : run Nat :=
-             f (λ (_ : Nat) → cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl)
-           """, true},
-          {"grade0_prod_proof_drop",
-           """
-           def f : run Π (h : (0, ω) ({nilB-raw ≡ nilB-raw : Bag-raw Nat} × {nilB-raw ≡ nilB-raw : Bag-raw Nat})) → Nat :=
-             λ (h : (0, ω) ({nilB-raw ≡ nilB-raw : Bag-raw Nat} × {nilB-raw ≡ nilB-raw : Bag-raw Nat})) → 5
-
-           def g : run Nat :=
-             f (cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl,
-                cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl)
-           """, true},
-          {"grade00_nested_and_mixed_pair_proof_drop",
-           """
-           def fNested : run Π (h : ([0, 0], ω) (Nat → ({nilB-raw ≡ nilB-raw : Bag-raw Nat} × (Nat → {nilB-raw ≡ nilB-raw : Bag-raw Nat})))) → Nat :=
-             λ (h : ([0, 0], ω) (Nat → ({nilB-raw ≡ nilB-raw : Bag-raw Nat} × (Nat → {nilB-raw ≡ nilB-raw : Bag-raw Nat})))) → 5
-
-           def gNested : run Nat :=
-             fNested (λ (_ : Nat) →
-               (cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl,
-                λ (_ : Nat) → cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl))
-
-           def fMixed : run Π (h : (0, ω) (Nat × {nilB-raw ≡ nilB-raw : Bag-raw Nat})) → Nat :=
-             λ (h : (0, ω) (Nat × {nilB-raw ≡ nilB-raw : Bag-raw Nat})) → 5
-
-           def gMixed : run Nat :=
-             fMixed (0, cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl)
-           """, true},
-          {"grade0_recursive_proof_family_drop",
-           """
-           def AllEq : spec Nat → Type :=
-             λ (n : Nat) →
-               match n motive (λ _ → Type)
-                 | 0 => {nilB-raw ≡ nilB-raw : Bag-raw Nat}
-                 | suc k => (λ (A : Type) → A) ({nilB-raw ≡ nilB-raw : Bag-raw Nat} × AllEq k)
-
-           def mkAllEq : evidence Π (n : Nat) → AllEq n :=
-             λ (n : Nat) →
-               match n motive (λ k → AllEq k)
-                 | 0 => cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl
-                 | suc k => (cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl, mkAllEq k)
-
-           def f : run Π (n : Nat) → Π (h : (0, ω) (AllEq n)) → Nat :=
-             λ (n : Nat) → λ (h : (0, ω) (AllEq n)) → n
-
-           def g : run Π (n : Nat) → Nat :=
-             λ (n : Nat) → f n (mkAllEq n)
-           """, false},
-          {"grade0_always_proof_drop",
-           """
-           ν Stream (A : Type) : Type where
-             uncons : Stream A → A × Stream A
-
-           def zeros : run Stream Nat := unfold 0 (λ (_ : Nat) → (0, 0))
-
-           def zeros_ok : evidence Always Nat (λ (_ : Nat) → {nilB-raw ≡ nilB-raw : Bag-raw Nat}) zeros :=
-             unfold tt (cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl, zeros_ok)
-
-           def f : run Π (h : (0, ω) (Always Nat (λ (_ : Nat) → {nilB-raw ≡ nilB-raw : Bag-raw Nat}) zeros)) → Nat :=
-             λ (h : (0, ω) (Always Nat (λ (_ : Nat) → {nilB-raw ≡ nilB-raw : Bag-raw Nat}) zeros)) → 5
-
-           def g : run Nat := f zeros_ok
-           """, false}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to drop Bag-raw"
-
-        if check_bend? do
-          assert {:ok, bend_src} = Muro.Emit.Bend.render(book, path)
-          refute bend_src =~ "Bagzdraw"
-        end
-      end)
-    end
-
-    # Positive KEEP duals for non-proof `(0, ω)` swapping/mixed types.
-    for {label, extra} <- [
-          {"grade0_mixed_live_pair_keep",
-           """
-           def f : run Π (h : (0, ω) (Bag-raw Nat × {nilB-raw ≡ nilB-raw : Bag-raw Nat})) → Nat :=
-             λ (h : (0, ω) (Bag-raw Nat × {nilB-raw ≡ nilB-raw : Bag-raw Nat})) → 5
-
-           def g : run Nat := f (nilB-raw, refl)
-           """},
-          {"grade0_swapping_rec_proof_or_raw_keep",
-           """
-           def SwapPR : spec Nat → Type → Type → Type :=
-             λ (n : Nat) → λ (A : Type) → λ (B : Type) →
-               match n motive (λ _ → Type)
-                 | 0 => A
-                 | suc k => SwapPR k B A
-
-           def f : run Π (n : Nat) → Π (h : (0, ω) (SwapPR n {nilB-raw ≡ nilB-raw : Bag-raw Nat} (Bag-raw Nat))) → Nat :=
-             λ (n : Nat) → λ (h : (0, ω) (SwapPR n {nilB-raw ≡ nilB-raw : Bag-raw Nat} (Bag-raw Nat))) → n
-           """}
-        ] do
-      with_temp_muro(label, bag <> extra, fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
-               "expected #{label} to retain Bag-raw"
-      end)
-    end
-
-    # 4. Nits #1, #2, #3: `rewrite` with beta-redex and `letp` equations, nullary spec alias
-    #    in untyped fallback, and `{:dual, {:sess, target, args}}` walker.
-    with_temp_muro(
-      "rwt_beta_and_letp_eq_drop",
-      bag <>
-        """
-        data Tag : Type where
-          tRaw : Tag
-          tNat : Tag
-
-        data Tagged : Tag → Type where
-          mkTRaw : (Π (-x : Bag-raw Nat) → Nat) → Tagged tRaw
-          mkTNat : Nat → Tagged tNat
-
-        def runTagged : run Tagged tRaw → Nat :=
-          λ (v : Tagged tRaw) →
-            match v motive (λ (k : Tag) → λ (_ : Tagged k) → Nat)
-              | mkTRaw f => f nilB-raw
-              | mkTNat n => n
-
-        def applyBetaRwt : run Π (t : Tag) → Π (eq : {tRaw ≡ t : Tag}) → Tagged t → Nat :=
-          λ (t : Tag) → λ (eq : {tRaw ≡ t : Tag}) → λ (v : Tagged t) →
-            runTagged (rewrite ((λ (h : {tRaw ≡ t : Tag}) → h) eq) motive (λ k → Tagged k) in v)
-
-        def applyLetpRwt : run Π (t : Tag) → Π (p : {tRaw ≡ t : Tag} × Nat) → Tagged t → Nat :=
-          λ (t : Tag) → λ (p : {tRaw ≡ t : Tag} × Nat) → λ (v : Tagged t) →
-            runTagged (rewrite (let (eq, _) = p in eq) motive (λ k → Tagged k) in v)
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-      end
-    )
-
-    with_temp_muro(
-      "dual_sess_args_walk",
-      two <>
-        """
-        session s_base (n : Nat) := send Nat end
-        session s_dual := dual (s_base 0)
-        def ok : run Nat := 1
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-
-        # Verify `{:dual, {:sess, target, args}}` recurses into `args` uniformly with `:sess`.
-        dual_with_ctor =
-          book ++
-            [
-              %{
-                file: hd(book).file,
-                kind: :session,
-                name: "s_dual_ctor",
-                params: [],
-                proto: {:dual, {:sess, "s_base", [{:con, "aTwo-raw", []}]}}
-              }
-            ]
-
-        emitted_keep = for_emit_with_timeout(dual_with_ctor)
-        assert Enum.any?(emitted_keep, &(Map.get(&1, :name) == "Two-raw"))
-      end
-    )
-
-    # 5. Combined stress tests: recursive spec families + non-recursive helpers + beta-redexes
-    #    + compound proof types + erased binders + rewrite + letp in both DROP and KEEP directions.
-    with_temp_muro(
-      "combined_all_features_drop",
-      bag <>
-        """
-        def Pick2 : spec Type → Type → Type :=
-          λ (_ : Type) → λ (B : Type) → B
-
-        def Choose : spec Nat → Type → Type :=
-          λ (m : Nat) → λ (A : Type) →
-            match m motive (λ _ → Type)
-              | 0 => A
-              | suc _ => Bag-raw Nat
-
-        def RecComb : spec Nat → Nat → Type :=
-          λ (n : Nat) → λ (flag : Nat) →
-            match n motive (λ _ → Type)
-              | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Nat × Choose 1 Nat
-              | suc k => (λ (A : Type) → A) (Pick2 (Bag-raw Nat) (RecComb k flag))
-
-        def useBetaRec : run Nat :=
-          (λ (p : Nat × Nat) →
-            λ (_ : RecComb (let (k, _) = p in k) (let (_, f0) = p in f0)) → 0) (0, 0) 7
-
-        def useOpenConst : run Π (n : Nat) → RecComb n 0 → Nat :=
-          λ (n : Nat) → λ (_ : RecComb n 0) → n
-
-        def useProof : run Π (-b : Bag-raw Nat) →
-            Π (h : (0, ω) (Nat → ({nilB-raw ≡ nilB-raw : Bag-raw Nat} × {nilB-raw ≡ nilB-raw : Bag-raw Nat}))) →
-            Nat :=
-          λ (-b : Bag-raw Nat) →
-          λ (h : (0, ω) (Nat → ({nilB-raw ≡ nilB-raw : Bag-raw Nat} × {nilB-raw ≡ nilB-raw : Bag-raw Nat}))) →
-            useBetaRec
-
-        def callAll : run Nat :=
-          useProof nilB-raw (λ (_ : Nat) →
-            (cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl,
-             cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl))
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        assert for_emit_with_timeout(emitted) == emitted
-      end
-    )
-
-    with_temp_muro(
-      "combined_bend_drop",
-      bag <>
-        """
-        def Pick2 : spec Type → Type → Type :=
-          λ (_ : Type) → λ (B : Type) → B
-
-        def Choose : spec Nat → Type → Type :=
-          λ (m : Nat) → λ (A : Type) →
-            match m motive (λ _ → Type)
-              | 0 => A
-              | suc _ => Bag-raw Nat
-
-        def RecComb : spec Nat → Nat → Type :=
-          λ (n : Nat) → λ (flag : Nat) →
-            match n motive (λ _ → Type)
-              | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Nat × Choose 1 Nat
-              | suc k => (λ (A : Type) → A) (Pick2 (Bag-raw Nat) (RecComb k flag))
-
-        def useBetaRec : run Nat :=
-          (λ (n : Nat) → λ (_ : RecComb n 0) → 0) 0 7
-
-        def useProof : run Π (-b : Bag-raw Nat) →
-            Π (h : (0, ω) (Nat → ({nilB-raw ≡ nilB-raw : Bag-raw Nat} × {nilB-raw ≡ nilB-raw : Bag-raw Nat}))) →
-            Nat :=
-          λ (-b : Bag-raw Nat) →
-          λ (h : (0, ω) (Nat → ({nilB-raw ≡ nilB-raw : Bag-raw Nat} × {nilB-raw ≡ nilB-raw : Bag-raw Nat}))) →
-            useBetaRec
-
-        def callAll : run Nat :=
-          useProof nilB-raw (λ (_ : Nat) →
-            (cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl,
-             cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl))
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-
-        assert {:ok, bend_src} = Muro.Emit.Bend.render(book, path)
-        refute bend_src =~ "Bagzdraw"
-      end
-    )
-
-    with_temp_muro(
-      "combined_js_drop",
-      bag <>
-        """
-        def Pick2 : spec Type → Type → Type :=
-          λ (_ : Type) → λ (B : Type) → B
-
-        def Choose : spec Nat → Type → Type :=
-          λ (m : Nat) → λ (A : Type) →
-            match m motive (λ _ → Type)
-              | 0 => A
-              | suc _ => Bag-raw Nat
-
-        def RecComb : spec Nat → Nat → Type :=
-          λ (n : Nat) → λ (flag : Nat) →
-            match n motive (λ _ → Type)
-              | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Nat × Choose 1 Nat
-              | suc k => (λ (A : Type) → A) (Pick2 (Bag-raw Nat) (RecComb k flag))
-
-        def useOpenAndBeta : run Π (n : Nat) → Π (-b : Bag-raw Nat) → RecComb n 0 → Nat :=
-          λ (n : Nat) → λ (-b : Bag-raw Nat) → λ (_ : RecComb n 0) →
-            (λ (k : Nat) → λ (_ : Choose k Nat) → n) 0 5
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
-        erased = Muro.Grade.erase_book(emitted)
-        assert {:ok, mjs, dts} = Muro.Emit.JS.render(erased, "combined_js_drop")
-        refute mjs <> "\n" <> dts =~ "Bag-raw"
-        refute mjs <> "\n" <> dts =~ "Bag_raw"
-      end
-    )
-
-    with_temp_muro(
-      "combined_all_features_keep",
-      two <>
-        """
-        def Choose : spec Nat → Type → Type :=
-          λ (m : Nat) → λ (A : Type) →
-            match m motive (λ _ → Type)
-              | 0 => A
-              | suc _ => Two-raw
-
-        def RecCombKeep : spec Nat → Nat → Type :=
-          λ (n : Nat) → λ (flag : Nat) →
-            match n motive (λ _ → Type)
-              | 0 => match flag motive (λ _ → Type) | 0 => Nat | suc _ => Nat × Choose 1 Nat
-              | suc k => (λ (A : Type) → A) (Choose 0 (RecCombKeep k 1))
-
-        def useErased : run Π (-h : (Nat → {aTwo-raw ≡ aTwo-raw : Two-raw})) → Nat → Nat :=
-          λ (-h : (Nat → {aTwo-raw ≡ aTwo-raw : Two-raw})) → λ (z : Nat) → z
-
-        def callKeep : run Π (n : Nat) → RecCombKeep n 0 → Nat :=
-          λ (n : Nat) → λ (_ : RecCombKeep n 0) →
-            useErased (λ (_ : Nat) → refl) (let (z, _) = (0, 1) in (λ (m : Nat) → m) z)
-
-        def eq1 : evidence {callKeep 1 (0, aTwo-raw) ≡ 0 : Nat} := refl
-        """,
-      fn path ->
-        assert {:ok, book} = Load.file(path)
-        emitted = for_emit_with_timeout(book)
-        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw"))
-        assert for_emit_with_timeout(emitted) == emitted
-        assert {:ok, %{tests: 1, skips: []}} = Muro.emit_rust_test(path)
-      end
-    )
+  defp mentions_two_raw?(text) when is_binary(text) do
+    String.contains?(text, "Two-raw") or
+      String.contains?(text, "Two_raw") or
+      String.contains?(text, "TwoRaw") or
+      String.contains?(text, "Twozdraw") or
+      String.contains?(text, "aTwo")
   end
 end

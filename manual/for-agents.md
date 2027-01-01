@@ -87,6 +87,7 @@ core-erlang/            Core Erlang subset semantics and lower_agrees
 lib/muro/parser.ex      .muro → named FOAS
 lib/muro/quotient.ex    surface `quotient` desugaring (Form A `Carrier / Rel` and Form B `Type where ...`) into `Quot` + `evidence` combinators
 lib/muro/ast.ex         named FOAS, to_db
+lib/muro/ast/visibility.ex central exhaustive cross-file hiding of quotient-internal names across all AST forms
 lib/muro/print.ex       surface syntax, locations, hole messages
 lib/muro/subst.ex       de Bruijn subst
 lib/muro/check.ex       Elixir mirror of Agda Check (unproved; broader than ⊢)
@@ -108,6 +109,7 @@ lib/muro/std.ex         the ordinary library, embedded at compile time
 lib/muro/std/*.muro     bool, classical, ct, gpu, kernel, le, list, maybe, ord, path, pq, real-class, real-comp, suc_bin, word
 lib/muro/axiom.ex       declared axioms; lines for definitions the entry file reaches; a run that reaches one is refused
 lib/muro/emit.ex        run → Elixir source
+lib/muro/emit/quotient_raw.ex per-backend post-erasure pruning of unreachable Form B `quotient_raw` carriers
 lib/muro/repr.ex        a repr: check the host shape and emit decode/1, decode/2, and encode/2. Not a kernel term.
 lib/muro/emit/equations.ex closed equations shared by the ExUnit, pytest, Rust test, C# test, and F# test suites
 lib/muro/emit/exunit.ex closed equations → one ExUnit module (`--backend exunit`, `kind: :exunit`)

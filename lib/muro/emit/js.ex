@@ -230,6 +230,7 @@ defmodule Muro.Emit.JS do
          {:ok, image} <- Session.prepare(book, path, opts),
          :ok <- clash_book(book, image),
          {:ok, funs} <- elaborate_named(book, gfold2_plans),
+         book = Muro.Emit.QuotientRaw.prune(book, funs: funs),
          {:ok, groups, _} <- Emit.partition_funs(funs, Emit.run_defs(book)) do
       h = helper_map()
       taken = MapSet.new(Map.values(h))
