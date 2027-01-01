@@ -1313,22 +1313,6 @@ defmodule Muro.QuotientSugarTest do
            def f : run Outer := λ (n : Nat) → λ (-x : Bag-raw Nat) → n
            def g : run Nat := f 5 nilB-raw
            """},
-          {"const_k_alias_drop",
-           """
-           def K : spec Π (-A : Type) → Π (-B : Type) → Type := λ (-A : Type) → λ (-B : Type) → B
-           def f : run K (Bag-raw Nat) Nat := 5
-           """},
-          {"beta_redex_drop",
-           """
-           def ViaDrop : spec Type := (λ (-A : Type) → Nat) (Bag-raw Nat)
-           def f : run ViaDrop → Nat := λ (x : ViaDrop) → x
-           """},
-          {"closed_match_alias_drop",
-           """
-           def Choose : spec Nat → Type :=
-             λ (n : Nat) → match n motive (λ _ → Type) | 0 => Bag-raw Nat | suc _ => Nat
-           def f : run Choose 1 := 5
-           """},
           {"ho_box_and_pair_erased_fn_drop",
            """
            def ErasedFn : spec Type := Π (-x : Bag-raw Nat) → Nat
@@ -1347,15 +1331,40 @@ defmodule Muro.QuotientSugarTest do
         refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
                "expected #{label} to drop Bag-raw"
 
-        case Muro.Emit.JS.render(Muro.Grade.erase_book(emitted), label) do
-          {:ok, mjs, dts} ->
-            refute mjs <> dts =~ "Bag-raw"
-            refute mjs <> dts =~ "Bag_raw"
-            refute mjs <> dts =~ "nilB-raw"
+        assert {:error, "c:unsupported" <> _} =
+                 Muro.Emit.JS.render(Muro.Grade.erase_book(emitted), label)
+      end)
+    end
 
-          {:error, _} ->
-            :ok
-        end
+    for {label, extra} <- [
+          {"const_k_alias_drop",
+           """
+           def K : spec Π (-A : Type) → Π (-B : Type) → Type := λ (-A : Type) → λ (-B : Type) → B
+           def f : run K (Bag-raw Nat) Nat := 5
+           """},
+          {"beta_redex_drop",
+           """
+           def ViaDrop : spec Type := (λ (-A : Type) → Nat) (Bag-raw Nat)
+           def f : run ViaDrop → Nat := λ (x : ViaDrop) → x
+           """},
+          {"closed_match_alias_drop",
+           """
+           def Choose : spec Nat → Type :=
+             λ (n : Nat) → match n motive (λ _ → Type) | 0 => Bag-raw Nat | suc _ => Nat
+           def f : run Choose 1 := 5
+           """}
+        ] do
+      with_temp_muro(label, bag <> extra, fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+
+        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
+               "expected #{label} to drop Bag-raw"
+
+        assert {:ok, mjs, dts} = Muro.Emit.JS.render(Muro.Grade.erase_book(emitted), label)
+        refute mjs <> dts =~ "Bag-raw"
+        refute mjs <> dts =~ "Bag_raw"
+        refute mjs <> dts =~ "nilB-raw"
       end)
     end
 
@@ -1890,5 +1899,848 @@ defmodule Muro.QuotientSugarTest do
 
     refute Map.has_key?(defs_by_name, "BagH-raw")
     refute Map.has_key?(defs_by_name, "CMon--eval")
+  end
+
+  test "Prelude.for_emit handles stuck applied type-level eliminators, higher-kinded type families, grade-0 type arguments, dependent match motives, and general nu uncons" do
+    bag = """
+    quotient Bag (B : Type) : Type where
+      nilB  : Bag B
+      consB : B → Bag B → Bag B
+      swapB : Π (x : B) → Π (y : B) → Π (xs : Bag B) →
+              {consB y (consB x xs) ≡ consB x (consB y xs) : Bag B}
+    """
+
+    two = """
+    quotient Two : Type where
+      aTwo : Two
+      bTwo : Two
+      abEq : {aTwo ≡ bTwo : Two}
+    """
+
+    # 1. Stuck applied type-level eliminators (KEEP + rust-test + idempotency).
+    for {label, extra} <- [
+          {"stuck_app_mnat_head_keep",
+           """
+           def PickF : spec Nat → Type → Type :=
+             λ (n : Nat) →
+               match n motive (λ _ → Type → Type)
+                 | 0 => λ (_ : Type) → Two-raw
+                 | suc _ => λ (A : Type) → A
+
+           def idPick : run Π (n : Nat) → PickF n Nat → Nat :=
+             λ (n : Nat) → λ (_ : PickF n Nat) → 0
+
+           def eq1 : evidence {idPick 0 aTwo-raw ≡ 0 : Nat} := refl
+           """},
+          {"stuck_app_mnat_arg_keep",
+           """
+           def PickId : spec Nat → Type → Type :=
+             λ (n : Nat) →
+               match n motive (λ _ → Type → Type)
+                 | 0 => λ (A : Type) → A
+                 | suc _ => λ (_ : Type) → Nat
+
+           def idPick : run Π (n : Nat) → PickId n Two-raw → Nat :=
+             λ (n : Nat) → λ (_ : PickId n Two-raw) → 0
+
+           def eq1 : evidence {idPick 0 aTwo-raw ≡ 0 : Nat} := refl
+           """},
+          {"stuck_app_letp_arg_keep",
+           """
+           def FromPair : spec (Nat × Nat) → Type → Type :=
+             λ (p : Nat × Nat) → let (_, _) = p in λ (A : Type) → A
+
+           def idP : run Π (p : Nat × Nat) → FromPair p Two-raw → Nat :=
+             λ (p : Nat × Nat) → λ (_ : FromPair p Two-raw) → 0
+
+           def eq1 : evidence {idP (0, 0) aTwo-raw ≡ 0 : Nat} := refl
+           """},
+          {"stuck_app_mdata_mwbool_mopt_matom_munit_keep",
+           """
+           data Flag : Type where
+             fA : Flag
+             fB : Flag
+
+           def PickFlag : spec Flag → Type → Type :=
+             λ (f : Flag) → match f motive (λ _ → Type → Type)
+               | fA => λ (A : Type) → A
+               | fB => λ (_ : Type) → Nat
+
+           def PickBool : spec WBool → Type → Type :=
+             λ (b : WBool) → match b motive (λ _ → Type → Type)
+               | wtrue => λ (A : Type) → A
+               | wfalse => λ (_ : Type) → Nat
+
+           def PickOpt : spec Opt Nat → Type → Type :=
+             λ (o : Opt Nat) → match o motive (λ _ → Type → Type)
+               | wsome _ => λ (A : Type) → A
+               | wnone => λ (_ : Type) → Nat
+
+           def PickAtom : spec Atom → Type → Type :=
+             λ (a : Atom) → match a motive (λ _ → Type → Type)
+               | :go => λ (A : Type) → A
+
+           def PickUnit : spec Unit → Type → Type :=
+             λ (u : Unit) → match u motive (λ _ → Type → Type)
+               | tt => λ (A : Type) → A
+
+           def useFlag : run Π (f : Flag) → PickFlag f Two-raw → Nat :=
+             λ (f : Flag) → λ (_ : PickFlag f Two-raw) → 0
+
+           def useBool : run Π (b : WBool) → PickBool b Two-raw → Nat :=
+             λ (b : WBool) → λ (_ : PickBool b Two-raw) → 0
+
+           def useOpt : run Π (o : Opt Nat) → PickOpt o Two-raw → Nat :=
+             λ (o : Opt Nat) → λ (_ : PickOpt o Two-raw) → 0
+
+           def useAtom : run Π (a : Atom) → PickAtom a Two-raw → Nat :=
+             λ (a : Atom) → λ (_ : PickAtom a Two-raw) → 0
+
+           def useUnit : run Π (u : Unit) → PickUnit u Two-raw → Nat :=
+             λ (u : Unit) → λ (_ : PickUnit u Two-raw) → 0
+
+           def eq1 : evidence {useFlag fA aTwo-raw ≡ 0 : Nat} := refl
+           """},
+          {"higher_kinded_rec_spec_keep",
+           """
+           def RecHK : spec Nat → (Type → Type) → Type :=
+             λ (n : Nat) → λ (F : Type → Type) →
+               match n motive (λ _ → Type)
+                 | 0 => F Nat
+                 | suc k => RecHK k (λ (_ : Type) → Two-raw)
+
+           def idRec : run Π (n : Nat) → RecHK n (λ (A : Type) → A) → Nat :=
+             λ (n : Nat) → λ (_ : RecHK n (λ (A : Type) → A)) → 0
+
+           def eq1 : evidence {idRec 1 aTwo-raw ≡ 0 : Nat} := refl
+           """}
+        ] do
+      with_temp_muro(label, two <> extra, fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+
+        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw")),
+               "expected #{label} to retain Two-raw"
+
+        assert Prelude.for_emit(emitted) == emitted
+        assert {:ok, %{tests: 1, skips: []}} = Muro.emit_rust_test(path)
+      end)
+    end
+
+    # Higher-kinded `param : spec (Type → Type) → Type` and `data HKBox (F : Type → Type)` KEEP.
+    with_temp_muro(
+      "higher_kinded_param_keep",
+      bag <>
+        """
+        param P : spec (Type → Type) → Type
+        def BoxRaw : spec Type → Type := λ (A : Type) → Bag-raw A
+        param useP : run P BoxRaw → Nat
+        """,
+      fn path ->
+        assert {:ok, book} = Load.file(path, params: :open)
+        emitted = Prelude.for_emit(book)
+        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
+        assert Prelude.for_emit(emitted) == emitted
+      end
+    )
+
+    with_temp_muro(
+      "higher_kinded_data_and_run_keep",
+      bag <>
+        """
+        data HKIdx : (Type → Type) → Type where
+          mkHK : HKIdx (λ (A : Type) → Bag-raw A)
+
+        def useHKIdx : run HKIdx (λ (A : Type) → Bag-raw A) → Nat :=
+          λ (v : HKIdx (λ (A : Type) → Bag-raw A)) →
+            match v motive (λ (F : Type → Type) → λ (_ : HKIdx F) → Nat)
+              | mkHK => 1
+
+        def useHKRun : run Π (-F : Type → Type) → F (Bag-raw Nat) → Nat :=
+          λ (-F : Type → Type) → λ (_ : F (Bag-raw Nat)) → 0
+        """,
+      fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
+      end
+    )
+
+    # Dual DROP: stuck applied eliminators and higher-kinded families that ignore/erase Q-raw.
+    for {label, extra} <- [
+          {"stuck_app_mnat_ignore_and_erased_drop",
+           """
+           def IgnoreF : spec Nat → Type → Type :=
+             λ (n : Nat) →
+               match n motive (λ _ → Type → Type)
+                 | 0 => λ (_ : Type) → Nat
+                 | suc _ => λ (_ : Type) → Unit
+
+           def ErasedBranch : spec Nat → Type → Type :=
+             λ (n : Nat) →
+               match n motive (λ _ → Type → Type)
+                 | 0 => λ (A : Type) → Π (-x : A) → Nat
+                 | suc _ => λ (_ : Type) → Nat
+
+           def FromPairDrop : spec (Nat × Nat) → Type → Type :=
+             λ (p : Nat × Nat) → let (_, _) = p in λ (_ : Type) → Nat
+
+           def f1 : run Π (n : Nat) → IgnoreF n (Bag-raw Nat) → Nat :=
+             λ (n : Nat) → λ (_ : IgnoreF n (Bag-raw Nat)) → n
+
+           def f2 : run Π (n : Nat) → ErasedBranch n (Bag-raw Nat) → Nat :=
+             λ (n : Nat) → λ (_ : ErasedBranch n (Bag-raw Nat)) → n
+
+           def f3 : run Π (p : Nat × Nat) → FromPairDrop p (Bag-raw Nat) → Nat :=
+             λ (p : Nat × Nat) → λ (_ : FromPairDrop p (Bag-raw Nat)) → 0
+           """},
+          {"higher_kinded_erased_drop",
+           """
+           def EraseHK : spec (Type → Type) → Type :=
+             λ (F : Type → Type) → Π (-x : F Nat) → Nat
+
+           def useEraseHK : run EraseHK (λ (A : Type) → Bag-raw A) :=
+             λ (-x : Bag-raw Nat) → 0
+
+           def useValIdxHK : run Π (-F : Bag-raw Nat → Type) → F nilB-raw → Nat :=
+             λ (-F : Bag-raw Nat → Type) → λ (_ : F nilB-raw) → 0
+           """}
+        ] do
+      with_temp_muro(label, bag <> extra, fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+
+        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
+               "expected #{label} to drop Bag-raw"
+      end)
+    end
+
+    # 2. Compound type arguments passed to grade-0 Type binders `(0, ω) Type` / `([0, 0], ω) Type`.
+    for {label, extra, check_bend?} <- [
+          {"grade0_type_prod_keep",
+           """
+           def tag0 : run Π (A : (0, ω) Type) → Nat := λ (A : (0, ω) Type) → 42
+           def useProd : run Nat := tag0 (Bag-raw Nat × Nat)
+           """, true},
+          {"grade00_type_prod_keep",
+           """
+           def tag00 : run Π (A : ([0, 0], ω) Type) → Nat := λ (A : ([0, 0], ω) Type) → 42
+           def useProd : run Nat := tag00 (Bag-raw Nat × Nat)
+           """, true},
+          {"grade0_type_opt_and_alias_and_beta_keep",
+           """
+           def MyRaw : spec Type := Bag-raw Nat
+           def tag0 : run Π (A : (0, ω) Type) → Nat := λ (A : (0, ω) Type) → 42
+           def useOpt : run Nat := tag0 (Opt MyRaw)
+           def useBeta : run Nat := (λ (A : (0, ω) Type) → 42) (Bag-raw Nat × Nat)
+           """, false},
+          {"grade0_type_stream_and_fn_keep",
+           """
+           def tag0 : run Π (A : (0, ω) Type) → Nat := λ (A : (0, ω) Type) → 42
+           def useStream : run Nat := tag0 (Stream (Bag-raw Nat))
+           def useFn : run Nat := tag0 (Bag-raw Nat → Nat)
+           """, false}
+        ] do
+      with_temp_muro(label, bag <> extra, fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+
+        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
+               "expected #{label} to retain Bag-raw"
+
+        assert Prelude.for_emit(emitted) == emitted
+
+        if check_bend? do
+          assert {:ok, bend_src} = Muro.Emit.Bend.render(book, path)
+          assert bend_src =~ "Bagzdraw<Nat>"
+        end
+      end)
+    end
+
+    for {label, extra} <- [
+          {"grade0_type_erased_arg_drop",
+           """
+           def K : spec Π (-A : Type) → Π (-B : Type) → Type := λ (-A : Type) → λ (-B : Type) → B
+           def tag0 : run Π (A : (0, ω) Type) → Nat := λ (A : (0, ω) Type) → 42
+           def useQuot : run Nat := tag0 (Bag Nat)
+           def useErasedPi : run Nat := tag0 (Π (-x : Bag-raw Nat) → Nat)
+           def useIdt : run Nat := tag0 {nilB-raw ≡ nilB-raw : Bag-raw Nat}
+           def useK : run Nat := tag0 (K (Bag-raw Nat) Nat)
+           """},
+          {"grade0_proof_arg_evidence_call_drop",
+           """
+           def f : run Π (h : (0, ω) {nilB-raw ≡ nilB-raw : Bag-raw Nat}) → Nat :=
+             λ (h : (0, ω) {nilB-raw ≡ nilB-raw : Bag-raw Nat}) → 5
+           def g : run Nat :=
+             f (cong (Bag-raw Nat) (Bag-raw Nat) (λ (x : Bag-raw Nat) → x) nilB-raw nilB-raw refl)
+           """}
+        ] do
+      with_temp_muro(label, bag <> extra, fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+
+        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
+               "expected #{label} to drop Bag-raw"
+      end)
+    end
+
+    # 3. Dependent match motives in `mdata`, indexed `mdata`, `mwbool`, `mopt`, `matom`, `munit`,
+    #    and `rwt` drop erased `Bag-raw` (verified cleanly in JS .mjs/.d.ts and Python .py/.pyi).
+    for {label, extra, check_js_py?} <- [
+          {"dep_mdata_drop",
+           """
+           data Tag : Type where
+             tRaw : Tag
+             tNat : Tag
+
+           def TOf : spec Tag → Type :=
+             λ (t : Tag) →
+               match t motive (λ _ → Type)
+                 | tRaw => Π (-x : Bag-raw Nat) → Nat
+                 | tNat => Nat
+
+           def applyTag : run Π (t : Tag) → TOf t → Nat :=
+             λ (t : Tag) →
+               match t motive (λ (k : Tag) → TOf k → Nat)
+                 | tRaw => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
+                 | tNat => λ (n : Nat) → n
+           """, true},
+          {"dep_indexed_mdata_drop",
+           """
+           data ITag : Nat → Type where
+             iRaw : ITag 0
+             iNat : ITag 1
+
+           def IOf : spec Nat → Type :=
+             λ (n : Nat) →
+               match n motive (λ _ → Type)
+                 | 0 => Π (-x : Bag-raw Nat) → Nat
+                 | suc _ => Nat
+
+           def applyITag : run Π (n : Nat) → Π (t : ITag n) → IOf n → Nat :=
+             λ (n : Nat) → λ (t : ITag n) →
+               match t motive (λ (k : Nat) → λ (_ : ITag k) → IOf k → Nat)
+                 | iRaw => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
+                 | iNat => λ (m : Nat) → m
+           """, true},
+          {"dep_mwbool_drop",
+           """
+           def BOf : spec WBool → Type :=
+             λ (b : WBool) →
+               match b motive (λ _ → Type)
+                 | wtrue => Π (-x : Bag-raw Nat) → Nat
+                 | wfalse => Nat
+
+           def applyBool : run Π (b : WBool) → BOf b → Nat :=
+             λ (b : WBool) →
+               match b motive (λ (k : WBool) → BOf k → Nat)
+                 | wtrue => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
+                 | wfalse => λ (n : Nat) → n
+           """, true},
+          {"dep_mopt_drop",
+           """
+           def OOf : spec Opt U32 → Type :=
+             λ (o : Opt U32) →
+               match o motive (λ _ → Type)
+                 | wsome _ => Π (-x : Bag-raw Nat) → Nat
+                 | wnone => Nat
+
+           def applyOpt : run Π (o : Opt U32) → OOf o → Nat :=
+             λ (o : Opt U32) →
+               match o motive (λ (k : Opt U32) → OOf k → Nat)
+                 | wsome _ => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
+                 | wnone => λ (n : Nat) → n
+           """, true},
+          {"dep_matom_drop",
+           """
+           def AOf : spec Atom → Type :=
+             λ (a : Atom) →
+               match a motive (λ _ → Type)
+                 | :raw => Π (-x : Bag-raw Nat) → Nat
+                 | :num => Nat
+
+           def applyAtom : run Π (a : Atom) → AOf a → Nat :=
+             λ (a : Atom) →
+               match a motive (λ (k : Atom) → AOf k → Nat)
+                 | :raw => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
+                 | :num => λ (n : Nat) → n
+           """, true},
+          {"dep_munit_and_rwt_drop",
+           """
+           data Tag : Type where
+             tRaw : Tag
+             tNat : Tag
+
+           data Tagged : Tag → Type where
+             mkTRaw : (Π (-x : Bag-raw Nat) → Nat) → Tagged tRaw
+             mkTNat : Nat → Tagged tNat
+
+           def UOf : spec Unit → Type :=
+             λ (u : Unit) → match u motive (λ _ → Type) | tt => Π (-x : Bag-raw Nat) → Nat
+
+           def applyUnit : run Π (u : Unit) → UOf u → Nat :=
+             λ (u : Unit) →
+               match u motive (λ (k : Unit) → UOf k → Nat)
+                 | tt => λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw
+
+           def runTagged : run Tagged tRaw → Nat :=
+             λ (v : Tagged tRaw) →
+               match v motive (λ (k : Tag) → λ (_ : Tagged k) → Nat)
+                 | mkTRaw f => f nilB-raw
+                 | mkTNat n => n
+
+           def applyRwt : run Π (t : Tag) → Π (eq : {tRaw ≡ t : Tag}) → Tagged t → Nat :=
+             λ (t : Tag) → λ (eq : {tRaw ≡ t : Tag}) → λ (v : Tagged t) →
+               runTagged (rewrite eq motive (λ k → Tagged k) in v)
+
+           def applySymRwt : run Π (t : Tag) → Π (eq : {t ≡ tRaw : Tag}) → Tagged t → Nat :=
+             λ (t : Tag) → λ (eq : {t ≡ tRaw : Tag}) → λ (v : Tagged t) →
+               runTagged (rewrite (sym Tag t tRaw eq) motive (λ k → Tagged k) in v)
+
+           def rwtRawEq : run Π (eq : {nilB-raw ≡ nilB-raw : Bag-raw Nat}) → Nat :=
+             λ (eq : {nilB-raw ≡ nilB-raw : Bag-raw Nat}) →
+               (rewrite eq motive (λ _ → Π (-x : Bag-raw Nat) → Nat) in (λ (-x : Bag-raw Nat) → 0)) nilB-raw
+
+           def betaErasedFn : run Nat :=
+             (λ (f : Π (-x : Bag-raw Nat) → Nat) → f nilB-raw) (λ (-x : Bag-raw Nat) → 0)
+           """, false}
+        ] do
+      with_temp_muro(label, bag <> extra, fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+
+        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
+               "expected #{label} to drop Bag-raw"
+
+        if check_js_py? do
+          erased = Muro.Grade.erase_book(emitted)
+          assert {:ok, mjs, dts} = Muro.Emit.JS.render(erased, label)
+          refute mjs <> "\n" <> dts =~ "Bag-raw"
+          refute mjs <> "\n" <> dts =~ "Bag_raw"
+          refute mjs <> "\n" <> dts =~ "nilB-raw"
+
+          assert {:ok, py_src, pyi_src} = Muro.Emit.Python.render(erased, label)
+          refute py_src <> "\n" <> pyi_src =~ "Bag-raw"
+          refute py_src <> "\n" <> pyi_src =~ "Bag_raw"
+          refute py_src <> "\n" <> pyi_src =~ "nilB-raw"
+        end
+      end)
+    end
+
+    # Positive KEEP duals for inline `Opt (Bag-raw Nat)` beta-redex and `memp`.
+    for {label, extra} <- [
+          {"beta_wnone_opt_raw_keep",
+           """
+           def f : run Nat :=
+             (λ (o : Opt (Bag-raw Nat)) →
+               match o motive (λ _ → Nat)
+                 | wsome _ => 1
+                 | wnone => 0) wnone
+           """},
+          {"memp_returning_raw_keep",
+           """
+           def absurdRaw : run Empty → Nat :=
+             λ (e : Empty) →
+               match (matchEmpty e motive (λ _ → Bag-raw Nat)) motive (λ _ → Nat)
+                 | nilB-raw => 0
+                 | consB-raw _ _ => 1
+           """}
+        ] do
+      with_temp_muro(label, bag <> extra, fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+
+        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw")),
+               "expected #{label} to retain Bag-raw"
+      end)
+    end
+
+    # 4. `Stream` / general `ν` / `unfold` / `uncons` / `Always` (Nit #2, both DROP and KEEP).
+    with_temp_muro(
+      "general_nu_uncons_drop",
+      bag <>
+        """
+        ν Stream (A : Type) : Type where
+          uncons : Stream A → A × Stream A
+
+        def erasedStream : run Stream (Π (-x : Bag-raw Nat) → Nat) :=
+          unfold 0 (λ (+n : Nat) → (λ (-x : Bag-raw Nat) → n, suc n))
+
+        def headErasedStream : run Nat :=
+          let (h, _tl) = uncons erasedStream in h nilB-raw
+
+        def zeros : run Stream Nat := unfold 0 (λ (_ : Nat) → (0, 0))
+
+        def zeros_ok : evidence Always Nat (λ (_ : Nat) → {nilB-raw ≡ nilB-raw : Bag-raw Nat}) zeros :=
+          unfold tt (refl, zeros_ok)
+
+        def useErasedAlways : run Π (-h : Always Nat (λ (_ : Nat) → {nilB-raw ≡ nilB-raw : Bag-raw Nat}) zeros) → Nat :=
+          λ (-h : Always Nat (λ (_ : Nat) → {nilB-raw ≡ nilB-raw : Bag-raw Nat}) zeros) → 0
+        """,
+      fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
+
+        # General non-Stream `{:nu, f}` where `f` unfolds to `(Π (-x : Bag-raw Nat) → Nat) × (Nat × X)`:
+        # `ucons` unfolds via `Subst.inst(f, s_ty)`, so `h nilB-raw` still drops `Bag-raw`.
+        gen_nu_ty =
+          {:nu, "X",
+           {:prod, {:pi, :erased, {:app, {:var, "Bag-raw"}, :nat}, "x", :nat},
+            {:prod, :nat, {:var, "X"}}}}
+
+        gen_book =
+          book ++
+            [
+              %{
+                name: "useGenNu",
+                mode: :run,
+                type: {:pi, :affine, gen_nu_ty, "s", :nat},
+                body:
+                  {:lam, :affine, gen_nu_ty, "s",
+                   {:letp, {:ucons, {:var, "s"}}, "h", "rest",
+                    {:app, {:var, "h"}, {:var, "nilB-raw"}}}}
+              }
+            ]
+
+        gen_emitted = Prelude.for_emit(gen_book)
+        refute Enum.any?(gen_emitted, &(Map.get(&1, :name) == "Bag-raw"))
+      end
+    )
+
+    with_temp_muro(
+      "general_nu_uncons_keep",
+      bag <>
+        """
+        ν Stream (A : Type) : Type where
+          uncons : Stream A → A × Stream A
+
+        def rawStream : run Stream (Bag-raw Nat) :=
+          unfold 0 (λ (n : Nat) → (nilB-raw, suc n))
+
+        def headRawStream : run Nat :=
+          let (h, _tl) = uncons rawStream in
+            match h motive (λ _ → Nat)
+              | nilB-raw => 0
+              | consB-raw _ _ => 1
+        """,
+      fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
+      end
+    )
+  end
+
+  test "Prelude.for_emit protocol walkers ignore non-payload names and exhaustively audit all AST constructors" do
+    bag = """
+    quotient Bag (B : Type) : Type where
+      nilB  : Bag B
+      consB : B → Bag B → Bag B
+    """
+
+    two = """
+    quotient Two : Type where
+      aTwo : Two
+      bTwo : Two
+      abEq : {aTwo ≡ bTwo : Two}
+    """
+
+    # 1. Protocol/repr/family name collisions do NOT falsely retain Q-raw (Nit #1).
+    for {label, extra, check_go_rust?} <- [
+          {"choreo_label_role_choice_recfield_collision_drop",
+           """
+           choreography c_label
+             roles a, b
+             a -> b : aTwo-raw Nat
+
+           choreography c_role
+             roles aTwo-raw, b
+             aTwo-raw -> b : msg { aTwo-raw : Nat }
+
+           choreography c_choice
+             roles a, b
+             a chooses
+               aTwo-raw: a -> b : ok Nat
+               bTwo-raw: a -> b : no Nat
+
+           def ok : run Nat := 1
+           """, true},
+          {"session_binder_param_collision_drop",
+           """
+           session s_dep := send (aTwo-raw : Nat) end
+           session s_par (aTwo-raw : Nat) := send (Vec Nat aTwo-raw) end
+           def ok : run Nat := 1
+           """, false},
+          {"talk_party_collision_drop",
+           """
+           talk t_col := say aTwo-raw b Nat over
+           def ok : run Nat := 1
+           """, false},
+          {"repr_map_key_and_atom_collision_drop",
+           """
+           data Flag : Type where
+             onF : Flag
+             offF : Flag
+
+           data Box : Type where
+             mkB : Nat → Box
+
+           repr Flag := onF => :aTwo-raw
+                      | offF => :other
+
+           repr Box := map { "Two-raw" => integer }
+
+           def ok : run Nat := 1
+           """, false},
+          {"family_once_step_collision_drop",
+           """
+           data Step : Type where
+             stepA : Step
+
+           data Rep : Type where
+             repOk : Rep
+
+           session s-work := send Rep end
+           session s-wait := recv Rep end
+           conform p-work : s-work := put repOk done
+           conform p-wait : s-wait := get (r : Rep) done
+           meet slot : p-wait with p-work buffer 1
+
+           family fam : slot per key of Step
+             stepA never held
+             aTwo-raw once, held until stepA resolved for every key
+
+           def ok : run Nat := 1
+           """, false}
+        ] do
+      with_temp_muro(label, two <> extra, fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+
+        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw")),
+               "expected #{label} to drop Two-raw"
+
+        if check_go_rust? do
+          erased = Muro.Grade.erase_book(emitted)
+          assert {:ok, go_src} = Muro.Emit.Go.render(erased, path)
+          refute go_src =~ "TwoRaw"
+          assert {:ok, rs_src} = Muro.Emit.Rust.render(erased, label)
+          refute rs_src =~ "Two_raw"
+          assert {:ok, mjs, dts} = Muro.Emit.JS.render(erased, label)
+          refute mjs <> dts =~ "Two_raw"
+          assert {:ok, lean_src} = Muro.Emit.Lean.render(book, path)
+          refute lean_src =~ "TwoRaw"
+        end
+      end)
+    end
+
+    # Positive protocol KEEP: nested choreography/talk/repr payloads.
+    for {label, extra} <- [
+          {"choreo_nested_payload_keep",
+           """
+           choreography c_nested
+             roles a, b
+             a -> b : msg (Nat * { x : Vec Two-raw 2 })
+           def ok : run Nat := 1
+           """},
+          {"talk_payload_keep",
+           """
+           talk t_pay := say a b Two-raw over
+           def ok : run Nat := 1
+           """},
+          {"repr_nested_ref_and_else_ctor_keep",
+           """
+           data Holder : Type where
+             mkH : Two-raw → Holder
+
+           repr Two-raw := aTwo-raw => "a"
+                         | bTwo-raw => "b"
+
+           repr Holder := map { "v" => Two-raw else aTwo-raw }
+
+           def ok : run Nat := 1
+           """},
+          {"family_key_kind_keep",
+           """
+           data Rep : Type where
+             repOk : Rep
+
+           session s-work := send Rep end
+           session s-wait := recv Rep end
+           conform p-work : s-work := put repOk done
+           conform p-wait : s-wait := get (r : Rep) done
+           meet slot : p-wait with p-work buffer 1
+
+           family fam : slot per key of Two-raw
+             aTwo-raw never held
+             bTwo-raw held until aTwo-raw resolved
+
+           def ok : run Nat := 1
+           """}
+        ] do
+      with_temp_muro(label, two <> extra, fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+
+        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Two-raw")),
+               "expected #{label} to retain Two-raw"
+      end)
+    end
+
+    # 2. Strings, Bytes, Slices, `sliceFold`/`bytesFold`, Words, I64, F32, Tensor audit (DROP & KEEP).
+    with_temp_muro(
+      "prim_ops_erased_drop",
+      bag <>
+        """
+        import "std:maybe.muro"
+
+        def ignS : run Π (-b : Bag-raw Nat) → String := λ (-b : Bag-raw Nat) → "a"
+        def ignB : run Π (-b : Bag-raw Nat) → Bytes := λ (-b : Bag-raw Nat) → b"ab"
+        def ignU : run Π (-b : Bag-raw Nat) → U32 := λ (-b : Bag-raw Nat) → toU32 1
+        def ignI : run Π (-b : Bag-raw Nat) → I64 := λ (-b : Bag-raw Nat) → toI64 1
+        def ignF : run Π (-b : Bag-raw Nat) → F32 := λ (-b : Bag-raw Nat) → f32 1.0
+
+        def useStrEq : run WBool := strEq (strCat (ignS nilB-raw) "b") "ab"
+        def useStrLen : run Nat := strLen (ignS nilB-raw)
+
+        def useBytesEq : run WBool :=
+          bytesEq (bytesCat (ignB nilB-raw) (strBytes (ignS nilB-raw))) b"aba"
+
+        def useSliceEq : run WBool :=
+          sliceEq (slice (ignB nilB-raw) (toU64 0) (toU64 1)) (sliceUntil (ignB nilB-raw) (toU8 98))
+
+        def useSliceAfter : run Slice := sliceAfter (ignB nilB-raw) (toU8 97)
+        def useSliceGet : run Opt U8 := sliceGet (ignB nilB-raw) (toU64 0)
+        def useBytesGet : run Opt U8 := bytesGet (ignB nilB-raw) (toU64 0)
+        def useSliceUncons : run Maybe (U8 × Slice) := sliceUncons (ignB nilB-raw)
+        def useLens : run U64 := addi (bytesLen (ignB nilB-raw)) (sliceLen (ignB nilB-raw))
+
+        def useSliceFold : run Nat :=
+          (sliceFold (Π (-x : Bag-raw Nat) → Nat)
+            (λ (-x : Bag-raw Nat) → 0)
+            (λ (_ : U8) → λ (_ : Slice) → λ (acc : Π (-x : Bag-raw Nat) → Nat) → λ (-x : Bag-raw Nat) → acc nilB-raw)
+            (ignB nilB-raw)) nilB-raw
+
+        def useBytesFold : run Nat :=
+          (bytesFold (Π (-x : Bag-raw Nat) → Nat)
+            (λ (-x : Bag-raw Nat) → 0)
+            (λ (_ : U8) → λ (_ : Slice) → λ (acc : Π (-x : Bag-raw Nat) → Nat) → λ (-x : Bag-raw Nat) → acc nilB-raw)
+            (ignB nilB-raw)) nilB-raw
+
+        def useAddc : run Opt U32 := addc (ignU nilB-raw) (toU32 1)
+        def useSubc : run Opt U32 := subc (ignU nilB-raw) (toU32 1)
+        def useMulc : run Opt U32 := mulc (ignU nilB-raw) (toU32 2)
+        def useDivi : run Opt U32 := divi (ignU nilB-raw) (toU32 1)
+        def useRemi : run Opt U32 := remi (ignU nilB-raw) (toU32 1)
+        def useEqi : run WBool := eqi (ignU nilB-raw) (toU32 1)
+        def useLti : run WBool := lti (ignU nilB-raw) (toU32 2)
+        def useLei : run WBool := lei (ignU nilB-raw) (toU32 2)
+
+        def useBitwise : run U32 :=
+          andi (ori (xori (noti (ignU nilB-raw)) (toU32 1)) (toU32 2)) (toU32 3)
+
+        def useArithShift : run Nat :=
+          toNat (asU64 (shri (shli (subi (muli (addi (ignU nilB-raw) (toU32 1)) (toU32 2)) (toU32 1)) 1) 1))
+
+        def useI64AndTensor : run Tensor I64 (toI64 2) :=
+          addt (packI (addi (ignI nilB-raw) (toI64 1)) (muli (ignI nilB-raw) (toI64 2)))
+               (packI (toI64 0) (toI64 0))
+
+        def useF32Val : run F32 :=
+          fadd (fsub (fmul (fdiv (fmin (fmax (fneg (ignF nilB-raw)) (frsqrt (ignF nilB-raw))) (f32 1.0)) (f32 1.0)) (f32 1.0)) (f32 0.0)) (f32 0.0)
+
+        def useFlt : run WBool := flt (ignF nilB-raw) (f32 2.0)
+        def useFle : run WBool := fle (ignF nilB-raw) (f32 2.0)
+        """,
+      fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+        refute Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
+      end
+    )
+
+    with_temp_muro(
+      "prim_ops_live_keep",
+      bag <>
+        """
+        def keepSliceFold : run Bag-raw Nat :=
+          sliceFold (Bag-raw Nat) nilB-raw
+            (λ (_ : U8) → λ (_ : Slice) → λ (acc : Bag-raw Nat) → acc)
+            b"ab"
+
+        def keepBytesFold : run Bag-raw Nat :=
+          bytesFold (Bag-raw Nat) nilB-raw
+            (λ (_ : U8) → λ (_ : Slice) → λ (acc : Bag-raw Nat) → acc)
+            b"ab"
+        """,
+      fn path ->
+        assert {:ok, book} = Load.file(path)
+        emitted = Prelude.for_emit(book)
+        assert Enum.any?(emitted, &(Map.get(&1, :name) == "Bag-raw"))
+      end
+    )
+
+    # 3. Exhaustiveness guard: unrecognized term, op, protocol, payload, or repr nodes
+    #    raise `ArgumentError` instead of silently dropping or retaining `Q-raw`.
+    with_temp_muro(
+      "exhaustiveness_base",
+      two <> "def ok : run Nat := 0\n",
+      fn path ->
+        assert {:ok, base_book} = Load.file(path)
+
+        assert_raise ArgumentError, ~r/unhandled word op/, fn ->
+          Prelude.for_emit(
+            base_book ++ [%{name: "bad_word", mode: :run, type: :nat, body: {:word, :future, []}}]
+          )
+        end
+
+        assert_raise ArgumentError, ~r/unhandled f32 op/, fn ->
+          Prelude.for_emit(
+            base_book ++ [%{name: "bad_f32", mode: :run, type: :f32ty, body: {:f32, :future, []}}]
+          )
+        end
+
+        assert_raise ArgumentError, ~r/unhandled term in live_type/, fn ->
+          Prelude.for_emit(
+            base_book ++
+              [%{name: "bad_ty", mode: :run, type: {:word, :future_ty, []}, body: :ze}]
+          )
+        end
+
+        assert_raise ArgumentError, ~r/unhandled choreography node/, fn ->
+          Prelude.for_emit(
+            base_book ++ [%{kind: :choreography, name: "c", roles: ["a"], body: {:future_op}}]
+          )
+        end
+
+        assert_raise ArgumentError, ~r/unhandled session protocol/, fn ->
+          Prelude.for_emit(
+            base_book ++ [%{kind: :session, name: "s", params: [], proto: {:future_proto}}]
+          )
+        end
+
+        assert_raise ArgumentError, ~r/unhandled payload type/, fn ->
+          Prelude.for_emit(
+            base_book ++
+              [%{kind: :session, name: "sp", params: [], proto: {:send, {:future_pay}, :end}}]
+          )
+        end
+
+        assert_raise ArgumentError, ~r/unhandled repr shape/, fn ->
+          Prelude.for_emit(base_book ++ [%{kind: :repr, name: "Nat", body: {:future_shape}}])
+        end
+
+        assert_raise ArgumentError, ~r/unhandled talk node/, fn ->
+          Prelude.for_emit(base_book ++ [%{kind: :talk, name: "tk", body: {:future_talk}}])
+        end
+
+        assert_raise ArgumentError, ~r/unhandled process node/, fn ->
+          Prelude.for_emit(
+            base_book ++ [%{kind: :conform, name: "cf", session: "s", proc: {:future_proc}}]
+          )
+        end
+      end
+    )
   end
 end
