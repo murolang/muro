@@ -74,7 +74,7 @@ pages:
   - file: library.md
     slug: library
     title: Library
-    summary: The ordinary library, imported as std:. Bool, excluded middle, branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and walled set-quotients, a proved priority queue, computable Cauchy reals and dyadic/real quotients, classical reals with completeness and an erased bridge, a binary successor, and unsigned word arithmetic.
+    summary: The ordinary library, imported as std:. Bool, excluded middle, formally proved Cl(3,0) Clifford algebra, branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and walled set-quotients, a proved priority queue, computable Cauchy reals and dyadic/real quotients, classical reals with completeness and an erased bridge, a binary successor, and unsigned word arithmetic.
     section: Language
   - file: reals.md
     slug: reals

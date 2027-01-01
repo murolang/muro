@@ -101,11 +101,22 @@ defmodule Muro.BeamTest do
 
     assert {:ok, report} = Beam.check([beam], spec)
     assert report.module == :stock_ok
-    assert report.states == 10
-    assert report.transitions == 12
+    assert report.states == 5
+    assert report.transitions == 4
+    assert report.reduction == :symmetry_por
 
     line = Explorer.format_ok(report)
-    assert line == "beam stock_ok: holds in 10 reachable states, 12 transitions"
+
+    assert line ==
+             "beam stock_ok: holds in 5 reachable states, 4 transitions (symmetry and partial-order reduced)"
+
+    assert {:ok, full_report} = Beam.check([beam], spec, reduction: :none)
+    assert full_report.states == 10
+    assert full_report.transitions == 12
+    assert full_report.reduction == :none
+
+    assert Explorer.format_ok(full_report) ==
+             "beam stock_ok: holds in 10 reachable states, 12 transitions"
   end
 
   # -- Elixir GenServer fixtures ---------------------------------------------
@@ -147,12 +158,21 @@ defmodule Muro.BeamTest do
 
     assert {:ok, report} = Beam.check([beam], spec)
     assert report.module == Muro.BeamFixtures.CounterOk
-    assert report.states == 17
-    assert report.transitions == 22
+    assert report.states == 13
+    assert report.transitions == 14
+    assert report.reduction == :por
 
     line = Explorer.format_ok(report)
 
     assert line ==
+             "beam Muro.BeamFixtures.CounterOk: holds in 13 reachable states, 14 transitions (partial-order-reduced)"
+
+    assert {:ok, full_report} = Beam.check([beam], spec, reduction: :none)
+    assert full_report.states == 17
+    assert full_report.transitions == 22
+    assert full_report.reduction == :none
+
+    assert Explorer.format_ok(full_report) ==
              "beam Muro.BeamFixtures.CounterOk: holds in 17 reachable states, 22 transitions"
   end
 
@@ -567,12 +587,21 @@ defmodule Muro.BeamTest do
     ok_spec = Path.join(@fixture_dir, "stock_ok.exs")
     bug_spec = Path.join(@fixture_dir, "stock_bug.exs")
 
-    # Passing check
+    # Passing check (default reduced + explicit unreduced --reduction none)
     {out, err, code} = cli(["lower", "--from", "beam", ok_beam, "--spec", ok_spec])
     assert code == 0
     assert err == ""
     assert out =~ "Muro v#{Mix.Tasks.Muro.version()}"
-    assert out =~ "beam stock_ok: holds in 10 reachable states, 12 transitions"
+
+    assert out =~
+             "beam stock_ok: holds in 5 reachable states, 4 transitions (symmetry and partial-order reduced)"
+
+    {out_full, err_full, code_full} =
+      cli(["lower", "--from", "beam", ok_beam, "--spec", ok_spec, "--reduction", "none"])
+
+    assert code_full == 0
+    assert err_full == ""
+    assert out_full =~ "beam stock_ok: holds in 10 reachable states, 12 transitions"
 
     # Explicit --check flag with multiple .beam files (spec selects stock_ok)
     {out, err, code} =
@@ -580,7 +609,9 @@ defmodule Muro.BeamTest do
 
     assert code == 0
     assert err == ""
-    assert out =~ "beam stock_ok: holds in 10 reachable states, 12 transitions"
+
+    assert out =~
+             "beam stock_ok: holds in 5 reachable states, 4 transitions (symmetry and partial-order reduced)"
 
     # Failing check (violation trace on stderr, exit 1)
     {out, err, code} = cli(["lower", "--from", "beam", bug_beam, "--spec", bug_spec])
@@ -717,7 +748,8 @@ defmodule Muro.BeamTest do
                  ])
       end)
 
-    assert mix_out =~ "beam stock_ok: holds in 10 reachable states, 12 transitions"
+    assert mix_out =~
+             "beam stock_ok: holds in 5 reachable states, 4 transitions (symmetry and partial-order reduced)"
   end
 
   # -- Core Erlang input, annotation recovery, and generated-shape tests -----
@@ -1328,15 +1360,7 @@ defmodule Muro.BeamTest do
        -export([init/1, handle_call/3]).
        init(S) -> {ok, S}.
        handle_call(x, _From, _S) -> {reply, <<"hi">>, 0}.
-       """, ["binary/bitstring", "refuse_core_const_bin.erl:5"]},
-      {"refuse_core_bigint",
-       """
-       -module(refuse_core_bigint).
-       -behaviour(gen_server).
-       -export([init/1, handle_call/3]).
-       init(S) -> {ok, S}.
-       handle_call(x, _From, S) -> {reply, 99999999999999999999999, S}.
-       """, ["outside signed 64-bit range", "refuse_core_bigint.erl:5"]}
+       """, ["binary/bitstring", "refuse_core_const_bin.erl:5"]}
     ]
 
     for {name, src, needles} <- erl_refusals do
@@ -1604,10 +1628,19 @@ defmodule Muro.BeamTest do
 
     assert {:ok, report} = Beam.check([beam], spec)
     assert report.module == :record_stock
-    assert report.states == 32
-    assert report.transitions == 42
+    assert report.states == 24
+    assert report.transitions == 26
+    assert report.reduction == :por
 
     assert Explorer.format_ok(report) ==
+             "beam record_stock: holds in 24 reachable states, 26 transitions (partial-order-reduced)"
+
+    assert {:ok, full_report} = Beam.check([beam], spec, reduction: :none)
+    assert full_report.states == 32
+    assert full_report.transitions == 42
+    assert full_report.reduction == :none
+
+    assert Explorer.format_ok(full_report) ==
              "beam record_stock: holds in 32 reachable states, 42 transitions"
 
     assert_beam_agrees(:record_stock, report)
@@ -1877,10 +1910,19 @@ defmodule Muro.BeamTest do
     end
   end
 
-  test "integer literals outside the signed 64-bit range are refused", %{tmp: tmp} do
-    assert {:error, msg} = Reader.read_file(Path.join(tmp, "refuse_big_int.beam"))
-    assert msg =~ "refuse_big_int.erl:"
-    assert msg =~ "outside signed 64-bit range"
+  test "integer literals outside the signed 64-bit range lower and match BEAM", %{tmp: tmp} do
+    beam = Path.join(tmp, "refuse_big_int.beam")
+    assert {:ok, lowered} = Beam.lower_file(beam)
+
+    for {msg, expected} <- [
+          {:big, 9_223_372_036_854_775_808},
+          {:small, -9_223_372_036_854_775_809}
+        ] do
+      assert {:ok, %{value: {:reply, ^expected, :ok}}} =
+               Muro.Beam.Lower.eval_call(lowered, msg, :ok)
+
+      assert agree_beam(:refuse_big_int, {:call, msg, :ok}) == {:reply, expected, :ok}
+    end
   end
 
   test "is_list on improper lists agrees with live BEAM in guards and bodies", %{tmp: tmp} do
@@ -2050,7 +2092,9 @@ defmodule Muro.BeamTest do
     assert info_report.evaluated |> Map.keys() |> Enum.any?(&match?({:info, _, _}, &1))
   end
 
-  test "signed overflow in a guard or a body surfaces b_err overflow", %{tmp: tmp} do
+  test "arithmetic past signed 64-bit boundaries in guards and bodies agrees with BEAM", %{
+    tmp: tmp
+  } do
     max_i64 = 9_223_372_036_854_775_807
     erl_path = Path.join(tmp, "overflow_ops.erl")
 
@@ -2120,7 +2164,7 @@ defmodule Muro.BeamTest do
       end
     end)
 
-    in_range = fn mod ->
+    spec_for = fn mod ->
       """
       %{
         module: #{inspect(mod)},
@@ -2130,7 +2174,10 @@ defmodule Muro.BeamTest do
             {:call, {:cmp, 5}, expect: :grew},
             {:call, {:lim, 1}, expect: :small},
             {:call, {:lim, 100}, expect: :big},
-            {:call, {:add, 5}, expect: 6}
+            {:call, {:add, 5}, expect: 6},
+            {:call, {:cmp, #{max_i64}}, expect: :grew},
+            {:call, {:lim, #{max_i64}}, expect: :big},
+            {:call, {:add, #{max_i64}}, expect: #{max_i64 + 1}}
           ]
         ]
       }
@@ -2138,43 +2185,13 @@ defmodule Muro.BeamTest do
     end
 
     for {mod, beam} <- [{:overflow_ops, erl_beam}, {ex_mod, ex_beam}] do
-      {:ok, spec} = Spec.parse_string(in_range.(mod))
+      {:ok, spec} = Spec.parse_string(spec_for.(mod))
       assert {:ok, report} = Beam.check_spec([beam], spec)
 
       for {key, res} <- report.evaluated do
         assert res.value == run_on_beam(mod, key),
-               "in-range disagreement for #{inspect(mod)} on #{inspect(key)}"
+               "arbitrary-precision disagreement for #{inspect(mod)} on #{inspect(key)}"
       end
-
-      {:ok, guard_spec} =
-        Spec.parse_string("""
-        %{
-          module: #{inspect(mod)},
-          init: 0,
-          clients: [c1: [{:call, {:cmp, #{max_i64}}}]]
-        }
-        """)
-
-      assert {:violation, guard_report} = Beam.check_spec([beam], guard_spec)
-      assert guard_report.reason =~ "overflow"
-      assert guard_report.reason =~ "handle_call/3"
-
-      guard_val = guard_report.evaluated[{:call, {:cmp, max_i64}, 0}].value
-      assert guard_val == {:beam_error, "overflow"}
-
-      {:ok, body_spec} =
-        Spec.parse_string("""
-        %{
-          module: #{inspect(mod)},
-          init: 0,
-          clients: [c1: [{:call, {:add, #{max_i64}}}]]
-        }
-        """)
-
-      assert {:violation, body_report} = Beam.check_spec([beam], body_spec)
-      assert body_report.reason =~ "overflow"
-      assert body_report.reason =~ "handle_call/3"
-      assert body_report.evaluated[{:call, {:add, max_i64}, 0}].value == {:beam_error, "overflow"}
     end
   end
 
