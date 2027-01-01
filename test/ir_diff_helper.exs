@@ -42,10 +42,13 @@ defmodule Muro.IRDiff do
   @ref_fuel 4_000
   @eval_fuel 100_000
   @ref_ms 15_000
-  # Hard per-evaluation BEAM heap limit (~384 MiB on 64-bit). Bounds memory
-  # per reference evaluation by construction; exceeding it raises by default
+  # Hard per-evaluation BEAM heap limit (640 MiB on 64-bit). Bounds memory
+  # per reference evaluation by construction while leaving headroom above
+  # `lib/muro/std/wide.muro` `i128DivQ40` case 1 (~260 MiB live heap,
+  # ~480 MiB copying-GC spike; tracked in issue #677) and keeping 3 concurrent
+  # default corpus workers below 1.9 GiB. Exceeding it raises by default
   # (`on_heap_limit: :raise`) and is never confused with a wall-clock timeout.
-  @ref_max_heap_bytes 384 * 1024 * 1024
+  @ref_max_heap_bytes 640 * 1024 * 1024
 
   # -- a book ----------------------------------------------------------------
 
@@ -423,7 +426,7 @@ defmodule Muro.IRDiff do
     fuel = Map.get(ctx, :eval_fuel, @eval_fuel)
     got = for {k, prog} <- images, do: {k, observe(prog, name, vals, fuel)}
 
-    verdict(name, vals, got, fn -> reference(ctx, ast) end)
+    verdict(name, vals, got, fn -> reference(ctx, ast, label: "#{ctx.path} #{name}") end)
   end
 
   defp compiled_for(_ctx, compiled, k) when is_map(compiled), do: Map.get(compiled, k)
@@ -493,7 +496,7 @@ defmodule Muro.IRDiff do
 
   @doc """
   Default hard heap limit (in BEAM words) for each reference evaluation
-  process, corresponding to `@ref_max_heap_bytes` (384 MiB).
+  process, corresponding to `@ref_max_heap_bytes` (640 MiB).
   """
   def default_ref_max_heap_words do
     div(@ref_max_heap_bytes, :erlang.system_info(:wordsize))
@@ -512,9 +515,9 @@ defmodule Muro.IRDiff do
     loudly.
   - Hard heap-limit kill (`max_heap_size` exceeded before timeout): never
     confused with `:ref_timeout`. By default (`on_heap_limit: :raise`),
-    raises a `RuntimeError` so memory blowups fail loudly. Callers that
-    explicitly opt in (`on_heap_limit: :skip`) receive
-    `{:skip, :ref_heap_limit}`.
+    raises a `RuntimeError` (naming `:label` when supplied) so memory blowups
+    fail loudly. Callers that explicitly opt in (`on_heap_limit: :skip`)
+    receive `{:skip, :ref_heap_limit}`.
   - Caller termination: linked through a short-lived exit-trapping guard so
     killing the caller kills the worker immediately and leaves no orphan.
   """
@@ -522,6 +525,7 @@ defmodule Muro.IRDiff do
     timeout_ms = Keyword.get(opts, :timeout_ms, @ref_ms)
     max_heap_words = Keyword.get(opts, :max_heap_words, default_ref_max_heap_words())
     on_heap_limit = Keyword.get(opts, :on_heap_limit, :raise)
+    label = Keyword.get(opts, :label)
     parent = self()
     tag = make_ref()
 
@@ -534,10 +538,18 @@ defmodule Muro.IRDiff do
     outcome =
       receive do
         {^tag, outcome} ->
-          Process.demonitor(mref, [:flush])
+          Process.unlink(guard)
+
+          receive do
+            {:DOWN, ^mref, :process, ^guard, _} -> :ok
+          end
+
+          flush_exit(guard)
           outcome
 
         {:DOWN, ^mref, :process, ^guard, reason} ->
+          Process.unlink(guard)
+          flush_exit(guard)
           {:down, reason}
       end
 
@@ -555,8 +567,9 @@ defmodule Muro.IRDiff do
 
           :raise ->
             mib = div(max_heap_words * :erlang.system_info(:wordsize), 1_048_576)
+            where = if is_binary(label) and label != "", do: " for #{label}", else: ""
 
-            raise "Muro.IRDiff reference evaluation exceeded max_heap_size " <>
+            raise "Muro.IRDiff reference evaluation#{where} exceeded max_heap_size " <>
                     "(#{max_heap_words} words, #{mib} MiB)"
         end
 
@@ -643,11 +656,12 @@ defmodule Muro.IRDiff do
   end
 
   # The first-order value, or the first heads of a stream.
-  def reference(ctx, ast) do
+  def reference(ctx, ast, opts \\ []) do
     ref_fuel = Map.get(ctx, :ref_fuel, @ref_fuel)
     ref_ms = Map.get(ctx, :ref_ms, @ref_ms)
     max_heap_words = Map.get(ctx, :ref_max_heap_words, default_ref_max_heap_words())
     on_heap_limit = Map.get(ctx, :on_heap_limit, :raise)
+    label = Keyword.get(opts, :label) || Map.get(ctx, :path)
     ctor_table = Map.get(ctx, :ctor_table) || Ref.ctor_table(ctx.book)
     ref_ctx = %{db: ctx.db, ctor_table: ctor_table, ref_fuel: ref_fuel}
 
@@ -655,7 +669,8 @@ defmodule Muro.IRDiff do
       fn -> reference_now(ref_ctx, ast) end,
       timeout_ms: ref_ms,
       max_heap_words: max_heap_words,
-      on_heap_limit: on_heap_limit
+      on_heap_limit: on_heap_limit,
+      label: label
     )
   end
 

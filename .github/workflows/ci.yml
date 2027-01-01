@@ -28,9 +28,9 @@ jobs:
   # documentation. Documentation is an allowlist: Markdown files anywhere,
   # llms.txt, LICENSE files, and manual/manifest.yml. Any other changed
   # file, such as lib/, test/, mix.exs, examples/, ui/, or this workflow,
-  # sets `elixir` to true. When `elixir` is false, the Elixir and muro_visor
-  # jobs are skipped and the light Docs job runs the tests that read
-  # documentation instead.
+  # sets `elixir` to true. When `elixir` is false, the Elixir, Elixir slow,
+  # and muro_visor jobs are skipped and the light Docs job runs the tests
+  # that read documentation instead.
   #
   # `dotnet` is true on a push or a manual run, and on a pull request that
   # changes `lib/`, `test/`, `examples/`, `mix.exs`, `mix.lock`, `mise.toml`,
@@ -62,7 +62,7 @@ jobs:
   # Pushes to main and manual runs always set `agda`, `elixir`, `dotnet`,
   # and `agree` to true, and so does a diff that fails.
   #
-  # Elixir, Docs, Agda 2.8.0, and .NET are not matrix jobs, so a job skipped
+  # Elixir, Elixir slow, Docs, Agda 2.8.0, and .NET are not matrix jobs, so a job skipped
   # by its `if` still reports its check as skipped, which a required status
   # check accepts; a paths: filter on the workflow would leave the required
   # check missing instead. muro_visor is a strategy.matrix job, so its
@@ -554,8 +554,11 @@ jobs:
       - run: elixir --version
       - run: mix deps.get
       - run: mix compile --warnings-as-errors
+      # List only the files carrying :slow tests so mix test does not compile
+      # test files that require node, zig, tsc, or python3 when CI is set.
+      # test/muro_cli_test.exs verifies that every :slow test file stays listed.
       - name: Slow tests (synthesis certificate and HalfCheetah IRDiff)
-        run: mix test --warnings-as-errors --only slow --max-cases 3
+        run: mix test --warnings-as-errors --only slow --max-cases 3 test/muro_synth_loop_test.exs test/muro_ir_diff_test.exs
 
   agda:
     name: Agda 2.8.0
@@ -897,7 +900,7 @@ jobs:
           mix test --warnings-as-errors test/muro_emit_examples_test.exs test/muro_beam_compiler_shapes_test.exs
 
   # Runs only when a pull request touches nothing but documentation, so
-  # the Elixir and muro_visor jobs are skipped. Several tests read the
+  # the Elixir, Elixir slow, and muro_visor jobs are skipped. Several tests read the
   # manual, README.md, llms.txt, AGENTS.md, and the ui README and
   # CHANGELOG, or compare their version strings with mix.exs, and
   # Muro.Skills embeds three manual pages at compile time. This job

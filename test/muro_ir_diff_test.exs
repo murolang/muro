@@ -14,7 +14,8 @@ defmodule Muro.IRDiffCorpus do
   # `Muro.Check.normalize/3`, `whnf_app` evaluates reused (`+`) arguments only
   # to WHNF, leaving constructor fields as unevaluated thunks, so repeated
   # accumulator updates in `Nat` countdown loops cause exponential thunk and
-  # heap growth during reference normalization. Because `IRDiff.check_run/3`
+  # heap growth during reference normalization (tracked in
+  # https://github.com/murolang/muro/issues/677). Because `IRDiff.check_run/3`
   # seeds `:rand` with `{ctx.path, name}`, each importing book generates
   # distinct inputs on multi-field wide structs and is evaluated independently
   # on all of its runs rather than deduplicating imported runs.
@@ -22,7 +23,7 @@ defmodule Muro.IRDiffCorpus do
   # Default `mix test` checks every other corpus book across three plain
   # `async: true` modules (simple round-robin partition, zero nested
   # `Task.async_stream`, at most 3 concurrent workers) with the default
-  # `on_heap_limit: :raise` policy (a hard 384 MiB per-evaluation cap that
+  # `on_heap_limit: :raise` policy (a hard 640 MiB per-evaluation cap that
   # fails loudly if exceeded). The three HalfCheetah wide-integer books run as
   # three plain `:slow` modules (one per book, two sequential halves per
   # module, at most 3 concurrent workers even at `--max-cases 10`), explicitly
@@ -1066,8 +1067,9 @@ defmodule Muro.IRDiffCorpus do
 
     # Explicit opt-in ONLY for the three HalfCheetah wide-integer books whose
     # `Nat` countdown loops trigger exponential thunk growth in
-    # `Muro.Check.normalize/3`. Heap-limit kills are recorded distinctly as
-    # `{:skip, :ref_heap_limit}` and never confused with `:ref_timeout`.
+    # `Muro.Check.normalize/3` (issue #677). Heap-limit kills are recorded
+    # distinctly as `{:skip, :ref_heap_limit}` and never confused with
+    # `:ref_timeout`.
     slow_words = div(@slow_max_heap_bytes, :erlang.system_info(:wordsize))
 
     ctx =
@@ -1437,6 +1439,9 @@ defmodule Muro.IRDiffTest do
     end
 
     test "memory is bounded by max_heap_size and fails loudly by default" do
+      assert IRDiff.default_ref_max_heap_words() ==
+               div(640 * 1024 * 1024, :erlang.system_info(:wordsize))
+
       test_pid = self()
 
       blow_heap = fn ->
@@ -1452,6 +1457,31 @@ defmodule Muro.IRDiffTest do
       assert_receive {:worker_pid, worker1}, 1_000
       refute Process.alive?(worker1)
 
+      # Passing :label names the offending book and run in the raised error.
+      assert_raise RuntimeError,
+                   ~r/for examples\/foo\.muro bar exceeded max_heap_size/,
+                   fn ->
+                     IRDiff.eval_bounded(blow_heap,
+                       max_heap_words: 200_000,
+                       timeout_ms: 15_000,
+                       label: "examples/foo.muro bar"
+                     )
+                   end
+
+      assert_receive {:worker_pid, worker_labeled}, 1_000
+      refute Process.alive?(worker_labeled)
+
+      # IRDiff.compare/3 threads "#{ctx.path} #{name}" into the raised error.
+      {:ok, ctx} = IRDiff.load("lib/muro/std/wide.muro")
+      d = IRDiff.find_def(ctx.book, "u128Add")
+      {:ok, args, _st} = IRDiff.gen_args(ctx, d, 1, IRDiff.seed({ctx.path, "u128Add"}))
+
+      assert_raise RuntimeError,
+                   ~r/for lib\/muro\/std\/wide\.muro u128Add exceeded max_heap_size/,
+                   fn ->
+                     IRDiff.compare(Map.put(ctx, :ref_max_heap_words, 1_000), "u128Add", args)
+                   end
+
       # Explicit opt-in records `:ref_heap_limit`, distinct from `:ref_timeout`.
       assert {:skip, :ref_heap_limit} ==
                IRDiff.eval_bounded(blow_heap,
@@ -1462,6 +1492,39 @@ defmodule Muro.IRDiffTest do
 
       assert_receive {:worker_pid, worker2}, 1_000
       refute Process.alive?(worker2)
+    end
+
+    test "eval_bounded leaves no stale EXIT messages when the caller traps exits" do
+      prev = Process.flag(:trap_exit, true)
+
+      on_exit(fn ->
+        Process.flag(:trap_exit, prev)
+      end)
+
+      assert {:ok, 42} == IRDiff.eval_bounded(fn -> {:ok, 42} end)
+      assert {:messages, []} == Process.info(self(), :messages)
+
+      assert {:skip, :ref_timeout} ==
+               IRDiff.eval_bounded(fn -> Process.sleep(:infinity) end, timeout_ms: 20)
+
+      assert {:messages, []} == Process.info(self(), :messages)
+
+      blow_heap = fn -> Enum.reduce(1..5_000_000, [], fn i, acc -> [i | acc] end) end
+
+      assert {:skip, :ref_heap_limit} ==
+               IRDiff.eval_bounded(blow_heap,
+                 max_heap_words: 200_000,
+                 timeout_ms: 15_000,
+                 on_heap_limit: :skip
+               )
+
+      assert {:messages, []} == Process.info(self(), :messages)
+
+      assert_raise RuntimeError, ~r/exceeded max_heap_size/, fn ->
+        IRDiff.eval_bounded(blow_heap, max_heap_words: 200_000, timeout_ms: 15_000)
+      end
+
+      assert {:messages, []} == Process.info(self(), :messages)
     end
   end
 end

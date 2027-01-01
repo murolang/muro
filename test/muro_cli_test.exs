@@ -632,7 +632,9 @@ defmodule Muro.CliTest do
     assert slow_job =~ ~r/^\s*needs: changes$/m
     assert slow_job =~ "if: ${{ !cancelled() && needs.changes.outputs.elixir != 'false' }}"
     assert slow_job =~ "runs-on: ${{ vars.CI_RUNNER }}"
-    assert slow_job =~ "mix test --warnings-as-errors --only slow --max-cases 3"
+
+    assert slow_job =~
+             "mix test --warnings-as-errors --only slow --max-cases 3 test/muro_synth_loop_test.exs test/muro_ir_diff_test.exs"
 
     # Agda is gated by the changes job, never by a workflow paths: filter,
     # so the required Agda check reports (as skipped) on every pull request.
@@ -716,6 +718,81 @@ defmodule Muro.CliTest do
 
     refute text =~ "actions: read"
   end
+
+  test "Elixir slow CI job runs only and all test files carrying a :slow tag" do
+    ci = File.read!(".github/workflows/ci.yml")
+    [_, after_slow] = String.split(ci, "\n  elixir-slow:\n", parts: 2)
+    [slow_job, _] = String.split(after_slow, "\n  agda:\n", parts: 2)
+
+    [_, cmd_tail] =
+      Regex.run(
+        ~r/mix test --warnings-as-errors --only slow --max-cases 3([^\n]*(?:\n[ \t]+test\/[^\n]*)*)/,
+        slow_job
+      )
+
+    listed = String.split(cmd_tail, ~r/\s+/, trim: true)
+
+    assert listed != [], "elixir-slow must pass explicit test files to mix test"
+    assert listed == Enum.uniq(listed), "duplicate test file in elixir-slow: #{inspect(listed)}"
+
+    for path <- listed do
+      assert File.regular?(path), "elixir-slow lists missing test file #{path}"
+    end
+
+    discovered =
+      Path.wildcard("test/**/*_test.exs")
+      |> Enum.filter(&source_has_slow_tag?(File.read!(&1)))
+      |> Enum.sort()
+
+    assert discovered != []
+
+    assert Enum.sort(listed) == discovered,
+           "elixir-slow in .github/workflows/ci.yml must list every test file with a :slow tag; " <>
+             "listed=#{inspect(Enum.sort(listed))}, discovered=#{inspect(discovered)}"
+
+    # Verify the AST detector catches every ExUnit :slow tag form and ignores non-tags.
+    assert source_has_slow_tag?("defmodule A do\n  @tag :slow\nend\n")
+    assert source_has_slow_tag?("defmodule A do\n  @moduletag :slow\nend\n")
+    assert source_has_slow_tag?("defmodule A do\n  @describetag :slow\nend\n")
+    assert source_has_slow_tag?("defmodule A do\n  @tag slow: true\nend\n")
+    assert source_has_slow_tag?("defmodule A do\n  @tag [:other, :slow]\nend\n")
+    assert source_has_slow_tag?("defmodule A do\n  @tag timeout: 1_000, slow: true\nend\n")
+    refute source_has_slow_tag?("defmodule A do\n  @tag slow: false\nend\n")
+    refute source_has_slow_tag?("defmodule A do\n  # @tag :slow\nend\n")
+    refute source_has_slow_tag?("defmodule A do\n  def f, do: GenServer.call(p, :slow)\nend\n")
+  end
+
+  defp source_has_slow_tag?(src) do
+    if String.contains?(src, "slow") do
+      {_, found} =
+        src
+        |> Code.string_to_quoted!()
+        |> Macro.prewalk(false, fn
+          {:@, _, [{attr, _, [arg]}]} = node, acc
+          when attr in [:tag, :moduletag, :describetag] ->
+            {node, acc or slow_tag_arg?(arg)}
+
+          node, acc ->
+            {node, acc}
+        end)
+
+      found
+    else
+      false
+    end
+  end
+
+  defp slow_tag_arg?(:slow), do: true
+
+  defp slow_tag_arg?(list) when is_list(list) do
+    Enum.any?(list, fn
+      :slow -> true
+      {:slow, val} -> val != false
+      _ -> false
+    end)
+  end
+
+  defp slow_tag_arg?(_), do: false
 
   test "Agda agreement skips only paths that cannot change the comparison" do
     ci = File.read!(".github/workflows/ci.yml")
