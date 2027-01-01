@@ -204,14 +204,19 @@ defmodule Muro.BeamListsEnumTest do
                "  BEAM VM:      #{inspect(beam_val)}"
     end
 
-    # Checked signed 64-bit overflow in lists:sum/1 and lists:foldl/3
+    # Arbitrary-precision integers past signed 64-bit max in lists:sum/1 and lists:foldl/3
     i64_max = 9_223_372_036_854_775_807
+    beyond = i64_max + 1
 
-    assert {:ok, %{value: {:beam_error, "overflow"}}} =
+    assert {:ok, %{value: {:reply, ^beyond, :ok}}} =
              Lower.eval_call(lowered, {:sum, [i64_max, 1]}, :ok)
 
-    assert {:ok, %{value: {:beam_error, "overflow"}}} =
+    assert agree_beam(mod, {:call, {:sum, [i64_max, 1]}, :ok}) == {:reply, beyond, :ok}
+
+    assert {:ok, %{value: {:reply, ^beyond, :ok}}} =
              Lower.eval_call(lowered, {:foldl_var, [i64_max, 1], 0}, :ok)
+
+    assert agree_beam(mod, {:call, {:foldl_var, [i64_max, 1], 0}, :ok}) == {:reply, beyond, :ok}
 
     # --print-muro round-trips and passes Muro type checking
     assert {:ok, muro_src} = Beam.print_muro([beam])
@@ -447,14 +452,19 @@ defmodule Muro.BeamListsEnumTest do
                "  BEAM VM:      #{inspect(beam_val)}"
     end
 
-    # Signed 64-bit overflow in Enum.sum/1 and Enum.reduce/3
+    # Arbitrary-precision integers past signed 64-bit max in Enum.sum/1 and Enum.reduce/3
     i64_max = 9_223_372_036_854_775_807
+    beyond = i64_max + 1
 
-    assert {:ok, %{value: {:beam_error, "overflow"}}} =
+    assert {:ok, %{value: {:reply, ^beyond, :ok}}} =
              Lower.eval_call(lowered, {:sum, [i64_max, 1]}, :ok)
 
-    assert {:ok, %{value: {:beam_error, "overflow"}}} =
+    assert agree_beam(mod, {:call, {:sum, [i64_max, 1]}, :ok}) == {:reply, beyond, :ok}
+
+    assert {:ok, %{value: {:reply, ^beyond, :ok}}} =
              Lower.eval_call(lowered, {:reduce3_op, [i64_max, 1], 0}, :ok)
+
+    assert agree_beam(mod, {:call, {:reduce3_op, [i64_max, 1], 0}, :ok}) == {:reply, beyond, :ok}
 
     # Order-dependent Enum on non-empty map reports unsupported_enumerable
     # (never approximates BEAM's atom-index/hash map order), and remains a

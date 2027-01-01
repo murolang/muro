@@ -388,6 +388,7 @@ defmodule Muro.CliHelpTest do
     assert lower =~ "--to"
     assert lower =~ "--check"
     assert lower =~ "--print-muro"
+    assert lower =~ "--reduction"
     lsp_help = Muro.CLI.Lsp.help()
     assert lsp_help =~ "Default: #{Muro.Check.default_fuel()}."
     assert lsp_help =~ "Default: #{Muro.Lsp.default_debounce_ms()}."

@@ -76,7 +76,7 @@ All evidence definitions in `core-erlang/kernel.muro`, `core-erlang/fragment.mur
 ## What is not formally proved
 
 - The correspondence between `core-erlang/kernel.muro` or `core-erlang/semantics.muro`, the Elixir lowering `Muro.Beam.Lower`, the ELTE Core Erlang Formalization, and live BEAM execution is not formally proved. ExUnit differential tests compile Core Erlang modules with OTP `:from_core` and compare live BEAM execution against the emitted `core-erlang/kernel.muro` evaluator across expressions, patterns, maps, guards, mutual recursion, and `2^200` integers.
-- In `core-erlang/semantics.muro`, core `:erlang`, `:maps`, `Elixir.Map`, and `:lists.append/2` BIFs execute directly on `CVal` at arbitrary precision, while the remaining external `:lists` and `Elixir.Enum` calls delegate through `cval_to_bval_opt` to `lib/muro/beam/runtime.muro` (which currently uses signed 64-bit `I64` in `BVal` and returns `overflow` outside `I64` range).
+- In `core-erlang/semantics.muro`, core `:erlang`, `:maps`, `Elixir.Map`, and `:lists.append/2` BIFs execute directly on `CVal` at arbitrary precision, and the remaining external `:lists` and `Elixir.Enum` calls bridge canonically between `CInt` and `lib/muro/beam/runtime.muro`'s arbitrary-precision `BInt` via `cval_to_bval` (`bint_cint_roundtrip`), so all integer operations run at arbitrary precision without 64-bit overflow.
 - Higher-order `:lists` and `Elixir.Enum` calls, `receive`, `letrec`, closures (`fun`), binaries, and full expression `try`/`catch` remain outside `ceval`. The multi-client BFS schedule explorer remains Elixir model checking (`Muro.Beam.Explorer`, `Muro.Beam.World`).
 
 ## Evaluator rules

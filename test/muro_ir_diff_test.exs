@@ -129,6 +129,14 @@ defmodule Muro.IRDiffTest do
   # single-case `@eval_fuel` budget; `rl_hopper_numeric.muro` and
   # `rl_hopper_synth_policy.muro` inherit those step wrappers (`step`,
   # `stepWithProg`, `closedLoopStep`, `closedLoopSummary`).
+  # `std:clifford.muro` (`lib/muro/std/clifford.muro`) and `examples/clifford.muro`
+  # implement exact rational `Cl(3,0)` multivector products over Peano `Nat`, so
+  # `mvMul` (and its thin wrappers `cl3Product`, `certifiedCl3Mul`) exceeds the
+  # single-case `@eval_fuel` budget on dense 8-blade generated inputs while all
+  # 81 remaining runs agree; `examples/clifford_wgsl.muro` imports both
+  # `std:gpu.muro` and `std:clifford.muro` and adds `F32` WGSL kernels
+  # (`cl3MulF32*`, `cl3GradeInvF32*`, `cl3RevF32*`, `cl3ScaleF32`) whose inputs
+  # have no `F32` generator.
   # `lib/muro/std/real-comp.muro` defines `Real` with constructor `mk` storing
   # function fields (`seq` and `mod`). Runs taking a `Real` (`seqOf`, `modOf`,
   # `approxAt`, `regReal`, `neg`, `add`, `sub`, `doubleReal`, `boundExp`,
@@ -142,6 +150,34 @@ defmodule Muro.IRDiffTest do
   # `Real` runs; `bracketRootTwo` in `examples/real_hybrid.muro` evaluates
   # `sqrt` and `compare` at precision `1/32` and exceeds `@eval_fuel`.
   @untied [
+    {"examples/clifford.muro", "certifiedCl3Mul"},
+    {"examples/clifford.muro", "cl3Product"},
+    {"examples/clifford.muro", "mvMul"},
+    {"examples/clifford_wgsl.muro", "add32"},
+    {"examples/clifford_wgsl.muro", "add8"},
+    {"examples/clifford_wgsl.muro", "and32"},
+    {"examples/clifford_wgsl.muro", "and8"},
+    {"examples/clifford_wgsl.muro", "cl3GradeInvF32"},
+    {"examples/clifford_wgsl.muro", "cl3GradeInvF32Lane"},
+    {"examples/clifford_wgsl.muro", "cl3MulF32"},
+    {"examples/clifford_wgsl.muro", "cl3MulF32Lane"},
+    {"examples/clifford_wgsl.muro", "cl3RevF32"},
+    {"examples/clifford_wgsl.muro", "cl3RevF32Lane"},
+    {"examples/clifford_wgsl.muro", "cl3ScaleF32"},
+    {"examples/clifford_wgsl.muro", "gfold2"},
+    {"examples/clifford_wgsl.muro", "gfold2-acc"},
+    {"examples/clifford_wgsl.muro", "gfold2-row"},
+    {"examples/clifford_wgsl.muro", "greduce"},
+    {"examples/clifford_wgsl.muro", "gscan"},
+    {"examples/clifford_wgsl.muro", "gscan8"},
+    {"examples/clifford_wgsl.muro", "gzip"},
+    {"examples/clifford_wgsl.muro", "mul32"},
+    {"examples/clifford_wgsl.muro", "mul8"},
+    {"examples/clifford_wgsl.muro", "mvMul"},
+    {"examples/clifford_wgsl.muro", "or32"},
+    {"examples/clifford_wgsl.muro", "or8"},
+    {"examples/clifford_wgsl.muro", "xor32"},
+    {"examples/clifford_wgsl.muro", "xor8"},
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
     {"examples/gpu_kernels.muro", "addShl"},
@@ -692,6 +728,7 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_swimmer_synth_policy.muro", "xor32"},
     {"examples/rl_swimmer_synth_policy.muro", "xor8"},
     {"examples/vec.muro", "lookup"},
+    {"lib/muro/std/clifford.muro", "mvMul"},
     {"lib/muro/std/gpu.muro", "add32"},
     {"lib/muro/std/gpu.muro", "add8"},
     {"lib/muro/std/gpu.muro", "and32"},

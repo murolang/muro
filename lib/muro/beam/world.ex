@@ -15,7 +15,7 @@ defmodule Muro.Beam.World do
   so `ensures` is not checked while any of them is still outstanding.
   """
 
-  alias Muro.Beam.{Lower, Reader, Spec}
+  alias Muro.Beam.{Lower, Reader, Reduction, Spec}
 
   @default_max_states 100_000
 
@@ -86,6 +86,12 @@ defmodule Muro.Beam.World do
   end
 
   defp do_check(entries, spec, opts, mode) do
+    with {:ok, reduction_mode} <- Reduction.parse_mode(Keyword.get(opts, :reduction, :auto)) do
+      do_check_with_mode(entries, spec, opts, mode, reduction_mode)
+    end
+  end
+
+  defp do_check_with_mode(entries, spec, opts, mode, reduction_mode) do
     fuel = Keyword.get(opts, :fuel, Lower.default_fuel())
     max_states = Keyword.get(opts, :max_states, @default_max_states)
     names = Enum.map(entries, & &1.name)
@@ -117,12 +123,20 @@ defmodule Muro.Beam.World do
          }}
       end)
 
+    books = Map.new(entries, fn e -> {e.name, e.lowered} end)
+    identity_safe_info = Reduction.client_symmetry_groups(spec, books)
+
+    sym_groups =
+      if Reduction.use_symmetry?(reduction_mode), do: identity_safe_info.groups, else: []
+
+    por_loop? = Reduction.use_por?(reduction_mode) and is_nil(identity_safe_info.fallback)
+
     ctx = %{
       mode: mode,
       module: first.module,
       server_names: if(mode == :multi, do: names, else: nil),
       order: names,
-      books: Map.new(entries, fn e -> {e.name, e.lowered} end),
+      books: books,
       may_crash: Map.new(entries, fn e -> {e.name, e.may_crash} end),
       entries: entries,
       spec: spec,
@@ -130,6 +144,8 @@ defmodule Muro.Beam.World do
       client_index: client_index,
       fuel: fuel,
       max_states: max_states,
+      sym_groups: sym_groups,
+      por_loop?: por_loop?,
       init_steps: []
     }
 
@@ -155,9 +171,11 @@ defmodule Muro.Beam.World do
               {:ok, ok_report(ctx, 1, 0, cache)}
             else
               conf = canon(conf)
+              {init_key, _} = Reduction.canon_world(conf, ctx.order, ctx.sym_groups)
               queue = :queue.in({conf, []}, :queue.new())
-              visited = MapSet.new([conf])
-              bfs(ctx, queue, visited, 0, cache)
+              visited = MapSet.new([init_key])
+              stats = %{sym_used?: false, por_used?: false}
+              bfs(ctx, queue, visited, 0, cache, stats)
             end
         end
     end
@@ -275,41 +293,78 @@ defmodule Muro.Beam.World do
     if ctx.mode == :multi, do: Map.put(base, :server, entry.name), else: base
   end
 
-  defp bfs(ctx, queue, visited, transitions, cache) do
+  defp bfs(ctx, queue, visited, transitions, cache, stats) do
     case :queue.out(queue) do
       {:empty, _} ->
-        {:ok, ok_report(ctx, MapSet.size(visited), transitions, cache)}
+        {:ok,
+         ok_report(
+           ctx,
+           MapSet.size(visited),
+           transitions,
+           cache,
+           Reduction.report_tag(stats.sym_used?, stats.por_used?)
+         )}
 
       {{:value, {conf, rev_trace}}, queue1} ->
-        case expand(ctx, conf, cache) do
+        case expand(ctx, conf, visited, cache, stats) do
           {:error, msg} ->
             {:error, msg}
 
-          {:violation, reason, bad_steps, state, cache1} ->
+          {:violation, reason, bad_steps, state, cache1, stats1} ->
             extra = if is_list(bad_steps), do: bad_steps, else: [bad_steps]
             full = ctx.init_steps ++ Enum.reverse(rev_trace) ++ extra
-            violation(ctx, full, reason, state, MapSet.size(visited), transitions + 1, cache1)
 
-          {:deadlock, reason, step, state, cache1} ->
+            violation(
+              ctx,
+              full,
+              reason,
+              state,
+              MapSet.size(visited),
+              transitions + 1,
+              cache1,
+              Reduction.report_tag(stats1.sym_used?, stats1.por_used?)
+            )
+
+          {:deadlock, reason, step, state, cache1, stats1} ->
             full = ctx.init_steps ++ Enum.reverse(rev_trace) ++ [step]
-            violation(ctx, full, reason, state, MapSet.size(visited), transitions, cache1)
 
-          {:ok, nexts, cache1} ->
-            enqueue_nexts(ctx, nexts, rev_trace, queue1, visited, transitions, cache1)
+            violation(
+              ctx,
+              full,
+              reason,
+              state,
+              MapSet.size(visited),
+              transitions,
+              cache1,
+              Reduction.report_tag(stats1.sym_used?, stats1.por_used?)
+            )
+
+          {:ok, nexts, cache1, stats1} ->
+            enqueue_nexts(ctx, nexts, rev_trace, queue1, visited, transitions, cache1, stats1)
         end
     end
   end
 
-  defp enqueue_nexts(ctx, [], _rev, queue, visited, transitions, cache) do
-    bfs(ctx, queue, visited, transitions, cache)
+  defp enqueue_nexts(ctx, [], _rev, queue, visited, transitions, cache, stats) do
+    bfs(ctx, queue, visited, transitions, cache, stats)
   end
 
-  defp enqueue_nexts(ctx, [{conf, step_or_steps} | rest], rev, queue, visited, transitions, cache) do
+  defp enqueue_nexts(
+         ctx,
+         [{conf, step_or_steps} | rest],
+         rev,
+         queue,
+         visited,
+         transitions,
+         cache,
+         stats
+       ) do
     transitions1 = transitions + 1
     next_rev = push_trace_steps(rev, step_or_steps)
 
     case check_ensures(ctx, conf) do
       {:fail, reason} ->
+        {canon_key, _} = Reduction.canon_world(conf, ctx.order, ctx.sym_groups)
         full = ctx.init_steps ++ Enum.reverse(next_rev)
 
         violation(
@@ -317,22 +372,26 @@ defmodule Muro.Beam.World do
           full,
           reason,
           public_state(ctx, conf),
-          MapSet.size(visited) + if(MapSet.member?(visited, conf), do: 0, else: 1),
+          MapSet.size(visited) + if(MapSet.member?(visited, canon_key), do: 0, else: 1),
           transitions1,
-          cache
+          cache,
+          Reduction.report_tag(stats.sym_used?, stats.por_used?)
         )
 
       :ok ->
-        if MapSet.member?(visited, conf) do
-          enqueue_nexts(ctx, rest, rev, queue, visited, transitions1, cache)
+        {canon_key, permuted?} = Reduction.canon_world(conf, ctx.order, ctx.sym_groups)
+
+        if MapSet.member?(visited, canon_key) do
+          stats1 = if permuted?, do: %{stats | sym_used?: true}, else: stats
+          enqueue_nexts(ctx, rest, rev, queue, visited, transitions1, cache, stats1)
         else
           if MapSet.size(visited) >= ctx.max_states do
             {:error,
              "beam #{label(ctx)}: more than #{ctx.max_states} reachable states (raise --max-states; this is not acceptance)"}
           else
-            visited1 = MapSet.put(visited, conf)
+            visited1 = MapSet.put(visited, canon_key)
             queue1 = :queue.in({conf, next_rev}, queue)
-            enqueue_nexts(ctx, rest, rev, queue1, visited1, transitions1, cache)
+            enqueue_nexts(ctx, rest, rev, queue1, visited1, transitions1, cache, stats)
           end
         end
     end
@@ -345,57 +404,120 @@ defmodule Muro.Beam.World do
   defp push_trace_steps(rev, %{kind: :local}), do: rev
   defp push_trace_steps(rev, step), do: [step | rev]
 
-  defp expand(ctx, conf, cache) do
+  defp expand(ctx, conf, visited, cache, stats) do
     case wait_cycle(conf) do
       edges when is_list(edges) ->
         reason = format_deadlock(edges)
         state = public_state(ctx, conf)
-        {:deadlock, reason, %{kind: :deadlock, detail: reason, state: state}, state, cache}
+        {:deadlock, reason, %{kind: :deadlock, detail: reason, state: state}, state, cache, stats}
 
       nil ->
-        with {:ok, client_nexts, cache1} <- expand_clients(ctx, conf, cache),
-             {:ok, timer_nexts} <- expand_timers(ctx, conf),
-             {:ok, server_nexts, cache2} <- expand_servers(ctx, conf, cache1) do
-          nexts = client_nexts ++ timer_nexts ++ server_nexts
+        case try_world_por_loop(ctx, conf, visited, stats) do
+          {:ample, nexts, stats1} ->
+            {:ok, nexts, cache, stats1}
 
-          if nexts == [] and not quiet?(conf) do
-            reason = deadlock_reason(conf)
-            state = public_state(ctx, conf)
-            {:deadlock, reason, %{kind: :deadlock, detail: reason, state: state}, state, cache2}
-          else
-            {:ok, nexts, cache2}
-          end
-        else
-          {:violation, reason, step, state} ->
-            {:violation, reason, step, state, cache}
+          :full ->
+            case expand_clients(ctx, conf, cache, stats) do
+              {:ok, client_nexts, cache1, stats1} ->
+                with {:ok, timer_nexts} <- expand_timers(ctx, conf),
+                     {:ok, server_nexts, cache2} <- expand_servers(ctx, conf, cache1) do
+                  nexts = client_nexts ++ timer_nexts ++ server_nexts
 
-          {:violation, reason, step, state, cache1} ->
-            {:violation, reason, step, state, cache1}
+                  if nexts == [] and not quiet?(conf) do
+                    reason = deadlock_reason(conf)
+                    state = public_state(ctx, conf)
 
-          {:error, _} = err ->
-            err
+                    {:deadlock, reason, %{kind: :deadlock, detail: reason, state: state}, state,
+                     cache2, stats1}
+                  else
+                    {:ok, nexts, cache2, stats1}
+                  end
+                else
+                  {:violation, reason, step, state} ->
+                    {:violation, reason, step, state, cache1, stats1}
+
+                  {:violation, reason, step, state, cache2} ->
+                    {:violation, reason, step, state, cache2, stats1}
+
+                  {:error, _} = err ->
+                    err
+                end
+
+              {:violation, _, _, _, _, _} = viol ->
+                viol
+
+              {:error, _} = err ->
+                err
+            end
         end
     end
   end
 
+  defp try_world_por_loop(%{por_loop?: true} = ctx, conf, visited, stats) do
+    if conf.links == [] and not any_dead_blocked?(conf) do
+      {indices, pruned?} = Reduction.expandable_clients_world(conf, ctx.order, ctx.sym_groups)
+
+      case Enum.find(indices, fn idx ->
+             match?({:ready, [{:loop, _} | _], _}, elem(conf.clients, idx))
+           end) do
+        nil ->
+          :full
+
+        idx ->
+          {:ready, [{:loop, body} | _rest], last_reply} = elem(conf.clients, idx)
+          cname = elem(ctx.client_names, idx)
+          c_cont = client_ready_or_done(body ++ [{:loop, body}], last_reply)
+          next_conf = canon(put_client(conf, idx, c_cont))
+          {next_key, _} = Reduction.canon_world(next_conf, ctx.order, ctx.sym_groups)
+
+          # BFS cycle proviso (C3): only reduce when the singleton successor is fresh.
+          if MapSet.member?(visited, next_key) do
+            :full
+          else
+            other_moves? =
+              length(indices) > 1 or conf.timers != [] or any_server_ready_work?(conf)
+
+            stats1 =
+              stats
+              |> then(fn s -> if pruned?, do: %{s | sym_used?: true}, else: s end)
+              |> then(fn s -> if other_moves?, do: %{s | por_used?: true}, else: s end)
+
+            {:ample, [{next_conf, %{kind: :loop, client: cname}}], stats1}
+          end
+      end
+    else
+      :full
+    end
+  end
+
+  defp try_world_por_loop(_ctx, _conf, _visited, _stats), do: :full
+
+  defp any_dead_blocked?(conf) do
+    Enum.any?(conf.srvs, fn {_name, srv} -> not srv.alive and blocked_call?(conf, srv.mb) end)
+  end
+
+  defp any_server_ready_work?(conf) do
+    Enum.any?(conf.srvs, fn {_name, srv} ->
+      srv.alive and
+        (match?({:resume, _}, srv.status) or
+           (srv.status == :ready and (srv.mb != [] or srv.timeout == :pending)))
+    end)
+  end
+
   # -- Clients ----------------------------------------------------------------
 
-  defp expand_clients(ctx, conf, cache) do
-    count = tuple_size(conf.clients)
+  defp expand_clients(ctx, conf, cache, stats) do
+    {indices, pruned?} = Reduction.expandable_clients_world(conf, ctx.order, ctx.sym_groups)
+    stats1 = if pruned?, do: %{stats | sym_used?: true}, else: stats
 
-    Enum.reduce_while(0..(count - 1)//1, {:ok, [], cache}, fn idx, {:ok, acc, cache} ->
-      case elem(conf.clients, idx) do
-        {:ready, [step | rest], last_reply} ->
-          cname = elem(ctx.client_names, idx)
+    Enum.reduce_while(indices, {:ok, [], cache, stats1}, fn idx, {:ok, acc, cache, st} ->
+      {:ready, [step | rest], last_reply} = elem(conf.clients, idx)
+      cname = elem(ctx.client_names, idx)
 
-          case step_client(ctx, conf, idx, cname, step, rest, last_reply, cache) do
-            {:ok, nexts, cache1} -> {:cont, {:ok, acc ++ nexts, cache1}}
-            {:violation, _, _, _, _} = err -> {:halt, err}
-            {:error, _} = err -> {:halt, err}
-          end
-
-        _ ->
-          {:cont, {:ok, acc, cache}}
+      case step_client(ctx, conf, idx, cname, step, rest, last_reply, cache) do
+        {:ok, nexts, cache1} -> {:cont, {:ok, acc ++ nexts, cache1, st}}
+        {:violation, r, bad, s, cache1} -> {:halt, {:violation, r, bad, s, cache1, st}}
+        {:error, _} = err -> {:halt, err}
       end
     end)
   end
@@ -476,6 +598,24 @@ defmodule Muro.Beam.World do
         c_next = client_ready_or_done(chosen, last)
         {:ok, [{canon(put_client(conf, idx, c_next)), %{kind: :local}}], cache}
     end
+  end
+
+  defp step_client(_ctx, conf, idx, cname, {:repeat, body}, rest, last_reply, cache) do
+    c_cont = client_ready_or_done(body ++ [{:repeat, body} | rest], last_reply)
+    c_stop = client_ready_or_done(rest, last_reply)
+
+    n1 =
+      {canon(put_client(conf, idx, c_cont)), %{kind: :repeat, client: cname, choice: :continue}}
+
+    n2 =
+      {canon(put_client(conf, idx, c_stop)), %{kind: :repeat, client: cname, choice: :stop}}
+
+    {:ok, [n1, n2], cache}
+  end
+
+  defp step_client(_ctx, conf, idx, cname, {:loop, body}, _rest, last_reply, cache) do
+    c_cont = client_ready_or_done(body ++ [{:loop, body}], last_reply)
+    {:ok, [{canon(put_client(conf, idx, c_cont)), %{kind: :loop, client: cname}}], cache}
   end
 
   defp step_client(ctx, conf, idx, cname, {:case_reply, clauses}, rest, last, cache) do
@@ -599,9 +739,9 @@ defmodule Muro.Beam.World do
 
         step =
           case kind do
-            :call -> %{kind: :enqueue_call, client: cname, message: msg}
-            :cast -> %{kind: :enqueue_cast, client: cname, message: msg}
-            :info -> %{kind: :local}
+            :call -> %{kind: :enqueue_call, client: cname, server: name, message: msg}
+            :cast -> %{kind: :enqueue_cast, client: cname, server: name, message: msg}
+            :info -> %{kind: :enqueue_info, client: cname, server: name, message: msg}
           end
 
         {:ok, [{conf1, step}], cache}
@@ -676,7 +816,7 @@ defmodule Muro.Beam.World do
           end)
           |> canon()
 
-        {:ok, {conf1, %{kind: :local}}}
+        {:ok, {conf1, %{kind: :deliver_timer, server: name, message: msg}}}
 
       {:error, reason} ->
         state = public_state(ctx, conf)
@@ -855,7 +995,7 @@ defmodule Muro.Beam.World do
         )
 
       {:beam_error, err, extra_steps, conf1, fx_acc, clause, cache1} ->
-        if err not in ["overflow", "unsupported_enumerable"] and ctx.may_crash[name] do
+        if err != "unsupported_enumerable" and ctx.may_crash[name] do
           reason = String.to_atom(err)
 
           handle_abrupt_callback_exit(
@@ -1869,7 +2009,7 @@ defmodule Muro.Beam.World do
               {:violation, vreason, [step | extra_steps], st, cache2}
 
             {:beam_error, err, extra_steps, conf1, fx_acc, clause, cache2} ->
-              if err not in ["overflow", "unsupported_enumerable"] and ctx.may_crash[name] do
+              if err != "unsupported_enumerable" and ctx.may_crash[name] do
                 new_reason = String.to_atom(err)
                 st = public_state(ctx, conf1)
                 step = terminate_step(ctx, name, reason, clause, fx_acc, st)
@@ -2822,18 +2962,19 @@ defmodule Muro.Beam.World do
     }
   end
 
-  defp ok_report(ctx, states, transitions, cache) do
+  defp ok_report(ctx, states, transitions, cache, reduction \\ :none) do
     %{
       module: ctx.module,
       upgrade_module: nil,
       server_names: ctx.server_names,
       states: states,
       transitions: transitions,
-      evaluated: cache
+      evaluated: cache,
+      reduction: reduction
     }
   end
 
-  defp violation(ctx, trace, reason, state, states, transitions, cache) do
+  defp violation(ctx, trace, reason, state, states, transitions, cache, reduction \\ :none) do
     {:violation,
      %{
        module: ctx.module,
@@ -2844,7 +2985,8 @@ defmodule Muro.Beam.World do
        final_state: state,
        states: states,
        transitions: transitions,
-       evaluated: cache
+       evaluated: cache,
+       reduction: reduction
      }}
   end
 
@@ -2932,6 +3074,12 @@ defmodule Muro.Beam.World do
 
   defp needs_reply?([{:branch, l, r} | rest]),
     do: needs_reply?(l) or needs_reply?(r) or needs_reply?(rest)
+
+  defp needs_reply?([{:repeat, body} | rest]),
+    do: needs_reply?(body) or needs_reply?(rest)
+
+  defp needs_reply?([{:loop, body} | _rest]),
+    do: needs_reply?(body)
 
   defp needs_reply?([_ | rest]), do: needs_reply?(rest)
 

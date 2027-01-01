@@ -78,6 +78,7 @@ defmodule Muro.CoreErlangTest do
           Env env_get
           UOp BOp TOp SExpr LTerm seval slower sinterp bind_cong lower_agrees
           CTerm Mod PAns Msg Mail GStep
+          cint_to_bint bint_to_cint bint_cint_roundtrip cval_to_bval
           guard_of catch_guard ceval pmatch try_clauses gs_init gs_step gs_cont
           beam_ext_bif sem_eval sem_call
           sem_eval_mono sem_eval_mono_val sem_eval_mono_vals sem_eval_mono_err sem_eval_fuel_down sem_eval_agree
@@ -85,11 +86,12 @@ defmodule Muro.CoreErlangTest do
           ex_try_fuel_ok ex_rec_is2_ok ex_rec_is3_ok ex_rec_read_ok ex_rec_bad_ok
           ex_bigint_guard_ok ex_elixir_map_big_ok
           frag_pid_ok frag_ref_ok frag_pid_not_tuple_ok ex_pid_case_ok ex_ref_case_ok
-          frag_lists_rev_ok frag_lists_mem_ok frag_enum_sum_ok frag_enum_sum_overflow_ok
+          frag_lists_rev_ok frag_lists_mem_ok frag_enum_sum_ok
+          frag_enum_sum_bigint_ok frag_bigint_div_ok
           frag_enum_in_ok frag_enum_at3_neg_ok frag_enum_at3_default_ok
           frag_lists_rev_imp2_ok frag_enum_concat_map_imp_ok
           frag_enum_count_struct_ok frag_enum_count_non_atom_struct_ok
-          ex_lists_rev_improper_ok ex_enum_sum_ok ex_badstruct_ok
+          ex_lists_rev_improper_ok ex_enum_sum_ok ex_enum_sum_bigint_ok ex_badstruct_ok
           ex_lists_append_ok ex_lists_append_badarg_ok
           ex_is_map_key_ok ex_erlang_is_key_undef_ok ex_abs_badarg_ok
           ex_letn_0_ok ex_letn_1_ok ex_letn_2_tuple_err_ok

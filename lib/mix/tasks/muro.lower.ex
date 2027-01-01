@@ -20,8 +20,9 @@ defmodule Mix.Tasks.Muro.Lower do
   Both fronts share `--from`, lowered-book output (`stdout` or `-o`/`--out`),
   and refusal reporting (exit 1, message on stderr, nothing written to `-o`).
   Front-specific flags: `--laws` for `rust`; `--spec`, `--to`, `--check`,
-  `--print-muro`, `--fuel` (default #{Muro.Beam.default_fuel()}), and
-  `--max-states` (default #{Muro.Beam.default_max_states()}) for `beam`.
+  `--print-muro`, `--fuel` (default #{Muro.Beam.default_fuel()}),
+  `--max-states` (default #{Muro.Beam.default_max_states()}), and
+  `--reduction` (`auto`, `symmetry`, `por`, or `none`, default `auto`) for `beam`.
   Supported fronts: `beam`, `rust`. Anything outside a documented subset is
   refused with a message naming the construct. The manual pages are
   `manual/beam.md` and `manual/lower-rust.md`.

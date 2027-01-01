@@ -10,7 +10,95 @@ defmodule Muro.Beam.Lower do
   alias Muro.Beam.Reader
 
   @external_resource Path.join(__DIR__, "runtime.muro")
-  @runtime_source File.read!(Path.join(__DIR__, "runtime.muro"))
+  @runtime_nat_prelude """
+  -- Pinned library Nat primitives matching Muro.Emit.NatPrim so Muro.Check
+  -- reduces closed arithmetic and comparisons in host arbitrary-precision
+  -- integer arithmetic rather than unary Peano recursion.
+
+  data Ordering : Type where
+    lt : Ordering
+    eq : Ordering
+    gt : Ordering
+
+  def pred : run internal Π (n : Nat) → Nat :=
+    λ (n : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => 0
+        | suc m => m
+
+  def plus : run internal Π (n : Nat) → Π (m : Nat) → Nat :=
+    λ (n : Nat) → λ (m : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => m
+        | suc np => suc(plus np m)
+
+  def minus : run internal Π (m : Nat) → Π (n : Nat) → Nat :=
+    λ (m : Nat) → λ (n : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => m
+        | suc q =>
+            (match m motive (λ _ → Nat)
+              | 0 => 0
+              | suc p => minus p q)
+
+  def compare : run internal Π (m : Nat) → Π (n : Nat) → Ordering :=
+    λ (m : Nat) → λ (n : Nat) →
+      match m motive (λ _ → Ordering)
+        | 0 =>
+            (match n motive (λ _ → Ordering)
+              | 0 => eq
+              | suc _ => lt)
+        | suc p =>
+            (match n motive (λ _ → Ordering)
+              | 0 => gt
+              | suc q => compare p q)
+
+  def times : run internal Π (+n : Nat) → Π (m : Nat) → Nat :=
+    λ (+n : Nat) → λ (m : Nat) →
+      match m motive (λ _ → Nat)
+        | 0 => 0
+        | suc mp => plus n (times n mp)
+
+  def quotGo : run internal Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+    λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => k
+        | suc n1 =>
+            (match j motive (λ _ → Nat)
+              | 0 => quotGo (suc k) m n1 m
+              | suc j1 => quotGo k m n1 j1)
+
+  def remGo : run internal Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+    λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => k
+        | suc n1 =>
+            (match j motive (λ _ → Nat)
+              | 0 => remGo 0 m n1 m
+              | suc j1 => remGo (suc k) m n1 j1)
+
+  def quot : run internal Π (n : Nat) → Π (+d : Nat) → Nat :=
+    λ (n : Nat) → λ (+d : Nat) →
+      match d motive (λ _ → Nat)
+        | 0 => 0
+        | suc d1 => quotGo 0 d1 n d1
+
+  def rem : run internal Π (n : Nat) → Π (+d : Nat) → Nat :=
+    λ (n : Nat) → λ (+d : Nat) →
+      match d motive (λ _ → Nat)
+        | 0 => 0
+        | suc d1 => remGo 0 d1 n d1
+  """
+  @runtime_source Path.join(__DIR__, "runtime.muro")
+                  |> File.read!()
+                  |> String.replace(
+                    "import \"std:ord.muro\"\nimport \"std:word.muro\"\n",
+                    @runtime_nat_prelude
+                  )
+  if String.contains?(@runtime_source, "import \"") do
+    raise "beam runtime.muro imports were not inlined into standalone runtime_source"
+  end
+
   @runtime_key {__MODULE__, :runtime_book}
 
   @i64_half 9_223_372_036_854_775_808
@@ -274,12 +362,12 @@ defmodule Muro.Beam.Lower do
   Encode a BEAM/Elixir data value in the supported subset into a de Bruijn
   `BVal` term for `Muro.Check.normalize/3`.
   """
-  def encode_val(n) when is_integer(n) do
-    if n >= -@i64_half and n < @i64_half do
-      {:ok, {:app, {:def, "b_int"}, {:word, {:lit, :i64, Word.residue(:i64, n)}, []}}}
-    else
-      {:error, "integer #{n} is outside signed 64-bit range"}
-    end
+  def encode_val(n) when is_integer(n) and n >= 0 do
+    {:ok, {:app, {:def, "b_int"}, {:app, {:def, "bi_pos"}, encode_nat(n)}}}
+  end
+
+  def encode_val(n) when is_integer(n) and n < 0 do
+    {:ok, {:app, {:def, "b_int"}, {:app, {:def, "bi_neg"}, encode_nat(-n)}}}
   end
 
   def encode_val(a) when is_atom(a) do
@@ -340,8 +428,12 @@ defmodule Muro.Beam.Lower do
   Decode a normalized de Bruijn `BVal` term back into an Elixir/BEAM value
   (or `{:beam_error, reason}` when the term reduced to `b_err`).
   """
-  def decode_val({:app, {:def, "b_int"}, {:word, {:lit, :i64, r}, []}}) do
-    {:ok, decode_i64(r)}
+  def decode_val({:app, {:def, "b_int"}, {:app, {:def, "bi_pos"}, nat_tm}}) do
+    decode_nat(nat_tm)
+  end
+
+  def decode_val({:app, {:def, "b_int"}, {:app, {:def, "bi_neg"}, nat_tm}}) do
+    with {:ok, n} <- decode_nat(nat_tm), do: {:ok, -n}
   end
 
   def decode_val({:app, {:def, "b_atom"}, {:slit, s}}) when is_binary(s) do
@@ -533,6 +625,9 @@ defmodule Muro.Beam.Lower do
   defp self_param?(lowered, callback) do
     lowered |> Map.get(:self_params, %{}) |> Map.get(callback, false)
   end
+
+  defp encode_nat(0), do: :ze
+  defp encode_nat(n) when is_integer(n) and n > 0, do: {:nat, n}
 
   defp decode_nat(:ze), do: {:ok, 0}
   defp decode_nat({:nat, n}) when is_integer(n) and n >= 0, do: {:ok, n}
@@ -982,7 +1077,8 @@ defmodule Muro.Beam.Lower do
     on_ok.(ctr)
   end
 
-  # `b_is_true` yields `b_pass`, `b_fail`, or `b_abort` of an overflow message.
+  # `b_is_true` returns `BGuard` (`b_pass` or `b_fail`; `b_abort` is matched for
+  # exhaustiveness even though `BInt` has no integer overflow).
   # The match result has `ret_ty` (BVal or BStep). It is not wrapped in `b_bind`,
   # which can only return BVal.
   defp compile_guard(guard, env, next_var, ret_ty, ctr, on_ok, on_err) do
@@ -1481,9 +1577,12 @@ defmodule Muro.Beam.Lower do
 
   # -- Private: Muro AST builders ---------------------------------------------
 
-  defp int_term(n) do
-    res = Word.residue(:i64, n)
-    app1({:def, "b_int"}, {:word, {:of, :i64}, [{:nat, res}]})
+  defp int_term(n) when is_integer(n) and n >= 0 do
+    app1({:def, "b_int"}, app1({:def, "bi_pos"}, encode_nat(n)))
+  end
+
+  defp int_term(n) when is_integer(n) and n < 0 do
+    app1({:def, "b_int"}, app1({:def, "bi_neg"}, encode_nat(-n)))
   end
 
   defp atom_term(a), do: app1({:def, "b_atom"}, {:slit, Atom.to_string(a)})

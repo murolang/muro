@@ -20,67 +20,42 @@ def PAns : spec Type := CMatch
 -- 1. Bridge between kernel CVal and lowering runtime BVal for external BIFs
 -- ============================================================================
 
-def cint_to_i64_opt : run Π (+ n : CInt) → Opt I64 :=
+def cint_to_bint : run Π (+ n : CInt) → BInt :=
   λ (+ n : CInt) →
-    match n motive (λ _ → Opt I64)
-      | ci_pos k =>
-        (match compare k 9223372036854775807 motive (λ _ → Opt I64)
-          | lt => wsome (toI64 k)
-          | eq => wsome (toI64 k)
-          | gt => wnone)
-      | ci_neg1 m =>
-        (match compare m 9223372036854775807 motive (λ _ → Opt I64)
-          | lt => wsome (subi (subi (toI64 0) (toI64 1)) (toI64 m))
-          | eq => wsome (subi (subi (toI64 0) (toI64 1)) (toI64 m))
-          | gt => wnone)
+    match n motive (λ _ → BInt)
+      | ci_pos k => bi_pos k
+      | ci_neg1 m => bi_neg (suc m)
 
-def i64_to_cint : run Π (+ w : I64) → CInt :=
-  λ (+ w : I64) →
-    match lti w (toI64 0) motive (λ _ → CInt)
-      | wtrue => ci_neg1 (toNat (subi (subi (toI64 0) (toI64 1)) w))
-      | wfalse => ci_pos (toNat w)
+def bint_to_cint : run Π (+ w : BInt) → CInt :=
+  λ (+ w : BInt) →
+    match w motive (λ _ → CInt)
+      | bi_pos k => ci_pos k
+      | bi_neg m => ci_neg m
 
-def cval_to_bval_opt : run Π (v : CVal) → BOpt :=
+def bint_cint_roundtrip : evidence
+  Π (+ n : CInt) → {bint_to_cint (cint_to_bint n) ≡ n : CInt} :=
+  λ (+ n : CInt) →
+    match n motive (λ z → {bint_to_cint (cint_to_bint z) ≡ z : CInt})
+      | ci_pos _ => refl
+      | ci_neg1 _ => refl
+
+def cval_to_bval : run Π (v : CVal) → BVal :=
   λ (v : CVal) →
-    match v motive (λ _ → BOpt)
-      | cv_int n =>
-        (match cint_to_i64_opt n motive (λ _ → BOpt)
-          | wsome w => b_some (b_int w)
-          | wnone => b_none)
-      | cv_atom s => b_some (b_atom s)
-      | cv_ref id => b_some (b_ref id)
-      | cv_pid kind id => b_some (b_pid kind id)
-      | cv_nil => b_some b_nil
-      | cv_cons h t =>
-        (match cval_to_bval_opt h motive (λ _ → BOpt)
-          | b_none => b_none
-          | b_some bh =>
-            (match cval_to_bval_opt t motive (λ _ → BOpt)
-              | b_none => b_none
-              | b_some bt => b_some (b_cons bh bt)))
-      | cv_tuple xs =>
-        (match cval_to_bval_opt xs motive (λ _ → BOpt)
-          | b_none => b_none
-          | b_some bxs => b_some (b_tuple bxs))
-      | cv_map es =>
-        (match cval_to_bval_opt es motive (λ _ → BOpt)
-          | b_none => b_none
-          | b_some bes => b_some (b_map bes))
-      | cv_kv k val rest =>
-        (match cval_to_bval_opt k motive (λ _ → BOpt)
-          | b_none => b_none
-          | b_some bk =>
-            (match cval_to_bval_opt val motive (λ _ → BOpt)
-              | b_none => b_none
-              | b_some bv =>
-                (match cval_to_bval_opt rest motive (λ _ → BOpt)
-                  | b_none => b_none
-                  | b_some brest => b_some (b_kv bk bv brest))))
+    match v motive (λ _ → BVal)
+      | cv_int n => b_int (cint_to_bint n)
+      | cv_atom s => b_atom s
+      | cv_ref id => b_ref id
+      | cv_pid kind id => b_pid kind id
+      | cv_nil => b_nil
+      | cv_cons h t => b_cons (cval_to_bval h) (cval_to_bval t)
+      | cv_tuple xs => b_tuple (cval_to_bval xs)
+      | cv_map es => b_map (cval_to_bval es)
+      | cv_kv k val rest => b_kv (cval_to_bval k) (cval_to_bval val) (cval_to_bval rest)
 
 def bval_to_cval_opt : run Π (v : BVal) → CValOpt :=
   λ (v : BVal) →
     match v motive (λ _ → CValOpt)
-      | b_int w => cvo_some (cv_int (i64_to_cint w))
+      | b_int w => cvo_some (cv_int (bint_to_cint w))
       | b_atom s => cvo_some (cv_atom s)
       | b_ref id => cvo_some (cv_ref id)
       | b_pid kind id => cvo_some (cv_pid kind id)
@@ -115,7 +90,7 @@ def bval_to_cval_opt : run Π (v : BVal) → CValOpt :=
 def bval_to_cbr : run Π (+ v : BVal) → CBifRes :=
   λ (+ v : BVal) →
     match v motive (λ _ → CBifRes)
-      | b_int w => cbr_val (cv_int (i64_to_cint w))
+      | b_int w => cbr_val (cv_int (bint_to_cint w))
       | b_atom s => cbr_val (cv_atom s)
       | b_ref id => cbr_val (cv_ref id)
       | b_pid kind id => cbr_val (cv_pid kind id)
@@ -140,30 +115,15 @@ def bval_to_cbr : run Π (+ v : BVal) → CBifRes :=
 
 def run_runtime_uop : run Π (+ op : UOp) → Π (+ a : CVal) → CBifRes :=
   λ (+ op : UOp) → λ (+ a : CVal) →
-    match cval_to_bval_opt a motive (λ _ → CBifRes)
-      | b_none => cbr_err "overflow"
-      | b_some ba => bval_to_cbr (apply_uop op ba)
+    bval_to_cbr (apply_uop op (cval_to_bval a))
 
 def run_runtime_bop : run Π (+ op : BOp) → Π (+ a : CVal) → Π (+ b : CVal) → CBifRes :=
   λ (+ op : BOp) → λ (+ a : CVal) → λ (+ b : CVal) →
-    match cval_to_bval_opt a motive (λ _ → CBifRes)
-      | b_none => cbr_err "overflow"
-      | b_some ba =>
-        (match cval_to_bval_opt b motive (λ _ → CBifRes)
-          | b_none => cbr_err "overflow"
-          | b_some bb => bval_to_cbr (apply_bop op ba bb))
+    bval_to_cbr (apply_bop op (cval_to_bval a) (cval_to_bval b))
 
 def run_runtime_top : run Π (+ op : TOp) → Π (+ a : CVal) → Π (+ b : CVal) → Π (+ c : CVal) → CBifRes :=
   λ (+ op : TOp) → λ (+ a : CVal) → λ (+ b : CVal) → λ (+ c : CVal) →
-    match cval_to_bval_opt a motive (λ _ → CBifRes)
-      | b_none => cbr_err "overflow"
-      | b_some ba =>
-        (match cval_to_bval_opt b motive (λ _ → CBifRes)
-          | b_none => cbr_err "overflow"
-          | b_some bb =>
-            (match cval_to_bval_opt c motive (λ _ → CBifRes)
-              | b_none => cbr_err "overflow"
-              | b_some bc => bval_to_cbr (apply_top op ba bb bc)))
+    bval_to_cbr (apply_top op (cval_to_bval a) (cval_to_bval b) (cval_to_bval c))
 
 def ext_elixir_map : run Π (+ fname : String) → Π (+ args : CVal) → CBifRes :=
   λ (+ fname : String) → λ (+ args : CVal) →
@@ -1070,6 +1030,14 @@ def ex_lists_rev_improper_ok : evidence
 
 def ex_enum_sum_ok : evidence
   {sem_eval ex_fuel m_end (c_call1 "Elixir.Enum" "sum" (ce_cons (ce_int (ci_pos 4)) (ce_cons (ce_int (ci_pos 5)) ce_nil))) cenv_nil ≡ co_val (cv_int (ci_pos 9)) : COut} := refl
+
+def ex_enum_sum_bigint_ok : evidence
+  {sem_eval ex_fuel m_end
+     (c_call1 "Elixir.Enum" "sum"
+       (ce_cons (ce_int (ci_pos 9223372036854775807))
+         (ce_cons (ce_int (ci_pos 1)) ce_nil)))
+     cenv_nil
+   ≡ co_val (cv_int (ci_pos 9223372036854775808)) : COut} := refl
 
 def ex_badstruct_ok : evidence
   {sem_eval ex_fuel m_end (ce_fail "badstruct") cenv_nil ≡ co_err "badstruct" : COut} := refl
