@@ -175,11 +175,20 @@ defmodule Muro.Lsp.Analyze do
          enc
        )
        when is_list(ctors) do
-    ctor_spans(ctors, src, {a, b})
-    |> Enum.map(fn {ctor, full_span, name_span} ->
-      {ca, cb} = clamp_span(full_span, {a, b})
+    Enum.map(ctors, fn ctor ->
+      raw_span =
+        case Map.get(ctor, :extent) do
+          {ea, eb} when is_integer(ea) and is_integer(eb) ->
+            Position.trimmed_extent(src, {ea, eb})
+
+          _ ->
+            {a, b}
+        end
+
+      {ca, cb} = clamp_span(raw_span, {a, b})
       range = Position.byte_range_to_lsp(src, ca, cb, enc)
       range = if Position.range_contains?(parent_range, range), do: range, else: parent_range
+      name_span = find_decl_name_span(%{name: ctor.name, quotient_ctor: true}, src, {ca, cb})
       sel = clamped_selection_range(src, name_span, range, enc)
 
       child = %{

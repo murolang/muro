@@ -10,7 +10,7 @@ defmodule Muro.Prelude do
   calls them, and then as `defp`.
   """
 
-  alias Muro.{Ast, Parser}
+  alias Muro.{Ast, Grade, Parser}
 
   @external_resource Path.join(__DIR__, "prelude.muro")
   @source File.read!(Path.join(__DIR__, "prelude.muro"))
@@ -136,15 +136,42 @@ defmodule Muro.Prelude do
 
   defp drop_unused_quotient_raw(user_book) do
     if Enum.any?(user_book, &(Map.get(&1, :quotient_raw) == true)) do
-      run_mentions =
-        user_book
-        |> Enum.filter(&(Map.get(&1, :kind, :def) != :data and Map.get(&1, :mode) == :run))
-        |> Enum.reduce(MapSet.new(), fn d, acc -> MapSet.union(acc, mentions(d)) end)
+      param_qtys = build_param_qtys(user_book)
+
+      data_by_name =
+        Map.new(for %{kind: :data, name: n} = d <- user_book, do: {n, d})
+
+      ctor_to_data =
+        Map.new(
+          for %{kind: :data, name: n, ctors: cs} <- user_book,
+              %{name: cn} <- cs,
+              do: {cn, n}
+        )
+
+      live_seeds =
+        Enum.reduce(user_book, MapSet.new(), fn d, acc ->
+          cond do
+            Map.get(d, :kind, :def) != :data and Map.get(d, :mode) == :run ->
+              acc
+              |> live_type_mentions(Map.get(d, :type), MapSet.new())
+              |> live_body_mentions(Map.get(d, :body), param_qtys, MapSet.new())
+
+            Map.get(d, :kind) in [:session, :talk, :choreography, :endpoint, :repr] ->
+              MapSet.union(acc, collect_named_vars(d, MapSet.new()))
+
+            true ->
+              acc
+          end
+        end)
+
+      needed_data =
+        live_seeds
+        |> to_data_names(data_by_name, ctor_to_data)
+        |> close_data_deps(data_by_name, ctor_to_data)
 
       Enum.reject(user_book, fn
-        %{kind: :data, quotient_raw: true, name: name, ctors: ctors} ->
-          names = [name | Enum.map(ctors, & &1.name)]
-          not Enum.any?(names, &MapSet.member?(run_mentions, &1))
+        %{kind: :data, quotient_raw: true, name: name} ->
+          not MapSet.member?(needed_data, name)
 
         _ ->
           false
@@ -153,6 +180,260 @@ defmodule Muro.Prelude do
       user_book
     end
   end
+
+  defp build_param_qtys(book) do
+    Enum.reduce(book, %{}, fn
+      %{kind: :data, ctors: cs}, acc ->
+        Enum.reduce(cs, acc, fn %{name: cn, type: ty}, inner ->
+          Map.put(inner, cn, peel_pi_qtys(ty))
+        end)
+
+      %{name: name, mode: :run, type: ty} = d, acc ->
+        if Map.get(d, :kind) == nil, do: Map.put(acc, name, peel_pi_qtys(ty)), else: acc
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp peel_pi_qtys({:pi, q, _a, _x, b}), do: [Grade.kernel_qty(q) | peel_pi_qtys(b)]
+  defp peel_pi_qtys(_), do: []
+
+  defp to_data_names(names, data_by_name, ctor_to_data) do
+    Enum.reduce(names, MapSet.new(), fn n, acc ->
+      acc = if Map.has_key?(data_by_name, n), do: MapSet.put(acc, n), else: acc
+
+      case Map.fetch(ctor_to_data, n) do
+        {:ok, dn} -> MapSet.put(acc, dn)
+        :error -> acc
+      end
+    end)
+  end
+
+  defp close_data_deps(needed, data_by_name, ctor_to_data) do
+    more =
+      Enum.reduce(needed, needed, fn dn, acc ->
+        case Map.fetch(data_by_name, dn) do
+          {:ok, d} ->
+            {param_bound, refs} =
+              Enum.reduce(Map.get(d, :params, []), {MapSet.new(), MapSet.new()}, fn {q, x, a},
+                                                                                    {bnd, rfs} ->
+                rfs =
+                  if Grade.kernel_qty(q) == :erased,
+                    do: rfs,
+                    else: live_type_mentions(rfs, a, bnd)
+
+                {MapSet.put(bnd, x), rfs}
+              end)
+
+            refs =
+              Enum.reduce(Map.get(d, :ctors, []), refs, fn %{type: cty}, rfs ->
+                live_type_mentions(rfs, cty, param_bound)
+              end)
+
+            MapSet.union(acc, to_data_names(refs, data_by_name, ctor_to_data))
+
+          :error ->
+            acc
+        end
+      end)
+
+    if MapSet.equal?(more, needed),
+      do: needed,
+      else: close_data_deps(more, data_by_name, ctor_to_data)
+  end
+
+  defp live_type_mentions(acc, {:var, x}, bound) do
+    if MapSet.member?(bound, x), do: acc, else: MapSet.put(acc, x)
+  end
+
+  defp live_type_mentions(acc, {:def, x}, _bound), do: MapSet.put(acc, x)
+
+  defp live_type_mentions(acc, {tag, q, a, x, b}, bound) when tag in [:pi, :lam] do
+    acc = if Grade.kernel_qty(q) == :erased, do: acc, else: live_type_mentions(acc, a, bound)
+    live_type_mentions(acc, b, MapSet.put(bound, x))
+  end
+
+  defp live_type_mentions(acc, {tag, _, _, _, _}, _bound) when tag in [:pathp], do: acc
+  defp live_type_mentions(acc, {tag, _, _, _}, _bound) when tag in [:idt], do: acc
+  defp live_type_mentions(acc, {tag, _, _}, _bound) when tag in [:quot], do: acc
+  defp live_type_mentions(acc, {tag, _}, _bound) when tag in [:trunc], do: acc
+
+  defp live_type_mentions(acc, t, bound) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &live_type_mentions(&2, &1, bound))
+  end
+
+  defp live_type_mentions(acc, t, bound) when is_list(t) do
+    Enum.reduce(t, acc, &live_type_mentions(&2, &1, bound))
+  end
+
+  defp live_type_mentions(acc, _, _bound), do: acc
+
+  defp live_body_mentions(acc, {:var, x}, _pq, bound) do
+    if MapSet.member?(bound, x), do: acc, else: MapSet.put(acc, x)
+  end
+
+  defp live_body_mentions(acc, {:def, x}, _pq, _bound), do: MapSet.put(acc, x)
+
+  defp live_body_mentions(acc, {:lam, q, a, x, body}, pq, bound) do
+    acc = if Grade.kernel_qty(q) == :erased, do: acc, else: live_type_mentions(acc, a, bound)
+    live_body_mentions(acc, body, pq, MapSet.put(bound, x))
+  end
+
+  defp live_body_mentions(acc, {:pi, _, _, _, _} = ty, _pq, bound) do
+    live_type_mentions(acc, ty, bound)
+  end
+
+  defp live_body_mentions(acc, {:app, _, _} = term, pq, bound) do
+    {head, args} = peel_app_spine(term, [])
+
+    case head do
+      {:var, name} ->
+        if not MapSet.member?(bound, name) and Map.has_key?(pq, name) do
+          qtys = Map.fetch!(pq, name)
+          acc = MapSet.put(acc, name)
+          walk_live_args(acc, args, qtys, pq, bound)
+        else
+          acc = live_body_mentions(acc, head, pq, bound)
+          Enum.reduce(args, acc, &live_body_mentions(&2, &1, pq, bound))
+        end
+
+      {:lam, _, _, _, _} ->
+        {lam_qtys, acc} = collect_lam_head(head, acc, pq, bound)
+        walk_live_args(acc, args, lam_qtys, pq, bound)
+
+      _ ->
+        acc = live_body_mentions(acc, head, pq, bound)
+        Enum.reduce(args, acc, &live_body_mentions(&2, &1, pq, bound))
+    end
+  end
+
+  defp live_body_mentions(acc, {:ann, e, ty}, pq, bound) do
+    acc
+    |> live_body_mentions(e, pq, bound)
+    |> live_type_mentions(ty, bound)
+  end
+
+  defp live_body_mentions(acc, {tag, e, x, p, bs}, pq, bound)
+       when tag in [:mdata, :mwbool, :mopt] do
+    acc =
+      acc
+      |> live_body_mentions(e, pq, bound)
+      |> live_type_mentions(p, MapSet.put(bound, x))
+
+    Enum.reduce(bs, acc, fn
+      {_cn, vars, body}, a when is_list(vars) ->
+        live_body_mentions(a, body, pq, MapSet.union(bound, MapSet.new(vars)))
+
+      {_cn, _ar, body}, a ->
+        live_body_mentions(a, body, pq, bound)
+    end)
+  end
+
+  defp live_body_mentions(acc, {:mnat, e, x, p, z, y, s}, pq, bound) do
+    acc
+    |> live_body_mentions(e, pq, bound)
+    |> live_type_mentions(p, MapSet.put(bound, x))
+    |> live_body_mentions(z, pq, bound)
+    |> live_body_mentions(s, pq, MapSet.put(bound, y))
+  end
+
+  defp live_body_mentions(acc, {:matom, e, x, p, bs}, pq, bound) do
+    acc =
+      acc
+      |> live_body_mentions(e, pq, bound)
+      |> live_type_mentions(p, MapSet.put(bound, x))
+
+    Enum.reduce(bs, acc, fn {_an, body}, a -> live_body_mentions(a, body, pq, bound) end)
+  end
+
+  defp live_body_mentions(acc, {:munit, e, x, p, u}, pq, bound) do
+    acc
+    |> live_body_mentions(e, pq, bound)
+    |> live_type_mentions(p, MapSet.put(bound, x))
+    |> live_body_mentions(u, pq, bound)
+  end
+
+  defp live_body_mentions(acc, {:memp, e, x, p}, pq, bound) do
+    acc
+    |> live_body_mentions(e, pq, bound)
+    |> live_type_mentions(p, MapSet.put(bound, x))
+  end
+
+  defp live_body_mentions(acc, {:letp, e, a, b, body}, pq, bound) do
+    acc
+    |> live_body_mentions(e, pq, bound)
+    |> live_body_mentions(body, pq, MapSet.union(bound, MapSet.new([a, b])))
+  end
+
+  defp live_body_mentions(acc, {:rwt, _eq, _x, _p, body}, pq, bound) do
+    live_body_mentions(acc, body, pq, bound)
+  end
+
+  defp live_body_mentions(acc, {tag, _, _}, _pq, _bound)
+       when tag in [:plam, :pdiscr, :quot],
+       do: acc
+
+  defp live_body_mentions(acc, {tag, _}, _pq, _bound)
+       when tag in [:qcls, :tinc, :trunc],
+       do: acc
+
+  defp live_body_mentions(acc, t, _pq, _bound)
+       when is_tuple(t) and elem(t, 0) in [:pathp, :idt, :qeq, :qsquash, :qind, :tsquash, :trec],
+       do: acc
+
+  defp live_body_mentions(acc, t, pq, bound) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &live_body_mentions(&2, &1, pq, bound))
+  end
+
+  defp live_body_mentions(acc, t, pq, bound) when is_list(t) do
+    Enum.reduce(t, acc, &live_body_mentions(&2, &1, pq, bound))
+  end
+
+  defp live_body_mentions(acc, _, _pq, _bound), do: acc
+
+  defp peel_app_spine({:app, f, a}, acc), do: peel_app_spine(f, [a | acc])
+  defp peel_app_spine(head, acc), do: {head, acc}
+
+  defp collect_lam_head({:lam, q, a, x, body}, acc, pq, bound) do
+    kq = Grade.kernel_qty(q)
+    acc = if kq == :erased, do: acc, else: live_type_mentions(acc, a, bound)
+    {rest_qtys, acc} = collect_lam_head(body, acc, pq, MapSet.put(bound, x))
+    {[kq | rest_qtys], acc}
+  end
+
+  defp collect_lam_head(body, acc, pq, bound) do
+    {[], live_body_mentions(acc, body, pq, bound)}
+  end
+
+  defp walk_live_args(acc, args, qtys, pq, bound) do
+    args
+    |> Enum.with_index()
+    |> Enum.reduce(acc, fn {arg, idx}, a ->
+      if Enum.at(qtys, idx) == :erased do
+        a
+      else
+        live_body_mentions(a, arg, pq, bound)
+      end
+    end)
+  end
+
+  defp collect_named_vars({:var, x}, acc), do: MapSet.put(acc, x)
+  defp collect_named_vars({:def, x}, acc), do: MapSet.put(acc, x)
+
+  defp collect_named_vars(t, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &collect_named_vars/2)
+  end
+
+  defp collect_named_vars(t, acc) when is_list(t) do
+    Enum.reduce(t, acc, &collect_named_vars/2)
+  end
+
+  defp collect_named_vars(t, acc) when is_map(t) do
+    Enum.reduce(Map.values(t), acc, &collect_named_vars/2)
+  end
+
+  defp collect_named_vars(_, acc), do: acc
 
   defp visible(user_book) do
     prelude = book()
