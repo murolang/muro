@@ -32,9 +32,6 @@ defmodule Muro.Beam.Spec do
 
   alias Muro.Beam.Lower
 
-  @i64_min -9_223_372_036_854_775_808
-  @i64_max 9_223_372_036_854_775_807
-
   @allowed_keys MapSet.new([
                   :module,
                   :init,
@@ -501,6 +498,9 @@ defmodule Muro.Beam.Spec do
     end)
   end
 
+  defp check_addressed({:repeat, body}, known, label), do: walk_addressed(body, known, label)
+  defp check_addressed({:loop, body}, known, label), do: walk_addressed(body, known, label)
+
   defp check_addressed(_step, _known, _label), do: :ok
 
   defp known_server(name, known, label) do
@@ -767,12 +767,40 @@ defmodule Muro.Beam.Spec do
     end
   end
 
+  defp parse_step({:repeat, steps_ast}, label) when is_list(steps_ast) and steps_ast != [] do
+    with {:ok, steps} <- parse_steps(steps_ast, label) do
+      {:ok, {:repeat, steps}}
+    end
+  end
+
+  defp parse_step({:repeat, []}, label) do
+    {:error, spec_err(label, [], "repeat body must be a non-empty list of steps")}
+  end
+
+  defp parse_step({:repeat, other}, label) do
+    {:error, spec_err(label, other, "repeat body must be a non-empty list of steps")}
+  end
+
+  defp parse_step({:loop, steps_ast}, label) when is_list(steps_ast) and steps_ast != [] do
+    with {:ok, steps} <- parse_steps(steps_ast, label) do
+      {:ok, {:loop, steps}}
+    end
+  end
+
+  defp parse_step({:loop, []}, label) do
+    {:error, spec_err(label, [], "loop body must be a non-empty list of steps")}
+  end
+
+  defp parse_step({:loop, other}, label) do
+    {:error, spec_err(label, other, "loop body must be a non-empty list of steps")}
+  end
+
   defp parse_step(other, label) do
     {:error,
      spec_err(
        label,
        other,
-       "unsupported client step (expected {:call, msg}, {:call, msg, opts}, {:call, server, msg}, {:cast, msg}, {:cast, server, msg}, {:info, msg}, {:info, server, msg}, :exit, {:exit, reason}, :crash, {:crash, reason}, {:exit_signal, reason}, {:exit_signal, server, reason}, {:branch, a, b}, {:if_reply, pat, a, b}, or {:case_reply, [...]})"
+       "unsupported client step (expected {:call, msg}, {:call, msg, opts}, {:call, server, msg}, {:cast, msg}, {:cast, server, msg}, {:info, msg}, {:info, server, msg}, :exit, {:exit, reason}, :crash, {:crash, reason}, {:exit_signal, reason}, {:exit_signal, server, reason}, {:branch, a, b}, {:if_reply, pat, a, b}, {:case_reply, [...]}, {:repeat, [...]}, or {:loop, [...]})"
      )}
   end
 
@@ -825,13 +853,7 @@ defmodule Muro.Beam.Spec do
 
   # -- Literals (ground BEAM values in the subset) ----------------------------
 
-  defp parse_literal(n, label) when is_integer(n) do
-    if n >= @i64_min and n <= @i64_max do
-      {:ok, n}
-    else
-      {:error, "#{label}: integer literal #{n} is outside signed 64-bit range"}
-    end
-  end
+  defp parse_literal(n, _label) when is_integer(n), do: {:ok, n}
 
   defp parse_literal({:-, _meta, [n]}, label) when is_integer(n), do: parse_literal(-n, label)
   defp parse_literal({:+, _meta, [n]}, label) when is_integer(n), do: parse_literal(n, label)
