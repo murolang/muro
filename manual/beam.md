@@ -221,7 +221,7 @@ data BStep : Type where
   b_op : Π (+ clause : Nat) → Π (+ fx : BVal) → Π (+ op : String) → Π (+ args : BVal) → Π (+ cont : Nat) → Π (+ locals : BVal) → BStep
 ```
 
-- Integers use canonical sign-magnitude arbitrary-precision `BInt` over Muro `Nat`: non-negative integers `n >= 0` are `bi_pos n`, and strictly negative integers `-n` (`n >= 1`) are `bi_neg n` (normalized by `bi_mk_neg` so zero is uniquely `bi_pos 0`). `lib/muro/beam/runtime.muro` defines the pinned `Nat` operations (`pred`, `plus`, `minus`, `compare`, `times`, `quot`, `rem`) matching `Muro.Emit.NatPrim` (whose equivalence to the standard Peano definitions is formally proved in `agda/Muro/NatPrim.agda`). Because `Muro.Check` represents closed `Nat` literals compactly as `{:nat, n}` and evaluates pinned `NatPrim` applications directly in BEAM arbitrary-precision integer arithmetic, integer arithmetic and comparisons run without unary Peano expansion on the hot path, even for integers far beyond signed 64-bit bounds. Truncating integer division (`div`) and remainder (`rem`) match Erlang sign rules and return `b_err "badarith"` when the divisor is zero.
+- Integers use canonical sign-magnitude arbitrary-precision `BInt` over Muro `Nat`: non-negative integers `n >= 0` are `bi_pos n`, and strictly negative integers `-n` (`n >= 1`) are `bi_neg n` (normalized by `bi_mk_neg` so zero is uniquely `bi_pos 0`). `lib/muro/beam/runtime.muro` imports the pinned `Nat` operations (`pred`, `plus`, `minus`, `compare`, `times`, `quot`, `rem`) from the prelude, `std:ord.muro`, and `std:word.muro` (and `Muro.Beam.Lower` inlines those pinned definitions into lowered books so `--print-muro` remains standalone), matching `Muro.Emit.NatPrim` (whose equivalence to the standard Peano definitions is formally proved in `agda/Muro/NatPrim.agda`). Because `Muro.Check` represents closed `Nat` literals compactly as `{:nat, n}` and evaluates pinned `NatPrim` applications directly in BEAM arbitrary-precision integer arithmetic, integer arithmetic and comparisons run without unary Peano expansion on the hot path, even for integers far beyond signed 64-bit bounds. Truncating integer division (`div`) and remainder (`rem`) match Erlang sign rules and return `b_err "badarith"` when the divisor is zero.
 - Atoms use `String` with `strEq` and a `bytesFold` lexicographical comparison (`b_str_cmp`), covering arbitrary Erlang and Elixir atom spellings including module names.
 - Maps are stored as canonical `b_kv` chains sorted in Erlang term order (`number < atom < reference < pid < tuple < map < nil < list`, with equal-size tuples compared elementwise and equal-size maps compared by keys then values). Canonical ordering makes map equality structural and gives every state a unique representation for visited-state caching.
 - Strict evaluation and error propagation go through `b_bind`. Guard error traps (`try ... catch -> 'false'`) use `b_catch_false`, so guard exceptions such as division or remainder by zero evaluate to `b_atom "false"`. Pattern-match fallbacks use continuation thunks (`b_try_val` and `b_try_step`) so multi-clause functions stay linear in term size while preserving Muro's structural recursion check for recursive local helpers.
@@ -407,7 +407,7 @@ muro lower --from beam stock_ok.beam --spec stock_ok.exs --fuel 50000 --max-stat
 Passing run (default `--reduction auto`):
 
 ```
-Muro v0.29.61
+Muro v0.29.62
 beam stock_ok: holds in 5 reachable states, 4 transitions (symmetry and partial-order reduced)
 ```
 

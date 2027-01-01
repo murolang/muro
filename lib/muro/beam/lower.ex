@@ -10,7 +10,95 @@ defmodule Muro.Beam.Lower do
   alias Muro.Beam.Reader
 
   @external_resource Path.join(__DIR__, "runtime.muro")
-  @runtime_source File.read!(Path.join(__DIR__, "runtime.muro"))
+  @runtime_nat_prelude """
+  -- Pinned library Nat primitives matching Muro.Emit.NatPrim so Muro.Check
+  -- reduces closed arithmetic and comparisons in host arbitrary-precision
+  -- integer arithmetic rather than unary Peano recursion.
+
+  data Ordering : Type where
+    lt : Ordering
+    eq : Ordering
+    gt : Ordering
+
+  def pred : run internal Π (n : Nat) → Nat :=
+    λ (n : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => 0
+        | suc m => m
+
+  def plus : run internal Π (n : Nat) → Π (m : Nat) → Nat :=
+    λ (n : Nat) → λ (m : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => m
+        | suc np => suc(plus np m)
+
+  def minus : run internal Π (m : Nat) → Π (n : Nat) → Nat :=
+    λ (m : Nat) → λ (n : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => m
+        | suc q =>
+            (match m motive (λ _ → Nat)
+              | 0 => 0
+              | suc p => minus p q)
+
+  def compare : run internal Π (m : Nat) → Π (n : Nat) → Ordering :=
+    λ (m : Nat) → λ (n : Nat) →
+      match m motive (λ _ → Ordering)
+        | 0 =>
+            (match n motive (λ _ → Ordering)
+              | 0 => eq
+              | suc _ => lt)
+        | suc p =>
+            (match n motive (λ _ → Ordering)
+              | 0 => gt
+              | suc q => compare p q)
+
+  def times : run internal Π (+n : Nat) → Π (m : Nat) → Nat :=
+    λ (+n : Nat) → λ (m : Nat) →
+      match m motive (λ _ → Nat)
+        | 0 => 0
+        | suc mp => plus n (times n mp)
+
+  def quotGo : run internal Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+    λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => k
+        | suc n1 =>
+            (match j motive (λ _ → Nat)
+              | 0 => quotGo (suc k) m n1 m
+              | suc j1 => quotGo k m n1 j1)
+
+  def remGo : run internal Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+    λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => k
+        | suc n1 =>
+            (match j motive (λ _ → Nat)
+              | 0 => remGo 0 m n1 m
+              | suc j1 => remGo (suc k) m n1 j1)
+
+  def quot : run internal Π (n : Nat) → Π (+d : Nat) → Nat :=
+    λ (n : Nat) → λ (+d : Nat) →
+      match d motive (λ _ → Nat)
+        | 0 => 0
+        | suc d1 => quotGo 0 d1 n d1
+
+  def rem : run internal Π (n : Nat) → Π (+d : Nat) → Nat :=
+    λ (n : Nat) → λ (+d : Nat) →
+      match d motive (λ _ → Nat)
+        | 0 => 0
+        | suc d1 => remGo 0 d1 n d1
+  """
+  @runtime_source Path.join(__DIR__, "runtime.muro")
+                  |> File.read!()
+                  |> String.replace(
+                    "import \"std:ord.muro\"\nimport \"std:word.muro\"\n",
+                    @runtime_nat_prelude
+                  )
+  if String.contains?(@runtime_source, "import \"") do
+    raise "beam runtime.muro imports were not inlined into standalone runtime_source"
+  end
+
   @runtime_key {__MODULE__, :runtime_book}
 
   @i64_half 9_223_372_036_854_775_808
