@@ -1,13 +1,15 @@
--- dijkstra.muro: proved Dijkstra shortest paths on directed graphs with Nat
--- weights, using the pairing-heap priority queue in std:pq.muro.
+-- dijkstra.muro: formally proved Dijkstra shortest paths and route
+-- reconstruction on directed graphs with Nat weights, using the pairing-heap
+-- priority queue in std:pq.muro.
 --
 -- A graph is a List Edge of directed weighted edges (from, to, weight : Nat).
 -- Runs: dijkstra, shortestDist, distOf, pathWeight, edgeFrom, edgeTo,
--- edgeWeight, and sampleGraph (keep, distEntryPair, partitionStep,
--- partitionOut, relaxEdge, relaxOut, settleNode, stepEntry, stepPopped,
--- dijkstraStep, and dijkstraLoop are run internal).
+-- edgeWeight, dijkstraRoutes, routeDistOf, routePredOf, routeOf,
+-- shortestRoute, routeEntryNode, routeEntryDist, routeEntryPred,
+-- routeResultDist, routeResultPath, and sampleGraph (internal helpers are
+-- marked run internal).
 --
--- Proved theorems (checked evidence, zero axioms or holes):
+-- Formally proved theorems (checked evidence, zero axioms or holes):
 --   1. Reachability (dijkstra-reach, dijkstra-reach-spec): every node with a
 --      finite computed distance d is reachable from src via a valid path p in g
 --      whose pathWeight equals d.
@@ -17,7 +19,19 @@
 --   3. Corollaries: dijkstra-unreachable (computed distance nothing rules out
 --      every path from src to t) and dijkstra-src-zero (the source always has
 --      computed distance just 0).
---   4. Closed computational equations on small graphs with ties, unreachable
+--   4. Predecessor tracking and route reconstruction (dijkstraRoutes-strip,
+--      dijkstraRoutes-dist-eq, dijkstraRoutes-pred-inv, shortestRoute-spec,
+--      shortestRoute-valid-path, shortestRoute-weight-eq,
+--      shortestRoute-dist-eq, shortestRoute-weight-eq-computed,
+--      shortestRoute-optimal, shortestRoute-unreachable,
+--      shortestRoute-reachable-found, shortestRoute-src,
+--      shortestRoute-resultDist-eq, plus stacked-property implication lemmas):
+--      whenever shortestRoute g src target returns routeFound d route, route is
+--      a valid directed path in g from src to target, pathWeight route = d,
+--      shortestDist g src target = just d, and pathWeight route <= pathWeight p
+--      for every valid path p from src to target in g; whenever it returns
+--      noRoute, shortestDist g src target = nothing and no valid path exists.
+--   5. Closed computational equations on small graphs with ties, unreachable
 --      nodes, zero-weight edges, zero-weight cycles, self-loops, and parallel
 --      edges.
 
@@ -1625,6 +1639,1742 @@ def dijkstra-src-zero : evidence Π (+g : List Edge) → Π (+src : Nat) →
         cong Nat (Maybe Nat) (λ (n : Nat) → just n) d 0 (le-zero-eq d le0))
 
 -- ---------------------------------------------------------------------------
+-- Predecessor tracking and route reconstruction
+-- ---------------------------------------------------------------------------
+
+-- Predecessor link for a settled or queued node:
+-- predNone for the source; predVia e for a node reached via edge e.
+data PredEdge : Type where
+  predNone : PredEdge
+  predVia  : Π (+e : Edge) → PredEdge
+
+-- Priority queue payload carrying destination vertex and incoming predecessor.
+data QueueNode : Type where
+  queueNode : Π (+node : Nat) → Π (+pred : PredEdge) → QueueNode
+
+-- Settled vertex record carrying distance and incoming predecessor link.
+data RouteEntry : Type where
+  routeEntry : Π (+node : Nat) → Π (+dist : Nat) → Π (+pred : PredEdge) → RouteEntry
+
+-- Single-step result for predecessor-tracking Dijkstra.
+data RouteStepRes : Type where
+  routeStepDone : List RouteEntry → RouteStepRes
+  routeStepNext : List Edge → List RouteEntry → PQ QueueNode → RouteStepRes
+
+-- Result of shortest-route reconstruction from src to target.
+data RouteResult : Type where
+  noRoute    : RouteResult
+  routeFound : Π (+dist : Nat) → Π (+edges : List Edge) → RouteResult
+
+def unboxRouteEntry : run internal Π (r : RouteEntry) → RouteEntry :=
+  λ (r : RouteEntry) → r
+
+def unboxQueueNode : run internal Π (q : QueueNode) → QueueNode :=
+  λ (q : QueueNode) → q
+
+def routeEntryNode : run Π (r : RouteEntry) → Nat :=
+  λ (r : RouteEntry) →
+    match r motive (λ _ → Nat)
+      | routeEntry u _ _ => u
+
+def routeEntryDist : run Π (r : RouteEntry) → Nat :=
+  λ (r : RouteEntry) →
+    match r motive (λ _ → Nat)
+      | routeEntry _ d _ => d
+
+def routeEntryPred : run Π (r : RouteEntry) → PredEdge :=
+  λ (r : RouteEntry) →
+    match r motive (λ _ → PredEdge)
+      | routeEntry _ _ pred => pred
+
+def routeResultDist : run Π (r : RouteResult) → Maybe Nat :=
+  λ (r : RouteResult) →
+    match r motive (λ _ → Maybe Nat)
+      | noRoute => nothing
+      | routeFound d _ => just d
+
+def routeResultPath : run Π (r : RouteResult) → Maybe (List Edge) :=
+  λ (r : RouteResult) →
+    match r motive (λ _ → Maybe (List Edge))
+      | noRoute => nothing
+      | routeFound _ p => just p
+
+def routeDistOf : run Π (+v : Nat) → Π (ds : List RouteEntry) → Maybe Nat :=
+  λ (+v : Nat) → λ (ds : List RouteEntry) →
+    match ds motive (λ _ → Maybe Nat)
+      | nil => nothing
+      | cons r rest =>
+          (match (unboxRouteEntry r) motive (λ _ → Maybe Nat)
+            | routeEntry u d _ =>
+                (match (compare v u) motive (λ _ → Maybe Nat)
+                  | lt => routeDistOf v rest
+                  | eq => just d
+                  | gt => routeDistOf v rest))
+
+def routePredOf : run Π (+v : Nat) → Π (ds : List RouteEntry) → Maybe PredEdge :=
+  λ (+v : Nat) → λ (ds : List RouteEntry) →
+    match ds motive (λ _ → Maybe PredEdge)
+      | nil => nothing
+      | cons r rest =>
+          (match (unboxRouteEntry r) motive (λ _ → Maybe PredEdge)
+            | routeEntry u _ pred =>
+                (match (compare v u) motive (λ _ → Maybe PredEdge)
+                  | lt => routePredOf v rest
+                  | eq => just pred
+                  | gt => routePredOf v rest))
+
+def relaxEdgeRoutes : run internal Π (+d : Nat) → Π (e : Edge) →
+                                   Π (q : PQ QueueNode) → PQ QueueNode :=
+  λ (+d : Nat) → λ (e : Edge) → λ (q : PQ QueueNode) →
+    match e motive (λ _ → PQ QueueNode)
+      | edge from to w =>
+          keep (PQ QueueNode)
+            (insert QueueNode (plus d w) (queueNode to (predVia (edge from to w)))
+              (keep (PQ QueueNode) q))
+
+def relaxOutRoutes : run internal Π (+d : Nat) → Π (out : List Edge) →
+                                  Π (q : PQ QueueNode) → PQ QueueNode :=
+  λ (+d : Nat) → λ (out : List Edge) → λ (q : PQ QueueNode) →
+    match out motive (λ _ → PQ QueueNode)
+      | nil => q
+      | cons e rest => relaxOutRoutes d rest (relaxEdgeRoutes d e q)
+
+def settleNodeRoutes : run internal Π (+d : Nat) → Π (+u : Nat) → Π (+pred : PredEdge) →
+                                    Π (rem : List Edge) → Π (+settled : List RouteEntry) →
+                                    Π (q1 : PQ QueueNode) → RouteStepRes :=
+  λ (+d : Nat) → λ (+u : Nat) → λ (+pred : PredEdge) →
+  λ (rem : List Edge) → λ (+settled : List RouteEntry) → λ (q1 : PQ QueueNode) →
+    match (routeDistOf u settled) motive (λ _ → RouteStepRes)
+      | nothing =>
+          (match (partitionOut u rem) motive (λ _ → RouteStepRes)
+            | edgeSplit out rem1 =>
+                routeStepNext rem1 (cons (routeEntry u d pred) settled) (relaxOutRoutes d out q1))
+      | just _ => routeStepNext rem settled q1
+
+def stepEntryRoutes : run internal Π (e : Entry QueueNode) → Π (rem : List Edge) →
+                                   Π (+settled : List RouteEntry) → Π (q1 : PQ QueueNode) →
+                                   RouteStepRes :=
+  λ (e : Entry QueueNode) → λ (rem : List Edge) →
+  λ (+settled : List RouteEntry) → λ (q1 : PQ QueueNode) →
+    match e motive (λ _ → RouteStepRes)
+      | entry d qn =>
+          (match (unboxQueueNode qn) motive (λ _ → RouteStepRes)
+            | queueNode u pred => settleNodeRoutes d u pred rem settled q1)
+
+def stepPoppedRoutes : run internal Π (p : Entry QueueNode × PQ QueueNode) → Π (rem : List Edge) →
+                                    Π (+settled : List RouteEntry) → RouteStepRes :=
+  λ (p : Entry QueueNode × PQ QueueNode) → λ (rem : List Edge) → λ (+settled : List RouteEntry) →
+    let (e, q1) = p in
+    stepEntryRoutes e rem settled q1
+
+def dijkstraRoutesStep : run internal Π (rem : List Edge) → Π (+settled : List RouteEntry) →
+                                      Π (q : PQ QueueNode) → RouteStepRes :=
+  λ (rem : List Edge) → λ (+settled : List RouteEntry) → λ (q : PQ QueueNode) →
+    match (popMin QueueNode (keep (PQ QueueNode) q)) motive (λ _ → RouteStepRes)
+      | nothing => routeStepDone settled
+      | just p => stepPoppedRoutes p rem settled
+
+def dijkstraRoutesLoop : run internal Π (fuel : Nat) → Π (rem : List Edge) →
+                                      Π (+settled : List RouteEntry) → Π (q : PQ QueueNode) →
+                                      List RouteEntry :=
+  λ (fuel : Nat) → λ (rem : List Edge) → λ (+settled : List RouteEntry) → λ (q : PQ QueueNode) →
+    match fuel motive (λ _ → List RouteEntry)
+      | 0 => settled
+      | suc fuel1 =>
+          (match (dijkstraRoutesStep rem settled q) motive (λ _ → List RouteEntry)
+            | routeStepDone res => res
+            | routeStepNext rem1 settled1 q1 => dijkstraRoutesLoop fuel1 rem1 settled1 q1)
+
+def dijkstraRoutes : run Π (+g : List Edge) → Π (+src : Nat) → List RouteEntry :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+    dijkstraRoutesLoop (suc (length Edge (keep (List Edge) g))) g nil
+      (keep (PQ QueueNode) (insert QueueNode 0 (queueNode src predNone) (empty QueueNode)))
+
+-- Single structurally recursive pass backward through the reverse-settlement
+-- table, accumulating edges in forward source-to-target order.
+def traceRoute : run internal Π (+cur : Nat) → Π (+dist : Nat) →
+                              Π (ds : List RouteEntry) → Π (+acc : List Edge) → RouteResult :=
+  λ (+cur : Nat) → λ (+dist : Nat) → λ (ds : List RouteEntry) → λ (+acc : List Edge) →
+    match ds motive (λ _ → RouteResult)
+      | nil => noRoute
+      | cons r rest =>
+          (match (unboxRouteEntry r) motive (λ _ → RouteResult)
+            | routeEntry u _ pred =>
+                (match (compare cur u) motive (λ _ → RouteResult)
+                  | lt => traceRoute cur dist rest acc
+                  | eq =>
+                      (match pred motive (λ _ → RouteResult)
+                        | predNone => routeFound dist acc
+                        | predVia e => traceRoute (edgeFrom e) dist rest (cons e acc))
+                  | gt => traceRoute cur dist rest acc))
+
+def routeOf : run Π (+target : Nat) → Π (ds : List RouteEntry) → RouteResult :=
+  λ (+target : Nat) → λ (ds : List RouteEntry) →
+    match ds motive (λ _ → RouteResult)
+      | nil => noRoute
+      | cons r rest =>
+          (match (unboxRouteEntry r) motive (λ _ → RouteResult)
+            | routeEntry u d pred =>
+                (match (compare target u) motive (λ _ → RouteResult)
+                  | lt => routeOf target rest
+                  | eq =>
+                      (match pred motive (λ _ → RouteResult)
+                        | predNone => routeFound d nil
+                        | predVia e => traceRoute (edgeFrom e) d rest (cons e nil))
+                  | gt => routeOf target rest))
+
+def shortestRoute : run Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) → RouteResult :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+    routeOf target (dijkstraRoutes g src)
+
+-- ---------------------------------------------------------------------------
+-- Route specifications
+-- ---------------------------------------------------------------------------
+
+-- A route is optimal from src to target in g if its weight is at most the
+-- weight of every valid directed path from src to target in g.
+def RouteOptimal : spec Π (g : List Edge) → Π (src : Nat) → Π (target : Nat) →
+                        Π (route : List Edge) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (target : Nat) → λ (route : List Edge) →
+    Π (p : List Edge) → Π (_ : IsPath g src target p) → Le (pathWeight route) (pathWeight p)
+
+-- No valid directed path exists in g from src to target.
+def NoPathBetween : spec Π (g : List Edge) → Π (src : Nat) → Π (target : Nat) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (target : Nat) →
+    Π (p : List Edge) → Π (_ : IsPath g src target p) → Empty
+
+-- Stacked specification for shortestRoute g src target:
+--   noRoute:
+--     1. routeDistOf target (dijkstraRoutes g src) = nothing
+--     2. shortestDist g src target = nothing
+--     3. NoPathBetween g src target
+--   routeFound d route:
+--     1. IsPath g src target route (real path in g from src to target)
+--     2. pathWeight route = d (weight equals returned distance)
+--     3. routeDistOf target (dijkstraRoutes g src) = just d
+--     4. shortestDist g src target = just d (distance equals computed distance)
+--     5. just (pathWeight route) = shortestDist g src target
+--     6. RouteOptimal g src target route (weight <= every valid path weight)
+--     7. every valid path p has Le d (pathWeight p)
+--     8. HasPath g src target d (constructive reachability witness)
+def ShortestRouteSpec : spec Π (g : List Edge) → Π (src : Nat) → Π (target : Nat) →
+                             Π (res : RouteResult) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (target : Nat) → λ (res : RouteResult) →
+    match res motive (λ _ → Type)
+      | noRoute =>
+          {routeDistOf target (dijkstraRoutes g src) ≡ nothing : Maybe Nat} ×
+          ({shortestDist g src target ≡ nothing : Maybe Nat} ×
+           NoPathBetween g src target)
+      | routeFound d route =>
+          IsPath g src target route ×
+          ({pathWeight route ≡ d : Nat} ×
+           ({routeDistOf target (dijkstraRoutes g src) ≡ just d : Maybe Nat} ×
+            ({shortestDist g src target ≡ just d : Maybe Nat} ×
+             ({just (pathWeight route) ≡ shortestDist g src target : Maybe Nat} ×
+              (RouteOptimal g src target route ×
+               ((Π (p : List Edge) → Π (_ : IsPath g src target p) → Le d (pathWeight p)) ×
+                HasPath g src target d))))))
+
+-- Predecessor validity for a single node (u, d, pred) relative to an already
+-- settled table ds.
+def PredEntryOk : spec Π (g : List Edge) → Π (src : Nat) → Π (ds : List RouteEntry) →
+                       Π (u : Nat) → Π (d : Nat) → Π (pred : PredEdge) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (ds : List RouteEntry) →
+  λ (u : Nat) → λ (d : Nat) → λ (pred : PredEdge) →
+    match pred motive (λ _ → Type)
+      | predNone => {u ≡ src : Nat} × {d ≡ 0 : Nat}
+      | predVia e =>
+          (match e motive (λ _ → Type)
+            | edge a b w =>
+                {b ≡ u : Nat} ×
+                (Elem Edge (edge a b w) g ×
+                 (Π (-R : Type) →
+                  (Π (+da : Nat) →
+                   Π (_ : {routeDistOf a ds ≡ just da : Maybe Nat}) →
+                   Π (_ : {plus da w ≡ d : Nat}) → R) → R)))
+
+-- Structural predecessor-table invariant: every entry's predecessor is either
+-- predNone (at src with dist 0) or an edge in g from a node settled strictly
+-- earlier (in the tail rest) with matching distance da + w = d.
+def PredInv : spec Π (g : List Edge) → Π (src : Nat) → Π (ds : List RouteEntry) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (ds : List RouteEntry) →
+    match ds motive (λ _ → Type)
+      | nil => Unit
+      | cons r rest =>
+          (match r motive (λ _ → Type)
+            | routeEntry u d pred =>
+                PredInv g src rest × PredEntryOk g src rest u d pred)
+
+-- Every entry in q satisfies PredEntryOk relative to settled.
+def QueuePredInv : spec Π (g : List Edge) → Π (src : Nat) →
+                        Π (settled : List RouteEntry) → Π (q : PQ QueueNode) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (settled : List RouteEntry) → λ (q : PQ QueueNode) →
+    Π (+e : Entry QueueNode) →
+    Π (_ : Elem (Entry QueueNode) e (toList QueueNode q)) →
+    match e motive (λ _ → Type)
+      | entry d qn =>
+          (match qn motive (λ _ → Type)
+            | queueNode u pred => PredEntryOk g src settled u d pred)
+
+-- Combined predecessor invariant for dijkstraRoutesLoop.
+def RouteLoopInv : spec Π (g : List Edge) → Π (src : Nat) →
+                        Π (settled : List RouteEntry) → Π (rem : List Edge) →
+                        Π (q : PQ QueueNode) → Type :=
+  λ (g : List Edge) → λ (src : Nat) →
+  λ (settled : List RouteEntry) → λ (rem : List Edge) → λ (q : PQ QueueNode) →
+    PQInv QueueNode q ×
+    (RemSub g rem ×
+     (PredInv g src settled ×
+      QueuePredInv g src settled q))
+
+-- Witness that an entry x was inserted by relaxOutRoutes d out.
+def FromOutRoutes : spec Π (+d : Nat) → Π (out : List Edge) → Π (x : Entry QueueNode) → Type :=
+  λ (+d : Nat) → λ (out : List Edge) → λ (x : Entry QueueNode) →
+    Π (-R : Type) →
+    (Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+     Π (_ : Elem Edge (edge a b w) out) →
+     Π (_ : {x ≡ entry (plus d w) (queueNode b (predVia (edge a b w))) : Entry QueueNode}) → R) →
+    R
+
+-- Intermediate invariant for traceRoute cur dist ds acc.
+def TraceSpec : spec Π (g : List Edge) → Π (src : Nat) → Π (target : Nat) →
+                     Π (dist : Nat) → Π (dcur : Nat) → Π (acc : List Edge) →
+                     Π (res : RouteResult) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (target : Nat) →
+  λ (dist : Nat) → λ (dcur : Nat) → λ (acc : List Edge) → λ (res : RouteResult) →
+    match res motive (λ _ → Type)
+      | noRoute => Empty
+      | routeFound d route =>
+          {d ≡ dist : Nat} ×
+          (IsPath g src target route ×
+           {pathWeight route ≡ plus dcur (pathWeight acc) : Nat})
+
+-- Result specification for routeOf target ds when target is settled at dtarget.
+def RouteFoundSpec : spec Π (g : List Edge) → Π (src : Nat) → Π (target : Nat) →
+                          Π (dtarget : Nat) → Π (res : RouteResult) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (target : Nat) → λ (dtarget : Nat) → λ (res : RouteResult) →
+    match res motive (λ _ → Type)
+      | noRoute => Empty
+      | routeFound d route =>
+          {d ≡ dtarget : Nat} ×
+          (IsPath g src target route ×
+           {pathWeight route ≡ d : Nat})
+
+def NoRouteTag : spec Π (r : RouteResult) → Type :=
+  λ (r : RouteResult) →
+    match r motive (λ _ → Type)
+      | noRoute => Unit
+      | routeFound _ _ => Empty
+
+-- ---------------------------------------------------------------------------
+-- Homomorphism from dijkstraRoutes to dijkstra (distance agreement)
+-- ---------------------------------------------------------------------------
+
+def stripRouteEntries : evidence Π (ds : List RouteEntry) → List DistEntry :=
+  λ (ds : List RouteEntry) →
+    match ds motive (λ _ → List DistEntry)
+      | nil => nil
+      | cons r rest =>
+          (match r motive (λ _ → List DistEntry)
+            | routeEntry u d _ => cons (distEntry u d) (stripRouteEntries rest))
+
+def stripPQ : evidence Π (q : PQ QueueNode) → PQ Nat :=
+  λ (q : PQ QueueNode) →
+    match q motive (λ _ → PQ Nat)
+      | pqEmpty => pqEmpty
+      | pqNode k qn c s =>
+          (match qn motive (λ _ → PQ Nat)
+            | queueNode u _ => pqNode k u (stripPQ c) (stripPQ s))
+
+def routeDistOf-strip : evidence Π (+v : Nat) → Π (ds : List RouteEntry) →
+                                 {routeDistOf v ds ≡ distOf v (stripRouteEntries ds) : Maybe Nat} :=
+  λ (+v : Nat) → λ (ds : List RouteEntry) →
+    match ds motive (λ (xs : List RouteEntry) →
+      {routeDistOf v xs ≡ distOf v (stripRouteEntries xs) : Maybe Nat})
+      | nil => refl
+      | cons r rest =>
+          (match r motive (λ (hd : RouteEntry) →
+             {routeDistOf v (cons hd rest) ≡ distOf v (stripRouteEntries (cons hd rest)) : Maybe Nat})
+            | routeEntry u d _ =>
+                (match (compare v u) motive (λ (o : Ordering) →
+                   {(match o motive (λ _ → Maybe Nat)
+                       | lt => routeDistOf v rest
+                       | eq => just d
+                       | gt => routeDistOf v rest)
+                    ≡
+                    (match o motive (λ _ → Maybe Nat)
+                       | lt => distOf v (stripRouteEntries rest)
+                       | eq => just d
+                       | gt => distOf v (stripRouteEntries rest)) : Maybe Nat})
+                  | lt => routeDistOf-strip v rest
+                  | eq => refl
+                  | gt => routeDistOf-strip v rest))
+
+def stripPQ-linkNodes : evidence Π (+k1 : Nat) → Π (+u1 : Nat) → Π (+p1 : PredEdge) →
+                                 Π (c1 : PQ QueueNode) →
+                                 Π (+k2 : Nat) → Π (+u2 : Nat) → Π (+p2 : PredEdge) →
+                                 Π (c2 : PQ QueueNode) →
+                                 {stripPQ (linkNodes QueueNode k1 (queueNode u1 p1) c1 k2 (queueNode u2 p2) c2)
+                                  ≡ linkNodes Nat k1 u1 (stripPQ c1) k2 u2 (stripPQ c2) : PQ Nat} :=
+  λ (+k1 : Nat) → λ (+u1 : Nat) → λ (+p1 : PredEdge) → λ (c1 : PQ QueueNode) →
+  λ (+k2 : Nat) → λ (+u2 : Nat) → λ (+p2 : PredEdge) → λ (c2 : PQ QueueNode) →
+    match (compare k1 k2) motive (λ (o : Ordering) →
+      {stripPQ (match o motive (λ _ → PQ QueueNode)
+                  | lt => pqNode k1 (queueNode u1 p1) (pqNode k2 (queueNode u2 p2) c2 c1) pqEmpty
+                  | eq => pqNode k1 (queueNode u1 p1) (pqNode k2 (queueNode u2 p2) c2 c1) pqEmpty
+                  | gt => pqNode k2 (queueNode u2 p2) (pqNode k1 (queueNode u1 p1) c1 c2) pqEmpty)
+       ≡
+       (match o motive (λ _ → PQ Nat)
+          | lt => pqNode k1 u1 (pqNode k2 u2 (stripPQ c2) (stripPQ c1)) pqEmpty
+          | eq => pqNode k1 u1 (pqNode k2 u2 (stripPQ c2) (stripPQ c1)) pqEmpty
+          | gt => pqNode k2 u2 (pqNode k1 u1 (stripPQ c1) (stripPQ c2)) pqEmpty) : PQ Nat})
+      | lt => refl
+      | eq => refl
+      | gt => refl
+
+def stripPQ-merge : evidence Π (q1 : PQ QueueNode) → Π (q2 : PQ QueueNode) →
+                             {stripPQ (merge QueueNode q1 q2) ≡ merge Nat (stripPQ q1) (stripPQ q2) : PQ Nat} :=
+  λ (q1 : PQ QueueNode) → λ (q2 : PQ QueueNode) →
+    match q1 motive (λ (t1 : PQ QueueNode) →
+      {stripPQ (merge QueueNode t1 q2) ≡ merge Nat (stripPQ t1) (stripPQ q2) : PQ Nat})
+      | pqEmpty => refl
+      | pqNode k1 qn1 c1 s1 =>
+          (match qn1 motive (λ (x1 : QueueNode) →
+             {stripPQ (merge QueueNode (pqNode k1 x1 c1 s1) q2)
+              ≡ merge Nat (stripPQ (pqNode k1 x1 c1 s1)) (stripPQ q2) : PQ Nat})
+            | queueNode u1 p1 =>
+                (match q2 motive (λ (t2 : PQ QueueNode) →
+                   {stripPQ (merge QueueNode (pqNode k1 (queueNode u1 p1) c1 s1) t2)
+                    ≡ merge Nat (pqNode k1 u1 (stripPQ c1) (stripPQ s1)) (stripPQ t2) : PQ Nat})
+                  | pqEmpty => refl
+                  | pqNode k2 qn2 c2 s2 =>
+                      (match qn2 motive (λ (x2 : QueueNode) →
+                         {stripPQ (linkNodes QueueNode k1 (queueNode u1 p1) c1 k2 x2 c2)
+                          ≡ merge Nat (pqNode k1 u1 (stripPQ c1) (stripPQ s1))
+                                      (stripPQ (pqNode k2 x2 c2 s2)) : PQ Nat})
+                        | queueNode u2 p2 =>
+                            stripPQ-linkNodes k1 u1 p1 c1 k2 u2 p2 c2)))
+
+def stripPQ-insert : evidence Π (+k : Nat) → Π (+u : Nat) → Π (+p : PredEdge) →
+                              Π (q : PQ QueueNode) →
+                              {stripPQ (insert QueueNode k (queueNode u p) q)
+                               ≡ insert Nat k u (stripPQ q) : PQ Nat} :=
+  λ (+k : Nat) → λ (+u : Nat) → λ (+p : PredEdge) → λ (q : PQ QueueNode) →
+    stripPQ-merge (pqNode k (queueNode u p) pqEmpty pqEmpty) q
+
+def stripPQ-mergePairs : evidence Π (fs : PQ QueueNode) →
+                                  {stripPQ (mergePairs QueueNode fs) ≡ mergePairs Nat (stripPQ fs) : PQ Nat} :=
+  λ (fs : PQ QueueNode) →
+    match fs motive (λ (t : PQ QueueNode) →
+      {stripPQ (mergePairs QueueNode t) ≡ mergePairs Nat (stripPQ t) : PQ Nat})
+      | pqEmpty => refl
+      | pqNode k1 qn1 c1 rest =>
+          (match qn1 motive (λ (x1 : QueueNode) →
+             {stripPQ (mergePairs QueueNode (pqNode k1 x1 c1 rest))
+              ≡ mergePairs Nat (stripPQ (pqNode k1 x1 c1 rest)) : PQ Nat})
+            | queueNode u1 p1 =>
+                (match rest motive (λ (r : PQ QueueNode) →
+                   {stripPQ (mergePairs QueueNode (pqNode k1 (queueNode u1 p1) c1 r))
+                    ≡ mergePairs Nat (pqNode k1 u1 (stripPQ c1) (stripPQ r)) : PQ Nat})
+                  | pqEmpty => refl
+                  | pqNode k2 qn2 c2 rest2 =>
+                      (match qn2 motive (λ (x2 : QueueNode) →
+                         {stripPQ (merge QueueNode (linkNodes QueueNode k1 (queueNode u1 p1) c1 k2 x2 c2)
+                                                   (mergePairs QueueNode rest2))
+                          ≡ mergePairs Nat (pqNode k1 u1 (stripPQ c1) (stripPQ (pqNode k2 x2 c2 rest2))) : PQ Nat})
+                        | queueNode u2 p2 =>
+                            rewrite (stripPQ-merge
+                                       (linkNodes QueueNode k1 (queueNode u1 p1) c1 k2 (queueNode u2 p2) c2)
+                                       (mergePairs QueueNode rest2))
+                              motive (λ z →
+                                {z ≡ merge Nat (linkNodes Nat k1 u1 (stripPQ c1) k2 u2 (stripPQ c2))
+                                               (mergePairs Nat (stripPQ rest2)) : PQ Nat}) in
+                            rewrite (stripPQ-linkNodes k1 u1 p1 c1 k2 u2 p2 c2)
+                              motive (λ z →
+                                {merge Nat z (stripPQ (mergePairs QueueNode rest2))
+                                 ≡ merge Nat (linkNodes Nat k1 u1 (stripPQ c1) k2 u2 (stripPQ c2))
+                                             (mergePairs Nat (stripPQ rest2)) : PQ Nat}) in
+                            rewrite (stripPQ-mergePairs rest2)
+                              motive (λ z →
+                                {merge Nat (linkNodes Nat k1 u1 (stripPQ c1) k2 u2 (stripPQ c2)) z
+                                 ≡ merge Nat (linkNodes Nat k1 u1 (stripPQ c1) k2 u2 (stripPQ c2))
+                                             (mergePairs Nat (stripPQ rest2)) : PQ Nat}) in
+                            refl)))
+
+def stripPQ-relaxOutRoutes : evidence Π (+d : Nat) → Π (out : List Edge) → Π (q : PQ QueueNode) →
+                                      {stripPQ (relaxOutRoutes d out q)
+                                       ≡ relaxOut d out (stripPQ q) : PQ Nat} :=
+  λ (+d : Nat) → λ (out : List Edge) →
+    match out motive (λ (xs : List Edge) →
+      Π (q : PQ QueueNode) →
+      {stripPQ (relaxOutRoutes d xs q) ≡ relaxOut d xs (stripPQ q) : PQ Nat})
+      | nil => λ (q : PQ QueueNode) → refl
+      | cons e rest => λ (q : PQ QueueNode) →
+          (match e motive (λ (hd : Edge) →
+             {stripPQ (relaxOutRoutes d (cons hd rest) q)
+              ≡ relaxOut d (cons hd rest) (stripPQ q) : PQ Nat})
+            | edge from to w =>
+                rewrite (stripPQ-relaxOutRoutes d rest
+                           (insert QueueNode (plus d w) (queueNode to (predVia (edge from to w))) q))
+                  motive (λ z →
+                    {z ≡ relaxOut d rest (insert Nat (plus d w) to (stripPQ q)) : PQ Nat}) in
+                rewrite (stripPQ-insert (plus d w) to (predVia (edge from to w)) q)
+                  motive (λ z →
+                    {relaxOut d rest z ≡ relaxOut d rest (insert Nat (plus d w) to (stripPQ q)) : PQ Nat}) in
+                refl)
+
+def dijkstraRoutesLoop-strip : evidence Π (fuel : Nat) → Π (rem : List Edge) →
+                                        Π (+settled : List RouteEntry) → Π (q : PQ QueueNode) →
+                                        {stripRouteEntries (dijkstraRoutesLoop fuel rem settled q)
+                                         ≡ dijkstraLoop fuel rem (stripRouteEntries settled) (stripPQ q) : List DistEntry} :=
+  λ (fuel : Nat) →
+    match fuel motive (λ (f : Nat) →
+      Π (rem : List Edge) → Π (+settled : List RouteEntry) → Π (q : PQ QueueNode) →
+      {stripRouteEntries (dijkstraRoutesLoop f rem settled q)
+       ≡ dijkstraLoop f rem (stripRouteEntries settled) (stripPQ q) : List DistEntry})
+      | 0 => λ (rem : List Edge) → λ (+settled : List RouteEntry) → λ (q : PQ QueueNode) → refl
+      | suc fuel1 => λ (rem : List Edge) → λ (+settled : List RouteEntry) → λ (q : PQ QueueNode) →
+          match q motive (λ (t : PQ QueueNode) →
+            {stripRouteEntries (dijkstraRoutesLoop (suc fuel1) rem settled t)
+             ≡ dijkstraLoop (suc fuel1) rem (stripRouteEntries settled) (stripPQ t) : List DistEntry})
+            | pqEmpty => refl
+            | pqNode d qn c s =>
+                (match qn motive (λ (x : QueueNode) →
+                   {stripRouteEntries (dijkstraRoutesLoop (suc fuel1) rem settled (pqNode d x c s))
+                    ≡ dijkstraLoop (suc fuel1) rem (stripRouteEntries settled) (stripPQ (pqNode d x c s)) : List DistEntry})
+                  | queueNode u pred =>
+                      (match (routeDistOf u settled) motive (λ (m : Maybe Nat) →
+                         Π (_ : {m ≡ distOf u (stripRouteEntries settled) : Maybe Nat}) →
+                         {stripRouteEntries
+                            (match
+                              (match m motive (λ _ → RouteStepRes)
+                                | nothing =>
+                                    (match (partitionOut u rem) motive (λ _ → RouteStepRes)
+                                      | edgeSplit out rem1 =>
+                                          routeStepNext rem1 (cons (routeEntry u d pred) settled)
+                                            (relaxOutRoutes d out (mergePairs QueueNode c)))
+                                | just _ => routeStepNext rem settled (mergePairs QueueNode c))
+                              motive (λ _ → List RouteEntry)
+                              | routeStepDone res => res
+                              | routeStepNext rem1 settled1 q1 => dijkstraRoutesLoop fuel1 rem1 settled1 q1)
+                          ≡
+                          (match (settleNode d u rem (stripRouteEntries settled) (mergePairs Nat (stripPQ c)))
+                             motive (λ _ → List DistEntry)
+                             | stepDone res => res
+                             | stepNext rem1 settled1 q1 => dijkstraLoop fuel1 rem1 settled1 q1) : List DistEntry})
+                        | nothing => λ (eqM : {nothing ≡ distOf u (stripRouteEntries settled) : Maybe Nat}) →
+                            rewrite (sym (Maybe Nat) nothing (distOf u (stripRouteEntries settled)) eqM)
+                              motive (λ m1 →
+                                {stripRouteEntries
+                                   (match
+                                      (match (partitionOut u rem) motive (λ _ → RouteStepRes)
+                                        | edgeSplit out rem1 =>
+                                            routeStepNext rem1 (cons (routeEntry u d pred) settled)
+                                              (relaxOutRoutes d out (mergePairs QueueNode c)))
+                                      motive (λ _ → List RouteEntry)
+                                      | routeStepDone res => res
+                                      | routeStepNext rem1 settled1 q1 => dijkstraRoutesLoop fuel1 rem1 settled1 q1)
+                                 ≡
+                                 (match
+                                    (match m1 motive (λ _ → StepRes)
+                                      | nothing =>
+                                          (match (partitionOut u rem) motive (λ _ → StepRes)
+                                            | edgeSplit out rem1 =>
+                                                stepNext rem1 (cons (distEntry u d) (stripRouteEntries settled))
+                                                  (relaxOut d out (mergePairs Nat (stripPQ c))))
+                                      | just _ => stepNext rem (stripRouteEntries settled) (mergePairs Nat (stripPQ c)))
+                                    motive (λ _ → List DistEntry)
+                                    | stepDone res => res
+                                    | stepNext rem1 settled1 q1 => dijkstraLoop fuel1 rem1 settled1 q1) : List DistEntry}) in
+                            (match (partitionOut u rem) motive (λ (sp : EdgeSplit) →
+                               {stripRouteEntries
+                                  (match
+                                     (match sp motive (λ _ → RouteStepRes)
+                                       | edgeSplit out rem1 =>
+                                           routeStepNext rem1 (cons (routeEntry u d pred) settled)
+                                             (relaxOutRoutes d out (mergePairs QueueNode c)))
+                                     motive (λ _ → List RouteEntry)
+                                     | routeStepDone res => res
+                                     | routeStepNext rem1 settled1 q1 => dijkstraRoutesLoop fuel1 rem1 settled1 q1)
+                                ≡
+                                (match
+                                   (match sp motive (λ _ → StepRes)
+                                     | edgeSplit out rem1 =>
+                                         stepNext rem1 (cons (distEntry u d) (stripRouteEntries settled))
+                                           (relaxOut d out (mergePairs Nat (stripPQ c))))
+                                   motive (λ _ → List DistEntry)
+                                   | stepDone res => res
+                                   | stepNext rem1 settled1 q1 => dijkstraLoop fuel1 rem1 settled1 q1) : List DistEntry})
+                              | edgeSplit out rem1 =>
+                                  rewrite (dijkstraRoutesLoop-strip fuel1 rem1
+                                             (cons (routeEntry u d pred) settled)
+                                             (relaxOutRoutes d out (mergePairs QueueNode c)))
+                                    motive (λ z →
+                                      {z ≡ dijkstraLoop fuel1 rem1 (cons (distEntry u d) (stripRouteEntries settled))
+                                             (relaxOut d out (mergePairs Nat (stripPQ c))) : List DistEntry}) in
+                                  rewrite (stripPQ-relaxOutRoutes d out (mergePairs QueueNode c))
+                                    motive (λ z →
+                                      {dijkstraLoop fuel1 rem1 (cons (distEntry u d) (stripRouteEntries settled)) z
+                                       ≡ dijkstraLoop fuel1 rem1 (cons (distEntry u d) (stripRouteEntries settled))
+                                           (relaxOut d out (mergePairs Nat (stripPQ c))) : List DistEntry}) in
+                                  rewrite (stripPQ-mergePairs c)
+                                    motive (λ z →
+                                      {dijkstraLoop fuel1 rem1 (cons (distEntry u d) (stripRouteEntries settled))
+                                         (relaxOut d out z)
+                                       ≡ dijkstraLoop fuel1 rem1 (cons (distEntry u d) (stripRouteEntries settled))
+                                           (relaxOut d out (mergePairs Nat (stripPQ c))) : List DistEntry}) in
+                                  refl)
+                        | just du => λ (eqM : {just du ≡ distOf u (stripRouteEntries settled) : Maybe Nat}) →
+                            rewrite (sym (Maybe Nat) (just du) (distOf u (stripRouteEntries settled)) eqM)
+                              motive (λ m1 →
+                                {stripRouteEntries (dijkstraRoutesLoop fuel1 rem settled (mergePairs QueueNode c))
+                                 ≡
+                                 (match
+                                    (match m1 motive (λ _ → StepRes)
+                                      | nothing =>
+                                          (match (partitionOut u rem) motive (λ _ → StepRes)
+                                            | edgeSplit out rem1 =>
+                                                stepNext rem1 (cons (distEntry u d) (stripRouteEntries settled))
+                                                  (relaxOut d out (mergePairs Nat (stripPQ c))))
+                                      | just _ => stepNext rem (stripRouteEntries settled) (mergePairs Nat (stripPQ c)))
+                                    motive (λ _ → List DistEntry)
+                                    | stepDone res => res
+                                    | stepNext rem1 settled1 q1 => dijkstraLoop fuel1 rem1 settled1 q1) : List DistEntry}) in
+                            rewrite (dijkstraRoutesLoop-strip fuel1 rem settled (mergePairs QueueNode c))
+                              motive (λ z →
+                                {z ≡ dijkstraLoop fuel1 rem (stripRouteEntries settled)
+                                       (mergePairs Nat (stripPQ c)) : List DistEntry}) in
+                            rewrite (stripPQ-mergePairs c)
+                              motive (λ z →
+                                {dijkstraLoop fuel1 rem (stripRouteEntries settled) z
+                                 ≡ dijkstraLoop fuel1 rem (stripRouteEntries settled)
+                                     (mergePairs Nat (stripPQ c)) : List DistEntry}) in
+                            refl)
+                        (routeDistOf-strip u settled))
+
+def dijkstraRoutes-strip : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                    {stripRouteEntries (dijkstraRoutes g src) ≡ dijkstra g src : List DistEntry} :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+    dijkstraRoutesLoop-strip (suc (length Edge g)) g nil
+      (insert QueueNode 0 (queueNode src predNone) (empty QueueNode))
+
+def dijkstraRoutes-dist-eq : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+v : Nat) →
+                                      {routeDistOf v (dijkstraRoutes g src) ≡ distOf v (dijkstra g src) : Maybe Nat} :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+v : Nat) →
+    rewrite (routeDistOf-strip v (dijkstraRoutes g src))
+      motive (λ m → {m ≡ distOf v (dijkstra g src) : Maybe Nat}) in
+    cong (List DistEntry) (Maybe Nat) (λ (ds : List DistEntry) → distOf v ds)
+      (stripRouteEntries (dijkstraRoutes g src)) (dijkstra g src)
+      (dijkstraRoutes-strip g src)
+
+-- ---------------------------------------------------------------------------
+-- Predecessor invariant preservation
+-- ---------------------------------------------------------------------------
+
+def routeDistOf-cons-eq : evidence Π (+u : Nat) → Π (+d : Nat) → Π (+pred : PredEdge) →
+                                   Π (ds : List RouteEntry) →
+                                   {routeDistOf u (cons (routeEntry u d pred) ds) ≡ just d : Maybe Nat} :=
+  λ (+u : Nat) → λ (+d : Nat) → λ (+pred : PredEdge) → λ (ds : List RouteEntry) →
+    rewrite (compare-refl u)
+      motive (λ o → {(match o motive (λ _ → Maybe Nat)
+                        | lt => routeDistOf u ds
+                        | eq => just d
+                        | gt => routeDistOf u ds) ≡ just d : Maybe Nat}) in
+    refl
+
+def routeDistOf-cons-neq : evidence Π (+v : Nat) → Π (+u : Nat) → Π (+d : Nat) →
+                                    Π (+pred : PredEdge) → Π (ds : List RouteEntry) →
+                                    Π (_ : {v ≡ u : Nat} → Empty) →
+                                    {routeDistOf v (cons (routeEntry u d pred) ds) ≡ routeDistOf v ds : Maybe Nat} :=
+  λ (+v : Nat) → λ (+u : Nat) → λ (+d : Nat) → λ (+pred : PredEdge) → λ (ds : List RouteEntry) →
+  λ (neq : {v ≡ u : Nat} → Empty) →
+    (match (compare v u) motive (λ (o : Ordering) →
+       Π (_ : CompareAt v u o) →
+       {(match o motive (λ _ → Maybe Nat)
+           | lt => routeDistOf v ds
+           | eq => just d
+           | gt => routeDistOf v ds) ≡ routeDistOf v ds : Maybe Nat})
+      | lt => λ (_ : Le (suc v) u) → refl
+      | eq => λ (h : {v ≡ u : Nat}) →
+          matchEmpty (neq h) motive (λ _ → {just d ≡ routeDistOf v ds : Maybe Nat})
+      | gt => λ (_ : Le (suc u) v) → refl)
+      (compare-sound v u)
+
+def routeDistOf-cons-keep : evidence Π (+v : Nat) → Π (+dv : Nat) → Π (+u : Nat) → Π (+d : Nat) →
+                                     Π (+pred : PredEdge) → Π (+ds : List RouteEntry) →
+                                     Π (_ : {routeDistOf u ds ≡ nothing : Maybe Nat}) →
+                                     Π (_ : {routeDistOf v ds ≡ just dv : Maybe Nat}) →
+                                     {routeDistOf v (cons (routeEntry u d pred) ds) ≡ just dv : Maybe Nat} :=
+  λ (+v : Nat) → λ (+dv : Nat) → λ (+u : Nat) → λ (+d : Nat) →
+  λ (+pred : PredEdge) → λ (+ds : List RouteEntry) →
+  λ (un : {routeDistOf u ds ≡ nothing : Maybe Nat}) →
+  λ (vj : {routeDistOf v ds ≡ just dv : Maybe Nat}) →
+    rewrite (routeDistOf-cons-neq v u d pred ds
+              (λ (vu : {v ≡ u : Nat}) →
+                pq-nothing-not-just Nat dv
+                  (rewrite (sym (Maybe Nat) (routeDistOf u ds) nothing un)
+                     motive (λ m → {m ≡ just dv : Maybe Nat}) in
+                   rewrite (sym Nat v u vu)
+                     motive (λ z → {routeDistOf z ds ≡ just dv : Maybe Nat}) in
+                   vj)))
+      motive (λ m → {m ≡ just dv : Maybe Nat}) in
+    vj
+
+def predEntryOk-cons-keep : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                     Π (+u : Nat) → Π (+d : Nat) → Π (+pred : PredEdge) →
+                                     Π (+ds : List RouteEntry) →
+                                     Π (+v : Nat) → Π (+dv : Nat) → Π (+predV : PredEdge) →
+                                     Π (_ : {routeDistOf u ds ≡ nothing : Maybe Nat}) →
+                                     Π (_ : PredEntryOk g src ds v dv predV) →
+                                     PredEntryOk g src (cons (routeEntry u d pred) ds) v dv predV :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+  λ (+u : Nat) → λ (+d : Nat) → λ (+pred : PredEdge) → λ (+ds : List RouteEntry) →
+  λ (+v : Nat) → λ (+dv : Nat) → λ (+predV : PredEdge) →
+  λ (un : {routeDistOf u ds ≡ nothing : Maybe Nat}) →
+    match predV motive (λ (p : PredEdge) →
+      Π (_ : PredEntryOk g src ds v dv p) →
+      PredEntryOk g src (cons (routeEntry u d pred) ds) v dv p)
+      | predNone => λ (ok : {v ≡ src : Nat} × {dv ≡ 0 : Nat}) → ok
+      | predVia e =>
+          (match e motive (λ (ed : Edge) →
+             Π (_ : PredEntryOk g src ds v dv (predVia ed)) →
+             PredEntryOk g src (cons (routeEntry u d pred) ds) v dv (predVia ed))
+            | edge a b w =>
+                λ (ok : {b ≡ v : Nat} ×
+                        (Elem Edge (edge a b w) g ×
+                         (Π (-R : Type) →
+                          (Π (+da : Nat) →
+                           Π (_ : {routeDistOf a ds ≡ just da : Maybe Nat}) →
+                           Π (_ : {plus da w ≡ dv : Nat}) → R) → R))) →
+                  let (bv, restOk) = ok in
+                  let (inG, exA) = restOk in
+                  (bv,
+                   (inG,
+                    λ (-R : Type) →
+                    λ (k : Π (+da : Nat) →
+                           Π (_ : {routeDistOf a (cons (routeEntry u d pred) ds) ≡ just da : Maybe Nat}) →
+                           Π (_ : {plus da w ≡ dv : Nat}) → R) →
+                      exA R (λ (+da : Nat) →
+                             λ (eqA : {routeDistOf a ds ≡ just da : Maybe Nat}) →
+                             λ (eqSum : {plus da w ≡ dv : Nat}) →
+                               k da (routeDistOf-cons-keep a da u d pred ds un eqA) eqSum))))
+
+def relaxOutRoutes-inv : evidence Π (+d : Nat) → Π (out : List Edge) → Π (q : PQ QueueNode) →
+                                  Π (_ : PQInv QueueNode q) →
+                                  PQInv QueueNode (relaxOutRoutes d out q) :=
+  λ (+d : Nat) → λ (out : List Edge) →
+    match out motive (λ (xs : List Edge) →
+      Π (q : PQ QueueNode) → Π (_ : PQInv QueueNode q) →
+      PQInv QueueNode (relaxOutRoutes d xs q))
+      | nil => λ (q : PQ QueueNode) → λ (iq : PQInv QueueNode q) → iq
+      | cons e rest => λ (q : PQ QueueNode) → λ (iq : PQInv QueueNode q) →
+          (match e motive (λ (hd : Edge) → PQInv QueueNode (relaxOutRoutes d (cons hd rest) q))
+            | edge from to w =>
+                relaxOutRoutes-inv d rest
+                  (insert QueueNode (plus d w) (queueNode to (predVia (edge from to w))) q)
+                  (insert-inv QueueNode (plus d w) (queueNode to (predVia (edge from to w))) q iq))
+
+def relaxOutRoutes-mem-cases : evidence Π (+d : Nat) → Π (out : List Edge) → Π (+q : PQ QueueNode) →
+                                        Π (_ : PQInv QueueNode q) → Π (+x : Entry QueueNode) →
+                                        Π (_ : Elem (Entry QueueNode) x (toList QueueNode (relaxOutRoutes d out q))) →
+                                        Or (Elem (Entry QueueNode) x (toList QueueNode q)) (FromOutRoutes d out x) :=
+  λ (+d : Nat) → λ (out : List Edge) →
+    match out motive (λ (xs : List Edge) →
+      Π (+q : PQ QueueNode) → Π (_ : PQInv QueueNode q) →
+      Π (+x : Entry QueueNode) →
+      Π (_ : Elem (Entry QueueNode) x (toList QueueNode (relaxOutRoutes d xs q))) →
+      Or (Elem (Entry QueueNode) x (toList QueueNode q)) (FromOutRoutes d xs x))
+      | nil => λ (+q : PQ QueueNode) → λ (_ : PQInv QueueNode q) →
+          λ (+x : Entry QueueNode) → λ (el : Elem (Entry QueueNode) x (toList QueueNode q)) → yes el
+      | cons e rest => λ (+q : PQ QueueNode) → λ (iq : PQInv QueueNode q) →
+          λ (+x : Entry QueueNode) →
+          (match e motive (λ (hd : Edge) →
+             Π (_ : Elem (Entry QueueNode) x (toList QueueNode (relaxOutRoutes d (cons hd rest) q))) →
+             Or (Elem (Entry QueueNode) x (toList QueueNode q)) (FromOutRoutes d (cons hd rest) x))
+            | edge a1 b1 w1 =>
+                λ (el : Elem (Entry QueueNode) x
+                          (toList QueueNode
+                            (relaxOutRoutes d rest
+                              (insert QueueNode (plus d w1) (queueNode b1 (predVia (edge a1 b1 w1))) q)))) →
+                  match (relaxOutRoutes-mem-cases d rest
+                           (insert QueueNode (plus d w1) (queueNode b1 (predVia (edge a1 b1 w1))) q)
+                           (insert-inv QueueNode (plus d w1) (queueNode b1 (predVia (edge a1 b1 w1))) q iq)
+                           x el)
+                    motive (λ _ → Or (Elem (Entry QueueNode) x (toList QueueNode q))
+                                     (FromOutRoutes d (cons (edge a1 b1 w1) rest) x))
+                    | yes inQ1 =>
+                        (match (perm-elem (Entry QueueNode) x
+                                  (toList QueueNode
+                                    (insert QueueNode (plus d w1) (queueNode b1 (predVia (edge a1 b1 w1))) q))
+                                  (cons (entry (plus d w1) (queueNode b1 (predVia (edge a1 b1 w1))))
+                                        (toList QueueNode q))
+                                  (insert-perm QueueNode (plus d w1) (queueNode b1 (predVia (edge a1 b1 w1))) q iq)
+                                  inQ1)
+                           motive (λ _ → Or (Elem (Entry QueueNode) x (toList QueueNode q))
+                                            (FromOutRoutes d (cons (edge a1 b1 w1) rest) x))
+                          | yes eqHead =>
+                              no (λ (-R : Type) →
+                                  λ (k : Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                                         Π (_ : Elem Edge (edge a b w) (cons (edge a1 b1 w1) rest)) →
+                                         Π (_ : {x ≡ entry (plus d w) (queueNode b (predVia (edge a b w))) : Entry QueueNode}) → R) →
+                                    k a1 b1 w1 (yes refl) eqHead)
+                          | no inQ => yes inQ)
+                    | no fromRest =>
+                        no (λ (-R : Type) →
+                            λ (k : Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                                   Π (_ : Elem Edge (edge a b w) (cons (edge a1 b1 w1) rest)) →
+                                   Π (_ : {x ≡ entry (plus d w) (queueNode b (predVia (edge a b w))) : Entry QueueNode}) → R) →
+                              fromRest R (λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                          λ (inR : Elem Edge (edge a b w) rest) →
+                                          λ (eqX : {x ≡ entry (plus d w) (queueNode b (predVia (edge a b w))) : Entry QueueNode}) →
+                                            k a b w (no inR) eqX)))
+
+def stale-queuePredInv : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                  Π (+settled : List RouteEntry) →
+                                  Π (+q : PQ QueueNode) → Π (+q1 : PQ QueueNode) →
+                                  Π (+d : Nat) → Π (+u : Nat) → Π (+pred : PredEdge) →
+                                  Π (_ : QueuePredInv g src settled q) →
+                                  Π (_ : Perm (Entry QueueNode)
+                                           (cons (entry d (queueNode u pred)) (toList QueueNode q1))
+                                           (toList QueueNode q)) →
+                                  QueuePredInv g src settled q1 :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+settled : List RouteEntry) →
+  λ (+q : PQ QueueNode) → λ (+q1 : PQ QueueNode) →
+  λ (+d : Nat) → λ (+u : Nat) → λ (+pred : PredEdge) →
+  λ (qPred : QueuePredInv g src settled q) →
+  λ (permQ : Perm (Entry QueueNode)
+               (cons (entry d (queueNode u pred)) (toList QueueNode q1))
+               (toList QueueNode q)) →
+  λ (+e : Entry QueueNode) → λ (inQ1 : Elem (Entry QueueNode) e (toList QueueNode q1)) →
+    qPred e
+      (perm-elem (Entry QueueNode) e
+        (cons (entry d (queueNode u pred)) (toList QueueNode q1))
+        (toList QueueNode q) permQ (no inQ1))
+
+def fresh-queuePredInv : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                  Π (+settled : List RouteEntry) →
+                                  Π (+rem : List Edge) → Π (+out : List Edge) → Π (+rem1 : List Edge) →
+                                  Π (+q : PQ QueueNode) → Π (+q1 : PQ QueueNode) →
+                                  Π (+d : Nat) → Π (+u : Nat) → Π (+pred : PredEdge) →
+                                  Π (_ : RemSub g rem) →
+                                  Π (_ : QueuePredInv g src settled q) →
+                                  Π (_ : PQInv QueueNode q1) →
+                                  Π (_ : {routeDistOf u settled ≡ nothing : Maybe Nat}) →
+                                  Π (_ : Perm (Entry QueueNode)
+                                           (cons (entry d (queueNode u pred)) (toList QueueNode q1))
+                                           (toList QueueNode q)) →
+                                  Π (_ : PartitionSpec u rem (edgeSplit out rem1)) →
+                                  QueuePredInv g src (cons (routeEntry u d pred) settled)
+                                    (relaxOutRoutes d out q1) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+settled : List RouteEntry) →
+  λ (+rem : List Edge) → λ (+out : List Edge) → λ (+rem1 : List Edge) →
+  λ (+q : PQ QueueNode) → λ (+q1 : PQ QueueNode) →
+  λ (+d : Nat) → λ (+u : Nat) → λ (+pred : PredEdge) →
+  λ (remSub : RemSub g rem) →
+  λ (qPred : QueuePredInv g src settled q) →
+  λ (iq1 : PQInv QueueNode q1) →
+  λ (uNone : {routeDistOf u settled ≡ nothing : Maybe Nat}) →
+  λ (permQ : Perm (Entry QueueNode)
+               (cons (entry d (queueNode u pred)) (toList QueueNode q1))
+               (toList QueueNode q)) →
+  λ (ps : PartitionSpec u rem (edgeSplit out rem1)) →
+    let (_, p1) = ps in
+    let (pOut, _) = p1 in
+    λ (+x : Entry QueueNode) →
+    λ (inQ2 : Elem (Entry QueueNode) x (toList QueueNode (relaxOutRoutes d out q1))) →
+      match (relaxOutRoutes-mem-cases d out q1 iq1 x inQ2)
+        motive (λ _ →
+          match x motive (λ _ → Type)
+            | entry dx qnx =>
+                (match qnx motive (λ _ → Type)
+                  | queueNode ux px =>
+                      PredEntryOk g src (cons (routeEntry u d pred) settled) ux dx px))
+        | yes inQ1 =>
+            (match x motive (λ (ex : Entry QueueNode) →
+               Π (_ : match ex motive (λ _ → Type)
+                        | entry dx qnx =>
+                            (match qnx motive (λ _ → Type)
+                              | queueNode ux px => PredEntryOk g src settled ux dx px)) →
+               match ex motive (λ _ → Type)
+                 | entry dx qnx =>
+                     (match qnx motive (λ _ → Type)
+                       | queueNode ux px =>
+                           PredEntryOk g src (cons (routeEntry u d pred) settled) ux dx px))
+              | entry dx qnx =>
+                  (match qnx motive (λ (qx : QueueNode) →
+                     Π (_ : match qx motive (λ _ → Type)
+                              | queueNode ux px => PredEntryOk g src settled ux dx px) →
+                     match qx motive (λ _ → Type)
+                       | queueNode ux px =>
+                           PredEntryOk g src (cons (routeEntry u d pred) settled) ux dx px)
+                    | queueNode ux px =>
+                        λ (okOld : PredEntryOk g src settled ux dx px) →
+                          predEntryOk-cons-keep g src u d pred settled ux dx px uNone okOld))
+              (qPred x
+                (perm-elem (Entry QueueNode) x
+                  (cons (entry d (queueNode u pred)) (toList QueueNode q1))
+                  (toList QueueNode q) permQ (no inQ1)))
+        | no fromO =>
+            fromO
+              (match x motive (λ _ → Type)
+                | entry dx qnx =>
+                    (match qnx motive (λ _ → Type)
+                      | queueNode ux px =>
+                          PredEntryOk g src (cons (routeEntry u d pred) settled) ux dx px))
+              (λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+               λ (inOut : Elem Edge (edge a b w) out) →
+               λ (eqX : {x ≡ entry (plus d w) (queueNode b (predVia (edge a b w))) : Entry QueueNode}) →
+                 let (inRem, au) = pOut a b w inOut in
+                 rewrite eqX
+                   motive (λ z →
+                     match z motive (λ _ → Type)
+                       | entry dx qnx =>
+                           (match qnx motive (λ _ → Type)
+                             | queueNode ux px =>
+                                 PredEntryOk g src (cons (routeEntry u d pred) settled) ux dx px)) in
+                 (refl,
+                  (remSub (edge a b w) inRem,
+                   λ (-R : Type) →
+                   λ (k : Π (+da : Nat) →
+                          Π (_ : {routeDistOf a (cons (routeEntry u d pred) settled) ≡ just da : Maybe Nat}) →
+                          Π (_ : {plus da w ≡ plus d w : Nat}) → R) →
+                     k d
+                       (rewrite au
+                          motive (λ z → {routeDistOf z (cons (routeEntry u d pred) settled) ≡ just d : Maybe Nat}) in
+                        routeDistOf-cons-eq u d pred settled)
+                       refl)))
+
+def dijkstraRoutesLoop-pred-inv : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (fuel : Nat) →
+                                           Π (+rem : List Edge) → Π (+settled : List RouteEntry) →
+                                           Π (+q : PQ QueueNode) →
+                                           Π (_ : RouteLoopInv g src settled rem q) →
+                                           PredInv g src (dijkstraRoutesLoop fuel rem settled q) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (fuel : Nat) →
+    match fuel motive (λ (f : Nat) →
+      Π (+rem : List Edge) → Π (+settled : List RouteEntry) → Π (+q : PQ QueueNode) →
+      Π (_ : RouteLoopInv g src settled rem q) →
+      PredInv g src (dijkstraRoutesLoop f rem settled q))
+      | 0 => λ (+rem : List Edge) → λ (+settled : List RouteEntry) → λ (+q : PQ QueueNode) →
+          λ (inv : RouteLoopInv g src settled rem q) →
+            let (_, i1) = inv in
+            let (_, i2) = i1 in
+            let (predInv, _) = i2 in
+            predInv
+      | suc fuel1 => λ (+rem : List Edge) → λ (+settled : List RouteEntry) → λ (+q : PQ QueueNode) →
+          match q motive (λ (t : PQ QueueNode) →
+            Π (_ : RouteLoopInv g src settled rem t) →
+            PredInv g src (dijkstraRoutesLoop (suc fuel1) rem settled t))
+            | pqEmpty => λ (inv : RouteLoopInv g src settled rem pqEmpty) →
+                let (_, i1) = inv in
+                let (_, i2) = i1 in
+                let (predInv, _) = i2 in
+                predInv
+            | pqNode d qn c s =>
+                (match qn motive (λ (x : QueueNode) →
+                   Π (_ : RouteLoopInv g src settled rem (pqNode d x c s)) →
+                   PredInv g src (dijkstraRoutesLoop (suc fuel1) rem settled (pqNode d x c s)))
+                  | queueNode u pred =>
+                      λ (inv : RouteLoopInv g src settled rem (pqNode d (queueNode u pred) c s)) →
+                        let (iq, i1) = inv in
+                        let (remSub, i2) = i1 in
+                        let (predInv, qPred) = i2 in
+                        let (iq1, restSpec) = popMin-spec QueueNode (pqNode d (queueNode u pred) c s) iq in
+                        let (permQ, minSpec) = restSpec in
+                        let (minInQ, _) = minSpec in
+                        (match (routeDistOf u settled) motive (λ (m : Maybe Nat) →
+                           Π (_ : {routeDistOf u settled ≡ m : Maybe Nat}) →
+                           PredInv g src
+                             (match
+                                (match m motive (λ _ → RouteStepRes)
+                                  | nothing =>
+                                      (match (partitionOut u rem) motive (λ _ → RouteStepRes)
+                                        | edgeSplit out rem1 =>
+                                            routeStepNext rem1 (cons (routeEntry u d pred) settled)
+                                              (relaxOutRoutes d out (mergePairs QueueNode c)))
+                                  | just _ => routeStepNext rem settled (mergePairs QueueNode c))
+                                motive (λ _ → List RouteEntry)
+                                | routeStepDone res => res
+                                | routeStepNext rem1 settled1 q1 => dijkstraRoutesLoop fuel1 rem1 settled1 q1))
+                          | nothing => λ (uNone : {routeDistOf u settled ≡ nothing : Maybe Nat}) →
+                              (match (partitionOut u rem) motive (λ (sp : EdgeSplit) →
+                                 Π (_ : PartitionSpec u rem sp) →
+                                 PredInv g src
+                                   (match
+                                      (match sp motive (λ _ → RouteStepRes)
+                                        | edgeSplit out rem1 =>
+                                            routeStepNext rem1 (cons (routeEntry u d pred) settled)
+                                              (relaxOutRoutes d out (mergePairs QueueNode c)))
+                                      motive (λ _ → List RouteEntry)
+                                      | routeStepDone res => res
+                                      | routeStepNext rem1 settled1 q1 => dijkstraRoutesLoop fuel1 rem1 settled1 q1))
+                                | edgeSplit out rem1 =>
+                                    λ (ps : PartitionSpec u rem (edgeSplit out rem1)) →
+                                      dijkstraRoutesLoop-pred-inv g src fuel1 rem1
+                                        (cons (routeEntry u d pred) settled)
+                                        (relaxOutRoutes d out (mergePairs QueueNode c))
+                                        (relaxOutRoutes-inv d out (mergePairs QueueNode c) iq1,
+                                         (fresh-remSub g rem out rem1 u remSub ps,
+                                          ((predInv, qPred (entry d (queueNode u pred)) minInQ),
+                                           fresh-queuePredInv g src settled rem out rem1
+                                             (pqNode d (queueNode u pred) c s) (mergePairs QueueNode c)
+                                             d u pred remSub qPred iq1 uNone permQ ps))))
+                                (partitionOut-spec u rem)
+                          | just du => λ (_ : {routeDistOf u settled ≡ just du : Maybe Nat}) →
+                              dijkstraRoutesLoop-pred-inv g src fuel1 rem settled (mergePairs QueueNode c)
+                                (iq1,
+                                 (remSub,
+                                  (predInv,
+                                   stale-queuePredInv g src settled
+                                     (pqNode d (queueNode u pred) c s) (mergePairs QueueNode c)
+                                     d u pred qPred permQ))))
+                          refl)
+
+def dijkstraRoutes-pred-inv : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                       PredInv g src (dijkstraRoutes g src) :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+    dijkstraRoutesLoop-pred-inv g src (suc (length Edge g)) g nil
+      (insert QueueNode 0 (queueNode src predNone) (empty QueueNode))
+      (insert-inv QueueNode 0 (queueNode src predNone) (empty QueueNode) (empty-inv QueueNode),
+       ((λ (+e : Edge) → λ (inG : Elem Edge e g) → inG),
+        (tt,
+         λ (+e : Entry QueueNode) →
+         λ (el : Or {e ≡ entry 0 (queueNode src predNone) : Entry QueueNode} Empty) →
+           match el motive (λ _ →
+             match e motive (λ _ → Type)
+               | entry dx qnx =>
+                   (match qnx motive (λ _ → Type)
+                     | queueNode ux px => PredEntryOk g src nil ux dx px))
+             | yes eq =>
+                 rewrite eq motive (λ z →
+                   match z motive (λ _ → Type)
+                     | entry dx qnx =>
+                         (match qnx motive (λ _ → Type)
+                           | queueNode ux px => PredEntryOk g src nil ux dx px)) in
+                 (refl, refl)
+             | no emp =>
+                 matchEmpty emp motive (λ _ →
+                   match e motive (λ _ → Type)
+                     | entry dx qnx =>
+                         (match qnx motive (λ _ → Type)
+                           | queueNode ux px => PredEntryOk g src nil ux dx px)))))
+
+-- ---------------------------------------------------------------------------
+-- Route reconstruction soundness and optimality theorems
+-- ---------------------------------------------------------------------------
+
+def traceRoute-sound : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                                Π (ds : List RouteEntry) →
+                                Π (_ : PredInv g src ds) →
+                                Π (+cur : Nat) → Π (+dcur : Nat) → Π (+dist : Nat) →
+                                Π (+acc : List Edge) →
+                                Π (_ : {routeDistOf cur ds ≡ just dcur : Maybe Nat}) →
+                                Π (_ : IsPath g cur target acc) →
+                                TraceSpec g src target dist dcur acc (traceRoute cur dist ds acc) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (ds : List RouteEntry) →
+    match ds motive (λ (xs : List RouteEntry) →
+      Π (_ : PredInv g src xs) →
+      Π (+cur : Nat) → Π (+dcur : Nat) → Π (+dist : Nat) →
+      Π (+acc : List Edge) →
+      Π (_ : {routeDistOf cur xs ≡ just dcur : Maybe Nat}) →
+      Π (_ : IsPath g cur target acc) →
+      TraceSpec g src target dist dcur acc (traceRoute cur dist xs acc))
+      | nil =>
+          λ (_ : Unit) → λ (+cur : Nat) → λ (+dcur : Nat) → λ (+dist : Nat) →
+          λ (+acc : List Edge) → λ (bad : {nothing ≡ just dcur : Maybe Nat}) →
+          λ (_ : IsPath g cur target acc) →
+            pq-nothing-not-just Nat dcur bad
+      | cons r rest =>
+          (match r motive (λ (hd : RouteEntry) →
+             Π (_ : PredInv g src (cons hd rest)) →
+             Π (+cur : Nat) → Π (+dcur : Nat) → Π (+dist : Nat) →
+             Π (+acc : List Edge) →
+             Π (_ : {routeDistOf cur (cons hd rest) ≡ just dcur : Maybe Nat}) →
+             Π (_ : IsPath g cur target acc) →
+             TraceSpec g src target dist dcur acc (traceRoute cur dist (cons hd rest) acc))
+            | routeEntry u d pred =>
+                λ (pi : PredInv g src rest × PredEntryOk g src rest u d pred) →
+                λ (+cur : Nat) → λ (+dcur : Nat) → λ (+dist : Nat) →
+                λ (+acc : List Edge) →
+                λ (eqCur : {routeDistOf cur (cons (routeEntry u d pred) rest) ≡ just dcur : Maybe Nat}) →
+                λ (ipAcc : IsPath g cur target acc) →
+                  let (predRest, okHead) = pi in
+                  (match (compare cur u) motive (λ (o : Ordering) →
+                     Π (_ : CompareAt cur u o) →
+                     Π (_ : {(match o motive (λ _ → Maybe Nat)
+                               | lt => routeDistOf cur rest
+                               | eq => just d
+                               | gt => routeDistOf cur rest) ≡ just dcur : Maybe Nat}) →
+                     TraceSpec g src target dist dcur acc
+                       (match o motive (λ _ → RouteResult)
+                         | lt => traceRoute cur dist rest acc
+                         | eq =>
+                             (match pred motive (λ _ → RouteResult)
+                               | predNone => routeFound dist acc
+                               | predVia e => traceRoute (edgeFrom e) dist rest (cons e acc))
+                         | gt => traceRoute cur dist rest acc))
+                    | lt => λ (_ : Le (suc cur) u) →
+                        λ (eqRest : {routeDistOf cur rest ≡ just dcur : Maybe Nat}) →
+                          traceRoute-sound g src target rest predRest cur dcur dist acc eqRest ipAcc
+                    | eq => λ (curU : {cur ≡ u : Nat}) →
+                        λ (eqD : {just d ≡ just dcur : Maybe Nat}) →
+                          (match pred motive (λ (p : PredEdge) →
+                             Π (_ : PredEntryOk g src rest u d p) →
+                             TraceSpec g src target dist dcur acc
+                               (match p motive (λ _ → RouteResult)
+                                 | predNone => routeFound dist acc
+                                 | predVia e => traceRoute (edgeFrom e) dist rest (cons e acc)))
+                            | predNone => λ (ok0 : {u ≡ src : Nat} × {d ≡ 0 : Nat}) →
+                                let (uSrc, dZero) = ok0 in
+                                (refl,
+                                 (rewrite (sym Nat cur src (eq-trans Nat cur u src curU uSrc))
+                                    motive (λ z → IsPath g z target acc) in ipAcc,
+                                  rewrite (eq-trans Nat dcur d 0
+                                             (sym Nat d dcur (pq-just-inj Nat d dcur eqD))
+                                             dZero)
+                                    motive (λ z → {pathWeight acc ≡ plus z (pathWeight acc) : Nat}) in
+                                  refl))
+                            | predVia e =>
+                                (match e motive (λ (ed : Edge) →
+                                   Π (_ : PredEntryOk g src rest u d (predVia ed)) →
+                                   TraceSpec g src target dist dcur acc
+                                     (traceRoute (edgeFrom ed) dist rest (cons ed acc)))
+                                  | edge a b w =>
+                                      λ (okE : {b ≡ u : Nat} ×
+                                               (Elem Edge (edge a b w) g ×
+                                                (Π (-R : Type) →
+                                                 (Π (+da : Nat) →
+                                                  Π (_ : {routeDistOf a rest ≡ just da : Maybe Nat}) →
+                                                  Π (_ : {plus da w ≡ d : Nat}) → R) → R))) →
+                                        let (bu, okE1) = okE in
+                                        let (inG, exA) = okE1 in
+                                        exA
+                                          (TraceSpec g src target dist dcur acc
+                                            (traceRoute a dist rest (cons (edge a b w) acc)))
+                                          (λ (+da : Nat) →
+                                           λ (eqA : {routeDistOf a rest ≡ just da : Maybe Nat}) →
+                                           λ (eqSum : {plus da w ≡ d : Nat}) →
+                                             (match (traceRoute a dist rest (cons (edge a b w) acc))
+                                                motive (λ (res : RouteResult) →
+                                                  Π (_ : TraceSpec g src target dist da (cons (edge a b w) acc) res) →
+                                                  TraceSpec g src target dist dcur acc res)
+                                               | noRoute => λ (emp : Empty) → emp
+                                               | routeFound rd route =>
+                                                   λ (sp : {rd ≡ dist : Nat} ×
+                                                           (IsPath g src target route ×
+                                                            {pathWeight route ≡ plus da (plus w (pathWeight acc)) : Nat})) →
+                                                     let (rdEq, sp1) = sp in
+                                                     let (ipRoute, wEq) = sp1 in
+                                                     (rdEq,
+                                                      (ipRoute,
+                                                       rewrite wEq
+                                                         motive (λ z → {z ≡ plus dcur (pathWeight acc) : Nat}) in
+                                                       rewrite (sym Nat (plus (plus da w) (pathWeight acc))
+                                                                  (plus da (plus w (pathWeight acc)))
+                                                                  (plus-assoc da w (pathWeight acc)))
+                                                         motive (λ z → {z ≡ plus dcur (pathWeight acc) : Nat}) in
+                                                       rewrite eqSum
+                                                         motive (λ z → {plus z (pathWeight acc) ≡ plus dcur (pathWeight acc) : Nat}) in
+                                                       rewrite (pq-just-inj Nat d dcur eqD)
+                                                         motive (λ z → {plus z (pathWeight acc) ≡ plus dcur (pathWeight acc) : Nat}) in
+                                                       refl)))
+                                               (traceRoute-sound g src target rest predRest a da dist
+                                                 (cons (edge a b w) acc) eqA
+                                                 (refl,
+                                                  (inG,
+                                                   rewrite (sym Nat cur b
+                                                              (eq-trans Nat cur u b curU (sym Nat b u bu)))
+                                                     motive (λ z → IsPath g z target acc) in ipAcc))))))
+                            okHead
+                    | gt => λ (_ : Le (suc u) cur) →
+                        λ (eqRest : {routeDistOf cur rest ≡ just dcur : Maybe Nat}) →
+                          traceRoute-sound g src target rest predRest cur dcur dist acc eqRest ipAcc)
+                    (compare-sound cur u) eqCur)
+
+def routeOf-sound : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                             Π (ds : List RouteEntry) →
+                             Π (_ : PredInv g src ds) →
+                             Π (+dtarget : Nat) →
+                             Π (_ : {routeDistOf target ds ≡ just dtarget : Maybe Nat}) →
+                             RouteFoundSpec g src target dtarget (routeOf target ds) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (ds : List RouteEntry) →
+    match ds motive (λ (xs : List RouteEntry) →
+      Π (_ : PredInv g src xs) →
+      Π (+dtarget : Nat) →
+      Π (_ : {routeDistOf target xs ≡ just dtarget : Maybe Nat}) →
+      RouteFoundSpec g src target dtarget (routeOf target xs))
+      | nil =>
+          λ (_ : Unit) → λ (+dtarget : Nat) → λ (bad : {nothing ≡ just dtarget : Maybe Nat}) →
+            pq-nothing-not-just Nat dtarget bad
+      | cons r rest =>
+          (match r motive (λ (hd : RouteEntry) →
+             Π (_ : PredInv g src (cons hd rest)) →
+             Π (+dtarget : Nat) →
+             Π (_ : {routeDistOf target (cons hd rest) ≡ just dtarget : Maybe Nat}) →
+             RouteFoundSpec g src target dtarget (routeOf target (cons hd rest)))
+            | routeEntry u d pred =>
+                λ (pi : PredInv g src rest × PredEntryOk g src rest u d pred) →
+                λ (+dtarget : Nat) →
+                λ (eqT : {routeDistOf target (cons (routeEntry u d pred) rest) ≡ just dtarget : Maybe Nat}) →
+                  let (predRest, okHead) = pi in
+                  (match (compare target u) motive (λ (o : Ordering) →
+                     Π (_ : CompareAt target u o) →
+                     Π (_ : {(match o motive (λ _ → Maybe Nat)
+                               | lt => routeDistOf target rest
+                               | eq => just d
+                               | gt => routeDistOf target rest) ≡ just dtarget : Maybe Nat}) →
+                     RouteFoundSpec g src target dtarget
+                       (match o motive (λ _ → RouteResult)
+                         | lt => routeOf target rest
+                         | eq =>
+                             (match pred motive (λ _ → RouteResult)
+                               | predNone => routeFound d nil
+                               | predVia e => traceRoute (edgeFrom e) d rest (cons e nil))
+                         | gt => routeOf target rest))
+                    | lt => λ (_ : Le (suc target) u) →
+                        λ (eqRest : {routeDistOf target rest ≡ just dtarget : Maybe Nat}) →
+                          routeOf-sound g src target rest predRest dtarget eqRest
+                    | eq => λ (tU : {target ≡ u : Nat}) →
+                        λ (eqD : {just d ≡ just dtarget : Maybe Nat}) →
+                          (match pred motive (λ (p : PredEdge) →
+                             Π (_ : PredEntryOk g src rest u d p) →
+                             RouteFoundSpec g src target dtarget
+                               (match p motive (λ _ → RouteResult)
+                                 | predNone => routeFound d nil
+                                 | predVia e => traceRoute (edgeFrom e) d rest (cons e nil)))
+                            | predNone => λ (ok0 : {u ≡ src : Nat} × {d ≡ 0 : Nat}) →
+                                let (uSrc, dZero) = ok0 in
+                                (pq-just-inj Nat d dtarget eqD,
+                                 (eq-trans Nat src u target (sym Nat u src uSrc) (sym Nat target u tU),
+                                  sym Nat d 0 dZero))
+                            | predVia e =>
+                                (match e motive (λ (ed : Edge) →
+                                   Π (_ : PredEntryOk g src rest u d (predVia ed)) →
+                                   RouteFoundSpec g src target dtarget
+                                     (traceRoute (edgeFrom ed) d rest (cons ed nil)))
+                                  | edge a b w =>
+                                      λ (okE : {b ≡ u : Nat} ×
+                                               (Elem Edge (edge a b w) g ×
+                                                (Π (-R : Type) →
+                                                 (Π (+da : Nat) →
+                                                  Π (_ : {routeDistOf a rest ≡ just da : Maybe Nat}) →
+                                                  Π (_ : {plus da w ≡ d : Nat}) → R) → R))) →
+                                        let (bu, okE1) = okE in
+                                        let (inG, exA) = okE1 in
+                                        exA
+                                          (RouteFoundSpec g src target dtarget
+                                            (traceRoute a d rest (cons (edge a b w) nil)))
+                                          (λ (+da : Nat) →
+                                           λ (eqA : {routeDistOf a rest ≡ just da : Maybe Nat}) →
+                                           λ (eqSum : {plus da w ≡ d : Nat}) →
+                                             (match (traceRoute a d rest (cons (edge a b w) nil))
+                                                motive (λ (res : RouteResult) →
+                                                  Π (_ : TraceSpec g src target d da (cons (edge a b w) nil) res) →
+                                                  RouteFoundSpec g src target dtarget res)
+                                               | noRoute => λ (emp : Empty) → emp
+                                               | routeFound rd route =>
+                                                   λ (sp : {rd ≡ d : Nat} ×
+                                                           (IsPath g src target route ×
+                                                            {pathWeight route ≡ plus da (plus w 0) : Nat})) →
+                                                     let (rdEq, sp1) = sp in
+                                                     let (ipRoute, wEq) = sp1 in
+                                                     (eq-trans Nat rd d dtarget rdEq (pq-just-inj Nat d dtarget eqD),
+                                                      (ipRoute,
+                                                       rewrite wEq motive (λ z → {z ≡ rd : Nat}) in
+                                                       rewrite (plus-zero w) motive (λ z → {plus da z ≡ rd : Nat}) in
+                                                       eq-trans Nat (plus da w) d rd eqSum (sym Nat rd d rdEq))))
+                                               (traceRoute-sound g src target rest predRest a da d
+                                                 (cons (edge a b w) nil) eqA
+                                                 (refl,
+                                                  (inG, eq-trans Nat b u target bu (sym Nat target u tU)))))))
+                            okHead
+                    | gt => λ (_ : Le (suc u) target) →
+                        λ (eqRest : {routeDistOf target rest ≡ just dtarget : Maybe Nat}) →
+                          routeOf-sound g src target rest predRest dtarget eqRest)
+                    (compare-sound target u) eqT)
+
+def routeOf-nothing : evidence Π (+target : Nat) → Π (ds : List RouteEntry) →
+                               Π (_ : {routeDistOf target ds ≡ nothing : Maybe Nat}) →
+                               {routeOf target ds ≡ noRoute : RouteResult} :=
+  λ (+target : Nat) → λ (ds : List RouteEntry) →
+    match ds motive (λ (xs : List RouteEntry) →
+      Π (_ : {routeDistOf target xs ≡ nothing : Maybe Nat}) →
+      {routeOf target xs ≡ noRoute : RouteResult})
+      | nil => λ (_ : {nothing ≡ nothing : Maybe Nat}) → refl
+      | cons r rest =>
+          (match r motive (λ (hd : RouteEntry) →
+             Π (_ : {routeDistOf target (cons hd rest) ≡ nothing : Maybe Nat}) →
+             {routeOf target (cons hd rest) ≡ noRoute : RouteResult})
+            | routeEntry u d pred =>
+                λ (eqN : {routeDistOf target (cons (routeEntry u d pred) rest) ≡ nothing : Maybe Nat}) →
+                  (match (compare target u) motive (λ (o : Ordering) →
+                     Π (_ : {(match o motive (λ _ → Maybe Nat)
+                               | lt => routeDistOf target rest
+                               | eq => just d
+                               | gt => routeDistOf target rest) ≡ nothing : Maybe Nat}) →
+                     {(match o motive (λ _ → RouteResult)
+                         | lt => routeOf target rest
+                         | eq =>
+                             (match pred motive (λ _ → RouteResult)
+                               | predNone => routeFound d nil
+                               | predVia e => traceRoute (edgeFrom e) d rest (cons e nil))
+                         | gt => routeOf target rest) ≡ noRoute : RouteResult})
+                    | lt => λ (eqRest : {routeDistOf target rest ≡ nothing : Maybe Nat}) →
+                        routeOf-nothing target rest eqRest
+                    | eq => λ (bad : {just d ≡ nothing : Maybe Nat}) →
+                        matchEmpty
+                          (pq-nothing-not-just Nat d (sym (Maybe Nat) (just d) nothing bad))
+                          motive (λ _ →
+                            {(match pred motive (λ _ → RouteResult)
+                                | predNone => routeFound d nil
+                                | predVia e => traceRoute (edgeFrom e) d rest (cons e nil)) ≡ noRoute : RouteResult})
+                    | gt => λ (eqRest : {routeDistOf target rest ≡ nothing : Maybe Nat}) →
+                        routeOf-nothing target rest eqRest)
+                    eqN)
+
+-- ---------------------------------------------------------------------------
+-- Implication lemmas between stacked route properties
+-- ---------------------------------------------------------------------------
+
+def route-weight-dist-implies-computed : evidence
+    Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+    Π (+d : Nat) → Π (+route : List Edge) →
+    Π (_ : {pathWeight route ≡ d : Nat}) →
+    Π (_ : {shortestDist g src target ≡ just d : Maybe Nat}) →
+    {just (pathWeight route) ≡ shortestDist g src target : Maybe Nat} :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (wEq : {pathWeight route ≡ d : Nat}) →
+  λ (dEq : {shortestDist g src target ≡ just d : Maybe Nat}) →
+    rewrite wEq motive (λ z → {just z ≡ shortestDist g src target : Maybe Nat}) in
+    sym (Maybe Nat) (shortestDist g src target) (just d) dEq
+
+def route-valid-weight-implies-hasPath : evidence
+    Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+    Π (+d : Nat) → Π (+route : List Edge) →
+    Π (_ : IsPath g src target route) →
+    Π (_ : {pathWeight route ≡ d : Nat}) →
+    HasPath g src target d :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (ip : IsPath g src target route) →
+  λ (wEq : {pathWeight route ≡ d : Nat}) →
+  λ (-R : Type) →
+  λ (k : Π (p : List Edge) → Π (_ : IsPath g src target p) → Π (_ : {pathWeight p ≡ d : Nat}) → R) →
+    k route ip wEq
+
+def route-dist-opt-implies-route-optimal : evidence
+    Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+    Π (+d : Nat) → Π (+route : List Edge) →
+    Π (_ : {pathWeight route ≡ d : Nat}) →
+    Π (_ : Π (p : List Edge) → Π (_ : IsPath g src target p) → Le d (pathWeight p)) →
+    RouteOptimal g src target route :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (wEq : {pathWeight route ≡ d : Nat}) →
+  λ (optD : Π (p : List Edge) → Π (_ : IsPath g src target p) → Le d (pathWeight p)) →
+  λ (p : List Edge) → λ (ip : IsPath g src target p) →
+    rewrite wEq motive (λ z → Le z (pathWeight p)) in
+    optD p ip
+
+-- Combines pathWeight route = d and shortestDist g src target = just d with
+-- dijkstra-optimal-le to show route is a shortest path.
+def route-computed-dist-implies-optimal : evidence
+    Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+    Π (+d : Nat) → Π (+route : List Edge) →
+    Π (_ : {pathWeight route ≡ d : Nat}) →
+    Π (_ : {shortestDist g src target ≡ just d : Maybe Nat}) →
+    RouteOptimal g src target route :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (wEq : {pathWeight route ≡ d : Nat}) →
+  λ (dEq : {shortestDist g src target ≡ just d : Maybe Nat}) →
+    route-dist-opt-implies-route-optimal g src target d route wEq
+      (dijkstra-optimal-le g src target d dEq)
+
+def dijkstra-le-antisym : evidence Π (a : Nat) → Π (b : Nat) →
+                                   Π (_ : Le a b) → Π (_ : Le b a) → {a ≡ b : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Π (_ : Le b x) → {x ≡ b : Nat})
+      | 0 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (_ : Le 0 y) → Π (_ : Le y 0) → {0 ≡ y : Nat})
+            | 0 => λ (_ : Unit) → λ (_ : Unit) → refl
+            | suc b1 => λ (_ : Unit) → λ (ba : Empty) →
+                matchEmpty ba motive (λ _ → {0 ≡ suc b1 : Nat})
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Π (_ : Le y (suc a1)) → {suc a1 ≡ y : Nat})
+            | 0 => λ (ab : Empty) → λ (_ : Unit) →
+                matchEmpty ab motive (λ _ → {suc a1 ≡ 0 : Nat})
+            | suc b1 => λ (ab : Le a1 b1) → λ (ba : Le b1 a1) →
+                cong Nat Nat (λ (z : Nat) → suc z) a1 b1 (dijkstra-le-antisym a1 b1 ab ba)
+
+-- Converse implication: any valid optimal route has weight equal to the
+-- computed shortest distance from dijkstra.
+def route-optimal-and-valid-imply-computed-dist : evidence
+    Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+    Π (+route : List Edge) →
+    Π (_ : IsPath g src target route) →
+    Π (_ : RouteOptimal g src target route) →
+    {just (pathWeight route) ≡ shortestDist g src target : Maybe Nat} :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+route : List Edge) →
+  λ (ip : IsPath g src target route) →
+  λ (opt : RouteOptimal g src target route) →
+    distLe-extract (distOf target (dijkstra g src)) (pathWeight route)
+      (dijkstra-optimal g src target route ip)
+      {just (pathWeight route) ≡ shortestDist g src target : Maybe Nat}
+      (λ (+d : Nat) → λ (eqD : {distOf target (dijkstra g src) ≡ just d : Maybe Nat}) →
+       λ (dLeW : Le d (pathWeight route)) →
+        dijkstra-reach g src target d eqD
+          {just (pathWeight route) ≡ shortestDist g src target : Maybe Nat}
+          (λ (p : List Edge) → λ (ipP : IsPath g src target p) → λ (wpP : {pathWeight p ≡ d : Nat}) →
+            rewrite eqD motive (λ m → {just (pathWeight route) ≡ m : Maybe Nat}) in
+            cong Nat (Maybe Nat) (λ (n : Nat) → just n) (pathWeight route) d
+              (dijkstra-le-antisym (pathWeight route) d
+                (rewrite (sym Nat (pathWeight p) d wpP)
+                   motive (λ z → Le (pathWeight route) z) in
+                 opt p ipP)
+                dLeW)))
+
+def route-unreach-dist-implies-no-path : evidence
+    Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+    Π (_ : {shortestDist g src target ≡ nothing : Maybe Nat}) →
+    NoPathBetween g src target :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (eqN : {shortestDist g src target ≡ nothing : Maybe Nat}) →
+    dijkstra-unreachable g src target eqN
+
+def route-no-path-implies-unreach-dist : evidence
+    Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+    Π (_ : NoPathBetween g src target) →
+    {shortestDist g src target ≡ nothing : Maybe Nat} :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (noP : NoPathBetween g src target) →
+    (match (shortestDist g src target) motive (λ (m : Maybe Nat) →
+       Π (_ : {shortestDist g src target ≡ m : Maybe Nat}) →
+       {m ≡ nothing : Maybe Nat})
+      | nothing => λ (_ : {shortestDist g src target ≡ nothing : Maybe Nat}) → refl
+      | just d => λ (eqD : {shortestDist g src target ≡ just d : Maybe Nat}) →
+          dijkstra-reach g src target d eqD {just d ≡ nothing : Maybe Nat}
+            (λ (p : List Edge) → λ (ip : IsPath g src target p) → λ (_ : {pathWeight p ≡ d : Nat}) →
+              matchEmpty (noP p ip) motive (λ _ → {just d ≡ nothing : Maybe Nat})))
+      refl
+
+-- ---------------------------------------------------------------------------
+-- Main shortest-route theorems
+-- ---------------------------------------------------------------------------
+
+def shortestRoute-spec : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                                  ShortestRouteSpec g src target (shortestRoute g src target) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+    (match (routeDistOf target (dijkstraRoutes g src)) motive (λ (m : Maybe Nat) →
+       Π (_ : {routeDistOf target (dijkstraRoutes g src) ≡ m : Maybe Nat}) →
+       ShortestRouteSpec g src target (shortestRoute g src target))
+      | nothing => λ (eqR : {routeDistOf target (dijkstraRoutes g src) ≡ nothing : Maybe Nat}) →
+          (λ (eqD : {shortestDist g src target ≡ nothing : Maybe Nat}) →
+            rewrite (routeOf-nothing target (dijkstraRoutes g src) eqR)
+              motive (λ res → ShortestRouteSpec g src target res) in
+            (eqR, (eqD, route-unreach-dist-implies-no-path g src target eqD)))
+            (eq-trans (Maybe Nat) (distOf target (dijkstra g src))
+              (routeDistOf target (dijkstraRoutes g src)) nothing
+              (sym (Maybe Nat) (routeDistOf target (dijkstraRoutes g src))
+                (distOf target (dijkstra g src))
+                (dijkstraRoutes-dist-eq g src target))
+              eqR)
+      | just dtarget => λ (eqR : {routeDistOf target (dijkstraRoutes g src) ≡ just dtarget : Maybe Nat}) →
+          (λ (eqD : {shortestDist g src target ≡ just dtarget : Maybe Nat}) →
+            (match (routeOf target (dijkstraRoutes g src)) motive (λ (res : RouteResult) →
+               Π (_ : RouteFoundSpec g src target dtarget res) →
+               ShortestRouteSpec g src target res)
+              | noRoute => λ (emp : Empty) →
+                  matchEmpty emp motive (λ _ → ShortestRouteSpec g src target noRoute)
+              | routeFound d route =>
+                  λ (rf : {d ≡ dtarget : Nat} × (IsPath g src target route × {pathWeight route ≡ d : Nat})) →
+                    let (dEqT, rf1) = rf in
+                    let (ipRoute, wEq) = rf1 in
+                    (λ (eqR2 : {routeDistOf target (dijkstraRoutes g src) ≡ just d : Maybe Nat}) →
+                     λ (eqD2 : {shortestDist g src target ≡ just d : Maybe Nat}) →
+                      (ipRoute,
+                       (wEq,
+                        (eqR2,
+                         (eqD2,
+                          (route-weight-dist-implies-computed g src target d route wEq eqD2,
+                           (route-computed-dist-implies-optimal g src target d route wEq eqD2,
+                            (dijkstra-optimal-le g src target d eqD2,
+                             route-valid-weight-implies-hasPath g src target d route ipRoute wEq))))))))
+                      (rewrite dEqT
+                         motive (λ z → {routeDistOf target (dijkstraRoutes g src) ≡ just z : Maybe Nat}) in
+                       eqR)
+                      (rewrite dEqT
+                         motive (λ z → {shortestDist g src target ≡ just z : Maybe Nat}) in
+                       eqD))
+              (routeOf-sound g src target (dijkstraRoutes g src)
+                (dijkstraRoutes-pred-inv g src) dtarget eqR))
+            (eq-trans (Maybe Nat) (distOf target (dijkstra g src))
+              (routeDistOf target (dijkstraRoutes g src)) (just dtarget)
+              (sym (Maybe Nat) (routeDistOf target (dijkstraRoutes g src))
+                (distOf target (dijkstra g src))
+                (dijkstraRoutes-dist-eq g src target))
+              eqR))
+      refl
+
+def noRoute-not-routeFound : evidence Π (+d : Nat) → Π (+route : List Edge) →
+                                      Π (_ : {noRoute ≡ routeFound d route : RouteResult}) → Empty :=
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (eq : {noRoute ≡ routeFound d route : RouteResult}) →
+    rewrite (sym RouteResult noRoute (routeFound d route) eq) motive (λ r → NoRouteTag r) in tt
+
+def shortestRoute-valid-path : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                                        Π (+d : Nat) → Π (+route : List Edge) →
+                                        Π (_ : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+                                        IsPath g src target route :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (eq : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+    let (ip, _) =
+      (rewrite (sym RouteResult (shortestRoute g src target) (routeFound d route) eq)
+         motive (λ r → ShortestRouteSpec g src target r) in
+       shortestRoute-spec g src target) in
+    ip
+
+def shortestRoute-weight-eq : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                                       Π (+d : Nat) → Π (+route : List Edge) →
+                                       Π (_ : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+                                       {pathWeight route ≡ d : Nat} :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (eq : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+    let (_, s1) =
+      (rewrite (sym RouteResult (shortestRoute g src target) (routeFound d route) eq)
+         motive (λ r → ShortestRouteSpec g src target r) in
+       shortestRoute-spec g src target) in
+    let (wEq, _) = s1 in
+    wEq
+
+def shortestRoute-dist-eq : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                                     Π (+d : Nat) → Π (+route : List Edge) →
+                                     Π (_ : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+                                     {shortestDist g src target ≡ just d : Maybe Nat} :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (eq : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+    let (_, s1) =
+      (rewrite (sym RouteResult (shortestRoute g src target) (routeFound d route) eq)
+         motive (λ r → ShortestRouteSpec g src target r) in
+       shortestRoute-spec g src target) in
+    let (_, s2) = s1 in
+    let (_, s3) = s2 in
+    let (dEq, _) = s3 in
+    dEq
+
+def shortestRoute-weight-eq-computed : evidence
+    Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+    Π (+d : Nat) → Π (+route : List Edge) →
+    Π (_ : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+    {just (pathWeight route) ≡ shortestDist g src target : Maybe Nat} :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (eq : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+    let (_, s1) =
+      (rewrite (sym RouteResult (shortestRoute g src target) (routeFound d route) eq)
+         motive (λ r → ShortestRouteSpec g src target r) in
+       shortestRoute-spec g src target) in
+    let (_, s2) = s1 in
+    let (_, s3) = s2 in
+    let (_, s4) = s3 in
+    let (wcEq, _) = s4 in
+    wcEq
+
+def shortestRoute-optimal : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                                     Π (+d : Nat) → Π (+route : List Edge) →
+                                     Π (_ : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+                                     RouteOptimal g src target route :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (+d : Nat) → λ (+route : List Edge) →
+  λ (eq : {shortestRoute g src target ≡ routeFound d route : RouteResult}) →
+    let (_, s1) =
+      (rewrite (sym RouteResult (shortestRoute g src target) (routeFound d route) eq)
+         motive (λ r → ShortestRouteSpec g src target r) in
+       shortestRoute-spec g src target) in
+    let (_, s2) = s1 in
+    let (_, s3) = s2 in
+    let (_, s4) = s3 in
+    let (_, s5) = s4 in
+    let (opt, _) = s5 in
+    opt
+
+def shortestRoute-unreachable : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                                         Π (_ : {shortestRoute g src target ≡ noRoute : RouteResult}) →
+                                         NoPathBetween g src target :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (eq : {shortestRoute g src target ≡ noRoute : RouteResult}) →
+    let (_, s1) =
+      (rewrite (sym RouteResult (shortestRoute g src target) noRoute eq)
+         motive (λ r → ShortestRouteSpec g src target r) in
+       shortestRoute-spec g src target) in
+    let (_, noP) = s1 in
+    noP
+
+def shortestRoute-reachable-found : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                                             Π (p : List Edge) → Π (_ : IsPath g src target p) →
+                                             Π (_ : {shortestRoute g src target ≡ noRoute : RouteResult}) →
+                                             Empty :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+  λ (p : List Edge) → λ (ip : IsPath g src target p) →
+  λ (eq : {shortestRoute g src target ≡ noRoute : RouteResult}) →
+    shortestRoute-unreachable g src target eq p ip
+
+def shortestRoute-resultDist-eq : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) →
+                                           {routeResultDist (shortestRoute g src target)
+                                            ≡ shortestDist g src target : Maybe Nat} :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+    (match (shortestRoute g src target) motive (λ (r : RouteResult) →
+       Π (_ : ShortestRouteSpec g src target r) →
+       {routeResultDist r ≡ shortestDist g src target : Maybe Nat})
+      | noRoute => λ (sp : ShortestRouteSpec g src target noRoute) →
+          let (_, s1) = sp in
+          let (eqD, _) = s1 in
+          sym (Maybe Nat) (shortestDist g src target) nothing eqD
+      | routeFound d route => λ (sp : ShortestRouteSpec g src target (routeFound d route)) →
+          let (_, s1) = sp in
+          let (_, s2) = s1 in
+          let (_, s3) = s2 in
+          let (eqD, _) = s3 in
+          sym (Maybe Nat) (shortestDist g src target) (just d) eqD)
+      (shortestRoute-spec g src target)
+
+def routeOf-cons-neq : evidence Π (+v : Nat) → Π (+u : Nat) → Π (+d : Nat) →
+                                Π (+pred : PredEdge) → Π (ds : List RouteEntry) →
+                                Π (_ : {v ≡ u : Nat} → Empty) →
+                                {routeOf v (cons (routeEntry u d pred) ds) ≡ routeOf v ds : RouteResult} :=
+  λ (+v : Nat) → λ (+u : Nat) → λ (+d : Nat) → λ (+pred : PredEdge) → λ (ds : List RouteEntry) →
+  λ (neq : {v ≡ u : Nat} → Empty) →
+    (match (compare v u) motive (λ (o : Ordering) →
+       Π (_ : CompareAt v u o) →
+       {(match o motive (λ _ → RouteResult)
+           | lt => routeOf v ds
+           | eq =>
+               (match pred motive (λ _ → RouteResult)
+                 | predNone => routeFound d nil
+                 | predVia e => traceRoute (edgeFrom e) d ds (cons e nil))
+           | gt => routeOf v ds) ≡ routeOf v ds : RouteResult})
+      | lt => λ (_ : Le (suc v) u) → refl
+      | eq => λ (h : {v ≡ u : Nat}) →
+          matchEmpty (neq h) motive (λ _ →
+            {(match pred motive (λ _ → RouteResult)
+                | predNone => routeFound d nil
+                | predVia e => traceRoute (edgeFrom e) d ds (cons e nil)) ≡ routeOf v ds : RouteResult})
+      | gt => λ (_ : Le (suc u) v) → refl)
+      (compare-sound v u)
+
+def dijkstraRoutesLoop-preserves-src : evidence
+    Π (+src : Nat) → Π (fuel : Nat) → Π (+rem : List Edge) →
+    Π (+settled : List RouteEntry) → Π (+q : PQ QueueNode) →
+    Π (_ : {routeDistOf src settled ≡ just 0 : Maybe Nat}) →
+    Π (_ : {routeOf src settled ≡ routeFound 0 nil : RouteResult}) →
+    {routeOf src (dijkstraRoutesLoop fuel rem settled q) ≡ routeFound 0 nil : RouteResult} :=
+  λ (+src : Nat) → λ (fuel : Nat) →
+    match fuel motive (λ (f : Nat) →
+      Π (+rem : List Edge) → Π (+settled : List RouteEntry) → Π (+q : PQ QueueNode) →
+      Π (_ : {routeDistOf src settled ≡ just 0 : Maybe Nat}) →
+      Π (_ : {routeOf src settled ≡ routeFound 0 nil : RouteResult}) →
+      {routeOf src (dijkstraRoutesLoop f rem settled q) ≡ routeFound 0 nil : RouteResult})
+      | 0 => λ (+rem : List Edge) → λ (+settled : List RouteEntry) → λ (+q : PQ QueueNode) →
+          λ (_ : {routeDistOf src settled ≡ just 0 : Maybe Nat}) →
+          λ (rEq : {routeOf src settled ≡ routeFound 0 nil : RouteResult}) → rEq
+      | suc fuel1 => λ (+rem : List Edge) → λ (+settled : List RouteEntry) → λ (+q : PQ QueueNode) →
+          match q motive (λ (t : PQ QueueNode) →
+            Π (_ : {routeDistOf src settled ≡ just 0 : Maybe Nat}) →
+            Π (_ : {routeOf src settled ≡ routeFound 0 nil : RouteResult}) →
+            {routeOf src (dijkstraRoutesLoop (suc fuel1) rem settled t) ≡ routeFound 0 nil : RouteResult})
+            | pqEmpty =>
+                λ (_ : {routeDistOf src settled ≡ just 0 : Maybe Nat}) →
+                λ (rEq : {routeOf src settled ≡ routeFound 0 nil : RouteResult}) → rEq
+            | pqNode d qn c s =>
+                (match qn motive (λ (x : QueueNode) →
+                   Π (_ : {routeDistOf src settled ≡ just 0 : Maybe Nat}) →
+                   Π (_ : {routeOf src settled ≡ routeFound 0 nil : RouteResult}) →
+                   {routeOf src (dijkstraRoutesLoop (suc fuel1) rem settled (pqNode d x c s))
+                    ≡ routeFound 0 nil : RouteResult})
+                  | queueNode u pred =>
+                      λ (dEq : {routeDistOf src settled ≡ just 0 : Maybe Nat}) →
+                      λ (rEq : {routeOf src settled ≡ routeFound 0 nil : RouteResult}) →
+                        (match (routeDistOf u settled) motive (λ (m : Maybe Nat) →
+                           Π (_ : {routeDistOf u settled ≡ m : Maybe Nat}) →
+                           {routeOf src
+                              (match
+                                 (match m motive (λ _ → RouteStepRes)
+                                   | nothing =>
+                                       (match (partitionOut u rem) motive (λ _ → RouteStepRes)
+                                         | edgeSplit out rem1 =>
+                                             routeStepNext rem1 (cons (routeEntry u d pred) settled)
+                                               (relaxOutRoutes d out (mergePairs QueueNode c)))
+                                   | just _ => routeStepNext rem settled (mergePairs QueueNode c))
+                                 motive (λ _ → List RouteEntry)
+                                 | routeStepDone res => res
+                                 | routeStepNext rem1 settled1 q1 => dijkstraRoutesLoop fuel1 rem1 settled1 q1)
+                            ≡ routeFound 0 nil : RouteResult})
+                          | nothing => λ (uNone : {routeDistOf u settled ≡ nothing : Maybe Nat}) →
+                              (match (partitionOut u rem) motive (λ (sp : EdgeSplit) →
+                                 {routeOf src
+                                    (match
+                                       (match sp motive (λ _ → RouteStepRes)
+                                         | edgeSplit out rem1 =>
+                                             routeStepNext rem1 (cons (routeEntry u d pred) settled)
+                                               (relaxOutRoutes d out (mergePairs QueueNode c)))
+                                       motive (λ _ → List RouteEntry)
+                                       | routeStepDone res => res
+                                       | routeStepNext rem1 settled1 q1 => dijkstraRoutesLoop fuel1 rem1 settled1 q1)
+                                  ≡ routeFound 0 nil : RouteResult})
+                                | edgeSplit out rem1 =>
+                                    dijkstraRoutesLoop-preserves-src src fuel1 rem1
+                                      (cons (routeEntry u d pred) settled)
+                                      (relaxOutRoutes d out (mergePairs QueueNode c))
+                                      (routeDistOf-cons-keep src 0 u d pred settled uNone dEq)
+                                      (rewrite (routeOf-cons-neq src u d pred settled
+                                                 (λ (su : {src ≡ u : Nat}) →
+                                                   pq-nothing-not-just Nat 0
+                                                     (rewrite (sym (Maybe Nat) (routeDistOf u settled) nothing uNone)
+                                                        motive (λ m → {m ≡ just 0 : Maybe Nat}) in
+                                                      rewrite (sym Nat src u su)
+                                                        motive (λ z → {routeDistOf z settled ≡ just 0 : Maybe Nat}) in
+                                                      dEq)))
+                                         motive (λ r → {r ≡ routeFound 0 nil : RouteResult}) in rEq))
+                          | just du => λ (_ : {routeDistOf u settled ≡ just du : Maybe Nat}) →
+                              dijkstraRoutesLoop-preserves-src src fuel1 rem settled (mergePairs QueueNode c)
+                                dEq rEq)
+                          refl)
+
+-- Trivial source-equals-target route theorem: shortestRoute g src src is
+-- always routeFound 0 nil (even with zero-weight self-loops or cycles).
+def shortestRoute-src : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                 {shortestRoute g src src ≡ routeFound 0 nil : RouteResult} :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+    match (partitionOut src g) motive (λ (sp : EdgeSplit) →
+      {routeOf src
+         (match
+            (match sp motive (λ _ → RouteStepRes)
+              | edgeSplit out rem1 =>
+                  routeStepNext rem1 (cons (routeEntry src 0 predNone) nil)
+                    (relaxOutRoutes 0 out pqEmpty))
+            motive (λ _ → List RouteEntry)
+            | routeStepDone res => res
+            | routeStepNext rem1 settled1 q1 => dijkstraRoutesLoop (length Edge g) rem1 settled1 q1)
+       ≡ routeFound 0 nil : RouteResult})
+      | edgeSplit out rem1 =>
+          dijkstraRoutesLoop-preserves-src src (length Edge g) rem1
+            (cons (routeEntry src 0 predNone) nil)
+            (relaxOutRoutes 0 out pqEmpty)
+            (routeDistOf-cons-eq src 0 predNone nil)
+            (rewrite (compare-refl src)
+               motive (λ o → {(match o motive (λ _ → RouteResult)
+                                 | lt => noRoute
+                                 | eq => routeFound 0 nil
+                                 | gt => noRoute) ≡ routeFound 0 nil : RouteResult}) in
+             refl)
+
+-- ---------------------------------------------------------------------------
 -- Closed computational equations on small graphs
 -- ---------------------------------------------------------------------------
 
@@ -1666,4 +3416,34 @@ def emptyGraph-dist-src : evidence {shortestDist nil 7 7 ≡ just 0 : Maybe Nat}
   refl
 
 def emptyGraph-dist-other : evidence {shortestDist nil 7 0 ≡ nothing : Maybe Nat} :=
+  refl
+
+def sample-route-0 : evidence {shortestRoute sampleGraph 0 0 ≡ routeFound 0 nil : RouteResult} :=
+  refl
+
+def sample-route-1 : evidence
+    {shortestRoute sampleGraph 0 1 ≡ routeFound 1 (cons (edge 0 1 1) nil) : RouteResult} :=
+  refl
+
+def sample-route-2 : evidence
+    {shortestRoute sampleGraph 0 2 ≡ routeFound 2 (cons (edge 0 2 2) nil) : RouteResult} :=
+  refl
+
+def sample-route-3 : evidence
+    {shortestRoute sampleGraph 0 3 ≡
+     routeFound 4 (cons (edge 0 2 2) (cons (edge 2 3 2) nil)) : RouteResult} :=
+  refl
+
+def sample-route-4 : evidence
+    {shortestRoute sampleGraph 0 4 ≡
+     routeFound 4 (cons (edge 0 2 2) (cons (edge 2 3 2) (cons (edge 3 4 0) nil))) : RouteResult} :=
+  refl
+
+def sample-route-5-unreach : evidence {shortestRoute sampleGraph 0 5 ≡ noRoute : RouteResult} :=
+  refl
+
+def emptyGraph-route-src : evidence {shortestRoute nil 7 7 ≡ routeFound 0 nil : RouteResult} :=
+  refl
+
+def emptyGraph-route-other : evidence {shortestRoute nil 7 0 ≡ noRoute : RouteResult} :=
   refl
