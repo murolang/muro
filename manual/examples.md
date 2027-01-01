@@ -1184,6 +1184,15 @@ python3 scripts/hopper_fidelity.py --sweep --phase2-diagnostics --eval-policy --
 mix muro.check examples/lower-rust-verified/rust-core.muro
 ```
 
+### clifford.muro and clifford_wgsl.muro
+
+Formally proved `Cl(3,0)` Clifford algebra examples importing `std:clifford.muro` (see [Library](library.md#cliffordmuro)). `examples/clifford.muro` demonstrates the quotient-tower pattern (`certifiedCl3Mul` taking an erased `Cl3` agreement proof across the wall and executing `mvMul` at runtime), specializes the universal property, equivalence `Cl3 <-> MVQ`, transported reversion and grade-involution laws, anticommutation, and vector-norm theorems, and emits cleanly across CPU and proof backends. `examples/clifford_wgsl.muro` pairs `std:clifford.muro` with `std:gpu.muro` to emit 8 WGSL compute kernels (`bladeXorTable`, `bladeNegTable`, `cl3MulF32`, `cl3GradeInvF32`, `cl3RevF32`, `cl3AddF32`, `cl3ScaleF32`, `cl3MulU32`), together with formal `refl` proofs (`bladeXorMask-agrees`, `bladeNegMask-agrees`, `cl3MulU32-basis-agrees`) tying the GPU bitmask and 8-lane blade product to `std:clifford.muro` on all 64 basis pairs.
+
+```
+mix muro.check examples/clifford.muro examples/clifford_wgsl.muro
+mix muro.emit examples/clifford_wgsl.muro --backend wgsl --out out
+```
+
 ### verilog_alu.muro
 
 A combinational Verilog-2001 example for `--backend verilog`: an all-nullary `AluOp` enum, a 32-bit ALU (`alu32`) with wrapping arithmetic and guarded shifts, an `unboxed data` record (`TaggedWord`) returned by `aluTagged` via submodule instantiation of `alu32`, a signed 64-bit arithmetic right shift (`signedShift`), checked addition (`safeAdd32`), `Opt` matching (`unwrapOr`), pair swapping (`swapPair`), and an unrolled 4-lane vector fold (`sum4`), alongside checked `evidence` equations that are omitted from `verilog_alu.v`. See [Verilog](verilog.md).
