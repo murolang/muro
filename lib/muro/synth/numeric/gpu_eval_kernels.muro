@@ -1,0 +1,243 @@
+-- gpu_eval_kernels.muro: generic U32 SoA GPU rollout control, safe-box
+-- bounds-checking, and widened 64-bit reward-accumulation kernels for
+-- Muro.Synth.Numeric.GpuEval (mix muro.synth --on numeric).
+--
+-- Every kernel is expressed with std:gpu.muro (gmap and gzip over Vec U32 n
+-- SoA buffers) and emitted via Muro.Emit.Wgsl.write/3, with zero hand-written
+-- WGSL, zero axioms, zero postulates, and zero holes.
+--
+-- Rewards are accumulated in exact 64-bit unsigned arithmetic represented as
+-- two Vec U32 n buffers (accHi, accLo) denoting accHi * 2^32 + accLo.
+-- Adding a per-step U32 reward r produces low word (addi lo r) and carry
+-- (1 when lti (addi lo r) lo, else 0), added into accHi. For any horizon
+-- steps <= 2^32 - 1 and per-step U32 reward r <= 2^32 - 1, the exact sum is
+-- at most (2^32 - 1)^2 < 2^64 and cannot wrap.
+
+import "std:gpu.muro"
+import "std:word.muro"
+
+-- ---------------------------------------------------------------------------
+-- 1. Scalar U32 Operations (WGSL U32 Fragment)
+-- ---------------------------------------------------------------------------
+
+def SAFE_SENTINEL : run U32 := toU32 4294967295
+
+def inBoundsU32 : run Π (+x : U32) → Π (+lo : U32) → Π (+hi : U32) → U32 :=
+  λ (+x : U32) → λ (+lo : U32) → λ (+hi : U32) →
+    match (lei lo x) motive (λ _ → U32)
+      | wtrue =>
+          (match (lei x hi) motive (λ _ → U32)
+            | wtrue => toU32 1
+            | wfalse => toU32 0)
+      | wfalse => toU32 0
+
+def checkDimU32 : run Π (+ok : U32) → Π (+x : U32) → Π (+lo : U32) → Π (+hi : U32) → U32 :=
+  λ (+ok : U32) → λ (+x : U32) → λ (+lo : U32) → λ (+hi : U32) →
+    match (eqi ok (toU32 0)) motive (λ _ → U32)
+      | wtrue => toU32 0
+      | wfalse => inBoundsU32 x lo hi
+
+def initFailU32 : run Π (+ok : U32) → U32 :=
+  λ (+ok : U32) →
+    match (eqi ok (toU32 0)) motive (λ _ → U32)
+      | wtrue => toU32 0
+      | wfalse => SAFE_SENTINEL
+
+def updateFailU32 : run Π (+failStep : U32) → Π (+failed : U32) → Π (+inSafe : U32) → U32 :=
+  λ (+failStep : U32) → λ (+failed : U32) → λ (+inSafe : U32) →
+    match (eqi failed SAFE_SENTINEL) motive (λ _ → U32)
+      | wtrue =>
+          (match (eqi inSafe (toU32 0)) motive (λ _ → U32)
+            | wtrue => failStep
+            | wfalse => SAFE_SENTINEL)
+      | wfalse => failed
+
+def maskRewardU32 : run Π (+failed : U32) → Π (+rew : U32) → U32 :=
+  λ (+failed : U32) → λ (+rew : U32) →
+    match (eqi failed SAFE_SENTINEL) motive (λ _ → U32)
+      | wtrue => rew
+      | wfalse => toU32 0
+
+def addCarryU32 : run Π (+lo : U32) → Π (+r : U32) → U32 :=
+  λ (+lo : U32) → λ (+r : U32) →
+    match (lti (addi lo r) lo) motive (λ _ → U32)
+      | wtrue => toU32 1
+      | wfalse => toU32 0
+
+-- ---------------------------------------------------------------------------
+-- 2. Batched SoA GPU Kernels (Emitted via Muro.Emit.Wgsl.write/3)
+-- ---------------------------------------------------------------------------
+
+def batchCopy : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gmap U32 U32 n (λ (x : U32) → x) xs
+
+def batchInBounds : run
+    Π (-n : Nat) → Π (+lo : U32) → Π (+hi : U32) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (+lo : U32) → λ (+hi : U32) → λ (xs : Vec U32 n) →
+    gmap U32 U32 n (λ (x : U32) → inBoundsU32 x lo hi) xs
+
+def batchCheckDim : run
+    Π (-n : Nat) → Π (+lo : U32) → Π (+hi : U32) →
+    Π (oks : Vec U32 n) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (+lo : U32) → λ (+hi : U32) →
+  λ (oks : Vec U32 n) → λ (xs : Vec U32 n) →
+    gzip U32 U32 U32 n oks (λ (ok : U32) → λ (x : U32) → checkDimU32 ok x lo hi) xs
+
+def batchInitFail : run Π (-n : Nat) → Π (oks : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (oks : Vec U32 n) →
+    gmap U32 U32 n (λ (ok : U32) → initFailU32 ok) oks
+
+def batchUpdateFail : run
+    Π (-n : Nat) → Π (+failStep : U32) →
+    Π (faileds : Vec U32 n) → Π (inSafes : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (+failStep : U32) →
+  λ (faileds : Vec U32 n) → λ (inSafes : Vec U32 n) →
+    gzip U32 U32 U32 n faileds
+      (λ (f : U32) → λ (ok : U32) → updateFailU32 failStep f ok) inSafes
+
+def batchMaskReward : run
+    Π (-n : Nat) → Π (faileds : Vec U32 n) → Π (rews : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (faileds : Vec U32 n) → λ (rews : Vec U32 n) →
+    gzip U32 U32 U32 n faileds (λ (f : U32) → λ (r : U32) → maskRewardU32 f r) rews
+
+def batchAddLo : run
+    Π (-n : Nat) → Π (los : Vec U32 n) → Π (rs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (los : Vec U32 n) → λ (rs : Vec U32 n) →
+    gzip U32 U32 U32 n los (λ (lo : U32) → λ (r : U32) → addi lo r) rs
+
+def batchAddCarry : run
+    Π (-n : Nat) → Π (los : Vec U32 n) → Π (rs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (los : Vec U32 n) → λ (rs : Vec U32 n) →
+    gzip U32 U32 U32 n los (λ (lo : U32) → λ (r : U32) → addCarryU32 lo r) rs
+
+-- ---------------------------------------------------------------------------
+-- 3. Formal Per-Lane Kernel Agreement and 64-bit Non-Overflow Evidence
+-- ---------------------------------------------------------------------------
+
+def ge-vec-suc-eta : evidence Π (-A : Type) → Π (-m : Nat) → Π (xs : Vec A (suc m)) →
+    {xs ≡ vcons m (vhead A m xs) (vtail A m xs) : Vec A (suc m)} :=
+  λ (-A : Type) → λ (-m : Nat) → λ (xs : Vec A (suc m)) →
+    match xs motive (λ (k : Nat) → λ (vs : Vec A k) →
+      (match k motive (λ (q : Nat) → Vec A q → Type)
+        | 0 => λ (_ : Vec A 0) → Unit
+        | suc p => λ (vs1 : Vec A (suc p)) →
+            {vs1 ≡ vcons p (vhead A p vs1) (vtail A p vs1) : Vec A (suc p)}) vs)
+      | vnil => tt
+      | vcons p x xs1 => refl
+
+def ge-gmap-lane : evidence Π (-A : Type) → Π (-B : Type) →
+    Π (n : Nat) → Π (i : Fin n) → Π (+f : A → B) → Π (xs : Vec A n) →
+    {vlookup B n i (gmap A B n f xs) ≡ f (vlookup A n i xs) : B} :=
+  λ (-A : Type) → λ (-B : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+f : A → B) →
+    match i motive (λ (k : Nat) → λ (j : Fin k) →
+      Π (xs : Vec A k) →
+      {vlookup B k j (gmap A B k f xs) ≡ f (vlookup A k j xs) : B})
+      | fzero m => λ (xs : Vec A (suc m)) →
+          rewrite (ge-vec-suc-eta A m xs)
+            motive (λ z → {vhead B m (gmap A B (suc m) f z) ≡ f (vhead A m z) : B}) in
+          refl
+      | fsuc m j => λ (xs : Vec A (suc m)) →
+          rewrite (ge-vec-suc-eta A m xs)
+            motive (λ z → {vlookup B m j (vtail B m (gmap A B (suc m) f z)) ≡
+                           f (vlookup A m j (vtail A m z)) : B}) in
+          ge-gmap-lane A B m j f (vtail A m xs)
+
+def ge-gzip-lane : evidence Π (-A : Type) → Π (-B : Type) → Π (-C : Type) →
+    Π (n : Nat) → Π (i : Fin n) → Π (+f : A → B → C) →
+    Π (xs : Vec A n) → Π (ys : Vec B n) →
+    {vlookup C n i (gzip A B C n xs f ys) ≡
+     f (vlookup A n i xs) (vlookup B n i ys) : C} :=
+  λ (-A : Type) → λ (-B : Type) → λ (-C : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+f : A → B → C) →
+    match i motive (λ (k : Nat) → λ (j : Fin k) →
+      Π (xs : Vec A k) → Π (ys : Vec B k) →
+      {vlookup C k j (gzip A B C k xs f ys) ≡
+       f (vlookup A k j xs) (vlookup B k j ys) : C})
+      | fzero m => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
+          rewrite (ge-vec-suc-eta A m xs)
+            motive (λ zx → {vhead C m (gzip A B C (suc m) zx f ys) ≡
+                            f (vhead A m zx) (vhead B m ys) : C}) in
+          rewrite (ge-vec-suc-eta B m ys)
+            motive (λ zy → {vhead C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy) ≡
+                            f (vhead A m xs) (vhead B m zy) : C}) in
+          refl
+      | fsuc m j => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
+          rewrite (ge-vec-suc-eta A m xs)
+            motive (λ zx → {vlookup C m j (vtail C m (gzip A B C (suc m) zx f ys)) ≡
+                            f (vlookup A m j (vtail A m zx)) (vlookup B m j (vtail B m ys)) : C}) in
+          rewrite (ge-vec-suc-eta B m ys)
+            motive (λ zy → {vlookup C m j (vtail C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy)) ≡
+                            f (vlookup A m j (vtail A m xs)) (vlookup B m j (vtail B m zy)) : C}) in
+          ge-gzip-lane A B C m j f (vtail A m xs) (vtail B m ys)
+
+def batch-copy-lane : evidence Π (n : Nat) → Π (xs : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchCopy n xs) ≡ vlookup U32 n i xs : U32} :=
+  λ (n : Nat) → λ (xs : Vec U32 n) → λ (i : Fin n) →
+    ge-gmap-lane U32 U32 n i (λ (x : U32) → x) xs
+
+def batch-in-bounds-lane : evidence
+    Π (n : Nat) → Π (+lo : U32) → Π (+hi : U32) → Π (xs : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchInBounds n lo hi xs) ≡ inBoundsU32 (vlookup U32 n i xs) lo hi : U32} :=
+  λ (n : Nat) → λ (+lo : U32) → λ (+hi : U32) → λ (xs : Vec U32 n) → λ (i : Fin n) →
+    ge-gmap-lane U32 U32 n i (λ (x : U32) → inBoundsU32 x lo hi) xs
+
+def batch-check-dim-lane : evidence
+    Π (n : Nat) → Π (+lo : U32) → Π (+hi : U32) →
+    Π (oks : Vec U32 n) → Π (xs : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchCheckDim n lo hi oks xs) ≡
+     checkDimU32 (vlookup U32 n i oks) (vlookup U32 n i xs) lo hi : U32} :=
+  λ (n : Nat) → λ (+lo : U32) → λ (+hi : U32) →
+  λ (oks : Vec U32 n) → λ (xs : Vec U32 n) → λ (i : Fin n) →
+    ge-gzip-lane U32 U32 U32 n i (λ (ok : U32) → λ (x : U32) → checkDimU32 ok x lo hi) oks xs
+
+def batch-init-fail-lane : evidence Π (n : Nat) → Π (oks : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchInitFail n oks) ≡ initFailU32 (vlookup U32 n i oks) : U32} :=
+  λ (n : Nat) → λ (oks : Vec U32 n) → λ (i : Fin n) →
+    ge-gmap-lane U32 U32 n i (λ (ok : U32) → initFailU32 ok) oks
+
+def batch-update-fail-lane : evidence
+    Π (n : Nat) → Π (+failStep : U32) →
+    Π (faileds : Vec U32 n) → Π (inSafes : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchUpdateFail n failStep faileds inSafes) ≡
+     updateFailU32 failStep (vlookup U32 n i faileds) (vlookup U32 n i inSafes) : U32} :=
+  λ (n : Nat) → λ (+failStep : U32) →
+  λ (faileds : Vec U32 n) → λ (inSafes : Vec U32 n) → λ (i : Fin n) →
+    ge-gzip-lane U32 U32 U32 n i
+      (λ (f : U32) → λ (ok : U32) → updateFailU32 failStep f ok) faileds inSafes
+
+def batch-mask-reward-lane : evidence
+    Π (n : Nat) → Π (faileds : Vec U32 n) → Π (rews : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchMaskReward n faileds rews) ≡
+     maskRewardU32 (vlookup U32 n i faileds) (vlookup U32 n i rews) : U32} :=
+  λ (n : Nat) → λ (faileds : Vec U32 n) → λ (rews : Vec U32 n) → λ (i : Fin n) →
+    ge-gzip-lane U32 U32 U32 n i (λ (f : U32) → λ (r : U32) → maskRewardU32 f r) faileds rews
+
+def batch-add-lo-lane : evidence
+    Π (n : Nat) → Π (los : Vec U32 n) → Π (rs : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchAddLo n los rs) ≡
+     addi (vlookup U32 n i los) (vlookup U32 n i rs) : U32} :=
+  λ (n : Nat) → λ (los : Vec U32 n) → λ (rs : Vec U32 n) → λ (i : Fin n) →
+    ge-gzip-lane U32 U32 U32 n i (λ (lo : U32) → λ (r : U32) → addi lo r) los rs
+
+def batch-add-carry-lane : evidence
+    Π (n : Nat) → Π (los : Vec U32 n) → Π (rs : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchAddCarry n los rs) ≡
+     addCarryU32 (vlookup U32 n i los) (vlookup U32 n i rs) : U32} :=
+  λ (n : Nat) → λ (los : Vec U32 n) → λ (rs : Vec U32 n) → λ (i : Fin n) →
+    ge-gzip-lane U32 U32 U32 n i (λ (lo : U32) → λ (r : U32) → addCarryU32 lo r) los rs
+
+-- Maximum product of any U32 step count and any U32 per-step reward fits in
+-- checked U64 without overflow: (2^32 - 1) * (2^32 - 1) = 18446744065119617025 < 2^64.
+def u64-max-u32-product-fits : evidence
+    {mulc (toU64 4294967295) (toU64 4294967295) ≡ wsome (toU64 18446744065119617025) : Opt U64} :=
+  refl
+
+def add-carry-boundary-checks : evidence
+    {addCarryU32 (toU32 4294967295) (toU32 1) ≡ toU32 1 : U32} ×
+    ({addi (toU32 4294967295) (toU32 1) ≡ toU32 0 : U32} ×
+     ({addCarryU32 (toU32 4294967294) (toU32 1) ≡ toU32 0 : U32} ×
+      ({addCarryU32 (toU32 4294967295) (toU32 4294967295) ≡ toU32 1 : U32} ×
+       ({addi (toU32 4294967295) (toU32 4294967295) ≡ toU32 4294967294 : U32} ×
+        ({updateFailU32 (toU32 7) SAFE_SENTINEL (toU32 0) ≡ toU32 7 : U32} ×
+         {updateFailU32 (toU32 9) (toU32 7) (toU32 0) ≡ toU32 7 : U32}))))) :=
+  (refl, (refl, (refl, (refl, (refl, (refl, refl))))))
