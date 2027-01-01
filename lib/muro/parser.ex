@@ -6007,8 +6007,7 @@ defmodule Muro.Parser do
   # These words end a term. They are not arguments of the term before them.
   defp term_boundary?(s) do
     word_kw?(s, "motive") or word_kw?(s, "in") or word_kw?(s, "def") or word_kw?(s, "where") or
-      word_kw?(s, "data") or word_kw?(s, "quotient") or word_kw?(s, "param") or
-      doc_clause_start?(s)
+      word_kw?(s, "data") or word_kw?(s, "param") or doc_clause_start?(s)
   end
 
   # A closer is not an operator and not an argument.

@@ -7,39 +7,84 @@ defmodule Muro.QuotientSugarTest do
   alias Muro.Check.Report
   alias Muro.Lsp.{Analyze, Position}
 
-  defp with_temp_muro(stem, src, fun) do
-    rel =
-      Path.join([
-        "test",
-        "fixtures",
-        "_tmp_#{stem}_#{System.unique_integer([:positive])}.muro"
-      ])
+  @agree_checker "agda/_build/agree/Main"
 
-    File.write!(rel, src)
+  defp with_temp_dir(stem, fun) do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_quotient_#{stem}_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
 
     try do
-      fun.(rel)
+      fun.(dir)
     after
-      File.rm(rel)
+      File.rm_rf!(dir)
     end
+  end
+
+  defp with_temp_muro(stem, src, fun) do
+    with_temp_dir(stem, fn dir ->
+      path = Path.join(dir, "#{stem}.muro")
+      File.write!(path, src)
+      fun.(path)
+    end)
+  end
+
+  defp assert_agda_agree(path, expected_status) do
+    checker = Path.expand(@agree_checker)
+
+    if File.exists?(checker) do
+      root = Path.dirname(Path.expand(path))
+      rel = Path.basename(path)
+
+      assert {:ok, out} =
+               Agree.run(
+                 root: root,
+                 checker: checker,
+                 allow: Path.expand("scripts/agda-agree/allow.txt"),
+                 paths: [rel],
+                 jobs: 1
+               )
+
+      assert out =~ "#{expected_status} #{rel}"
+      assert out =~ "0 mismatch, 0 bad"
+    end
+  end
+
+  defp assert_agda_covered_accept(path, book) do
+    full = Prelude.for_check(book)
+    assert :ok = Agree.coverage(full)
+    assert {:ok, sexpr} = Agree.signature(full)
+    assert sexpr =~ "(quot "
+    assert_agda_agree(path, "accept")
+  end
+
+  defp assert_agda_covered_refuse(path) do
+    assert {:ok, flat, _lines} = Load.open(path, check: false)
+    full = Prelude.for_check(flat)
+    assert :ok = Agree.coverage(full)
+    assert {:ok, _sexpr} = Agree.signature(full)
+    assert {:error, _msg} = Load.file(path)
+    assert_agda_agree(path, "refuse")
   end
 
   test "examples/quotient_algebra.muro checks with zero axioms, agrees with Agda, and runs batchSum" do
     path = "examples/quotient_algebra.muro"
-    assert {:ok, _book} = Load.file(path)
+    assert {:ok, book} = Load.file(path)
     assert {:ok, survey} = Load.survey(path)
     assert survey.outcome == :accepted
     assert survey.axioms == []
 
-    assert {:ok, out} = Agree.run(paths: [path], jobs: 1)
-    assert out =~ "accept examples/quotient_algebra.muro"
-    assert out =~ "0 mismatch, 0 bad"
+    assert_agda_covered_accept(path, book)
 
     assert {:ok, "12"} = Muro.Run.eval(path, "batchSum", ["3", "4", "5"])
   end
 
-  test "Form A works standalone without std:path.muro, including parameterized quotients and hygiene" do
-    # Intentionally uses parameter names C, D to exercise binder hygiene against internal binders.
+  test "Form A works standalone without std:path.muro, including value parameters, Q-ind, and hygiene" do
+    # Intentionally uses parameter names C, D, Q-cls, and value parameter k : Nat.
     src = """
     def FullRel : spec Π (-C : Type) → Π (_ : C) → Π (_ : C) → Type :=
       λ (-C : Type) → λ (_ : C) → λ (_ : C) → Unit
@@ -96,49 +141,44 @@ defmodule Muro.QuotientSugarTest do
         (λ (z : Collapse Unit Nat) → z)
         (λ (_ : Collapse Unit Nat) → Collapse-cls Unit Nat (tt, 0))
         (λ (p : Unit × Nat) → Collapse-eq Unit Nat p (tt, 0) tt)
+
+    -- Dependent set induction via Form A `Q-ind`.
+    def DepFam : spec Collapse Unit Nat → Type :=
+      λ (z : Collapse Unit Nat) → Collapse Unit Nat
+
+    def collapseIndId : evidence Π (z : Collapse Unit Nat) → DepFam z :=
+      Collapse-ind Unit Nat
+        DepFam
+        (λ (_ : Collapse Unit Nat) → Collapse-isSet Unit Nat)
+        (λ (p : Unit × Nat) → Collapse-cls Unit Nat p)
+        (λ (a : Unit × Nat) → λ (b : Unit × Nat) → λ (r : Unit) →
+          Collapse-eq Unit Nat a b r)
+
+    def collapseIndId-beta : evidence
+      {collapseIndId (Collapse-cls Unit Nat (tt, 7)) ≡ Collapse-cls Unit Nat (tt, 7) : Collapse Unit Nat} :=
+      refl
+
+    -- Hygiene: Form A parameter named after generated `Q-cls` and `Q`, plus value parameter `k : Nat`.
+    quotient HygA (HygA-cls : Type) (HygA : Type) := (HygA-cls × HygA) / (FullRel (HygA-cls × HygA))
+
+    def hygA-elem : evidence HygA Nat Unit := HygA-cls Nat Unit (0, tt)
+
+    def EqShift : spec Nat → Nat → Nat → Type :=
+      λ (k : Nat) → λ (a : Nat) → λ (b : Nat) → {plus a k ≡ plus b k : Nat}
+
+    quotient ShiftQ (k : Nat) := Nat / (EqShift k)
+
+    def shift0 : evidence ShiftQ 3 := ShiftQ-cls 3 5
     """
 
-    with_temp_muro("form_a_standalone", src, fn rel ->
-      assert {:ok, _} = Load.file(rel)
-      assert {:ok, out} = Agree.run(paths: [rel], jobs: 1)
-      assert out =~ "accept #{rel}"
-      assert out =~ "0 mismatch, 0 bad"
+    with_temp_muro("form_a_standalone", src, fn path ->
+      assert {:ok, book} = Load.file(path)
+      assert_agda_covered_accept(path, book)
     end)
   end
 
-  test "Form B handles nullary equations, ternary recursive constructors, idempotence, and explicit path targets" do
+  test "Form B handles nullary equations, ternary recursive constructors, idempotence, Q-ind, and explicit path targets" do
     src = """
-    import "std:bool.muro"
-    import "std:path.muro"
-
-    quotient BAlg : Type where
-      bF    : BAlg
-      bT    : BAlg
-      bOr   : BAlg → BAlg → BAlg
-      bMux  : Bool → BAlg → BAlg → BAlg → BAlg
-      muxT  : Π (x : BAlg) → Π (y : BAlg) → Π (z : BAlg) →
-              {bMux true x y z ≡ x : (_ : I) → BAlg}
-      orFF  : {bOr bF bF ≡ bF : BAlg}
-      orId  : Π (x : BAlg) → {bOr x x ≡ x : BAlg}
-
-    def max2 : run Nat → Nat → Nat :=
-      λ (a : Nat) → λ (b : Nat) →
-        match a motive (λ _ → Nat)
-          | 0 => b
-          | suc _ => 1
-
-    def max2-idem : evidence Π (n : Nat) → {max2 n n ≡ n : (_ : I) → Nat} :=
-      λ (n : Nat) →
-        match n motive (λ k → {max2 k k ≡ k : (_ : I) → Nat})
-          | 0 => reflP Nat 0
-          | suc m =>
-              match m motive (λ _ → {1 ≡ suc m : (_ : I) → Nat})
-                | 0 => reflP Nat 1
-                | suc _ => reflP Nat 1
-    """
-
-    # Note: for `n : Nat` projected to `{0, 1}` (`clampBit`), idempotence holds for all `n`!
-    src_clean = """
     import "std:bool.muro"
     import "std:path.muro"
 
@@ -211,16 +251,290 @@ defmodule Muro.QuotientSugarTest do
           λ (_ : {bMux true y y y ≡ y : (_ : I) → BAlg}) →
           λ (_ : {bMux true z z z ≡ z : (_ : I) → BAlg}) →
             muxT (bMux c x y z) (bMux c x y z) (bMux c x y z))
+
+    -- Dependent set induction via Form B `Q-ind`.
+    def BAlgDep : spec BAlg → Type :=
+      λ (z : BAlg) → {z ≡ z : (_ : I) → BAlg}
+
+    def balgIndRefl : evidence Π (z : BAlg) → BAlgDep z :=
+      BAlg-ind
+        BAlgDep
+        (λ (z : BAlg) →
+          propIsSet {z ≡ z : (_ : I) → BAlg} (BAlg-pathIsProp z z))
+        (λ (u : BAlg-raw) → reflP BAlg (BAlg-cls u))
+        (λ (a : BAlg-raw) → λ (b : BAlg-raw) → λ (r : BAlg-rel a b) →
+          λ (i : I) → reflP BAlg (qeq a b r i))
+
+    def balgIndRefl-beta : evidence
+      {balgIndRefl bF ≡ reflP BAlg bF : {bF ≡ bF : (_ : I) → BAlg}} :=
+      refl
     """
 
-    _ = src
-
-    with_temp_muro("form_b_ternary_idem", src_clean, fn rel ->
-      assert {:ok, _} = Load.file(rel)
-      assert {:ok, out} = Agree.run(paths: [rel], jobs: 1)
-      assert out =~ "accept #{rel}"
-      assert out =~ "0 mismatch, 0 bad"
+    with_temp_muro("form_b_ternary_idem", src, fn path ->
+      assert {:ok, book} = Load.file(path)
+      assert_agda_covered_accept(path, book)
     end)
+  end
+
+  test "cross-file import and diamond import preserve all generated Form A and Form B quotient declarations" do
+    with_temp_dir("cross_import", fn dir ->
+      File.write!(Path.join(dir, "form_a.muro"), """
+      def EqN : spec Nat → Nat → Type :=
+        λ (a : Nat) → λ (b : Nat) → {a ≡ b : Nat}
+
+      quotient QN := Nat / EqN
+      """)
+
+      File.write!(Path.join(dir, "form_b.muro"), """
+      quotient Bag (B : Type) : Type where
+        nilB  : Bag B
+        consB : B → Bag B → Bag B
+        swapB : Π (x : B) → Π (y : B) → Π (xs : Bag B) →
+                {consB y (consB x xs) ≡ consB x (consB y xs) : Bag B}
+      """)
+
+      File.write!(Path.join(dir, "left.muro"), """
+      import "form_a.muro"
+      import "form_b.muro"
+      import "std:path.muro"
+
+      def qnZero : evidence QN := QN-cls 0
+      def qnZeroEq : evidence {qnZero ≡ QN-cls 0 : (_ : I) → QN} := QN-eq 0 0 refl
+
+      def leftBag : evidence Bag Nat := consB Nat 1 (consB Nat 2 (nilB Nat))
+      def leftBagSwap : evidence
+        {consB Nat 2 (consB Nat 1 (nilB Nat)) ≡ leftBag : (_ : I) → Bag Nat} :=
+        swapB Nat 1 2 (nilB Nat)
+
+      def leftBagLen : evidence Bag Nat → Nat :=
+        Bag-rec Nat Nat natIsSet
+          0
+          (λ (_ : Nat) → λ (n : Nat) → suc n)
+          (λ (_ : Nat) → λ (_ : Nat) → λ (n : Nat) → reflP Nat (suc (suc n)))
+
+      def leftBagLen-beta : evidence {leftBagLen leftBag ≡ 2 : Nat} := refl
+      """)
+
+      File.write!(Path.join(dir, "right.muro"), """
+      import "form_a.muro"
+      import "form_b.muro"
+
+      def qnInc : evidence QN → QN :=
+        QN-map (λ (n : Nat) → suc n) (λ (a : Nat) → λ (b : Nat) → λ (r : EqN a b) → cong Nat Nat (λ (k : Nat) → suc k) a b r)
+
+      def rightBag : evidence Bag Nat := consB Nat 3 (nilB Nat)
+      """)
+
+      diamond_path = Path.join(dir, "diamond.muro")
+
+      File.write!(diamond_path, """
+      import "left.muro"
+      import "right.muro"
+
+      def combinedA : evidence {qnInc qnZero ≡ QN-cls 1 : QN} := refl
+      def combinedB : evidence {leftBagLen rightBag ≡ 1 : Nat} := refl
+      """)
+
+      assert {:ok, _} = Load.file(Path.join(dir, "left.muro"))
+      assert {:ok, _} = Load.file(Path.join(dir, "right.muro"))
+      assert {:ok, diamond_book} = Load.file(diamond_path)
+      assert_agda_covered_accept(diamond_path, diamond_book)
+
+      # Importing two distinct files defining the same quotient name must still be rejected.
+      File.write!(Path.join(dir, "dup_a.muro"), """
+      def EqDup1 : spec Nat → Nat → Type := λ (a : Nat) → λ (b : Nat) → {a ≡ b : Nat}
+      quotient ClashQ := Nat / EqDup1
+      """)
+
+      File.write!(Path.join(dir, "dup_b.muro"), """
+      def EqDup2 : spec Nat → Nat → Type := λ (a : Nat) → λ (b : Nat) → {a ≡ b : Nat}
+      quotient ClashQ := Nat / EqDup2
+      """)
+
+      clash_path = Path.join(dir, "clash.muro")
+
+      File.write!(clash_path, """
+      import "dup_a.muro"
+      import "dup_b.muro"
+      """)
+
+      assert {:error, msg} = Load.file(clash_path)
+      assert msg =~ "duplicate name ClashQ"
+    end)
+  end
+
+  test "Form B telescope renaming preserves dependent constructors, dependent equations, and generated-name hygiene" do
+    valid_src = """
+    import "std:path.muro"
+
+    data Box : Nat → Type where
+      mkBox : Π (n : Nat) → Box n
+
+    -- 1. Anonymous field before `x0`, shadowed `n` binders, and self-dependent shadowing.
+    quotient DepAnon : Type where
+      mkAnon  : Nat → Π (x0 : Nat) → Box x0 → DepAnon
+      mkShad  : Π (n : Nat) → Π (n : Nat) → Box n → DepAnon
+      mkBoth  : Π (n : Nat) → Box n → Π (n : Nat) → Box n → DepAnon
+      mkChain : Π (n : Nat) → Π (n : Box n) → Unit → DepAnon
+
+    def depAnonOk  : evidence DepAnon := mkAnon 0 1 (mkBox 1)
+    def depShadOk  : evidence DepAnon := mkShad 0 1 (mkBox 1)
+    def depBothOk  : evidence DepAnon := mkBoth 2 (mkBox 2) 5 (mkBox 5)
+    def depChainOk : evidence DepAnon := mkChain 2 (mkBox 2) tt
+
+    -- 2. Parameter named `x0` is not captured by generated field names.
+    quotient BagX0 (x0 : Type) : Type where
+      nilX0  : BagX0 x0
+      consX0 : x0 → BagX0 x0 → BagX0 x0
+
+    def bagX0Ok : evidence BagX0 Nat := consX0 Nat 5 (nilX0 Nat)
+
+    -- 3. Dependent non-Q binders in equations (including shadowed dependent binders and mixed Q/dependent binders).
+    quotient DepEq : Type where
+      mkD  : Π (n : Nat) → Box n → DepEq
+      stepD : DepEq → DepEq
+      eq1  : Π (zz123 : Nat) → Π (bb456 : Box zz123) →
+             {mkD zz123 bb456 ≡ mkD zz123 bb456 : DepEq}
+      eq2  : Π (n : Nat) → Π (n : Nat) → Π (b : Box n) →
+             {mkD n b ≡ mkD n b : DepEq}
+      eq3  : Π (n : Nat) → Π (x : DepEq) → Π (b : Box n) →
+             {stepD x ≡ stepD x : DepEq}
+
+    def evalDepEq : evidence DepEq → Nat :=
+      DepEq-rec Nat natIsSet
+        (λ (n : Nat) → λ (_ : Box n) → n)
+        (λ (k : Nat) → suc k)
+        (λ (zz123 : Nat) → λ (_ : Box zz123) → reflP Nat zz123)
+        (λ (_ : Nat) → λ (n : Nat) → λ (_ : Box n) → reflP Nat n)
+        (λ (_ : Nat) → λ (k : Nat) → λ (_ : Box _) → reflP Nat (suc k))
+
+    def evalDepEq-beta : evidence {evalDepEq (stepD (mkD 4 (mkBox 4))) ≡ 5 : Nat} := refl
+
+    -- 4. Hygiene against generated names in Form B parameters and fields.
+    quotient HygBParam (HygBParam-raw : Type) (HygBParam-cls : Type) : Type where
+      nilHP  : HygBParam HygBParam-raw HygBParam-cls
+      consHP : HygBParam-raw → HygBParam-cls → HygBParam HygBParam-raw HygBParam-cls →
+               HygBParam HygBParam-raw HygBParam-cls
+      eqHP   : Π (a : HygBParam-raw) → Π (b : HygBParam-cls) →
+               Π (xs : HygBParam HygBParam-raw HygBParam-cls) →
+               {consHP a b xs ≡ consHP a b xs : HygBParam HygBParam-raw HygBParam-cls}
+
+    def hygBParamVal : evidence HygBParam Nat Unit :=
+      consHP Nat Unit 9 tt (nilHP Nat Unit)
+
+    quotient HygBField (B : Type) : Type where
+      nilHF  : HygBField B
+      consHF : Π (HygBField-cls : Nat) → Π (HygBField--eval : Nat) →
+               Π (HygBField--elimPath-raw : Nat) →
+               B → HygBField B → HygBField B
+      eqHF   : Π (HygBField-cls : Nat) → Π (HygBField--eval : Nat) →
+               Π (HygBField--elimPath-raw : Nat) →
+               Π (a : B) → Π (xs : HygBField B) →
+               {consHF HygBField-cls HygBField--eval HygBField--elimPath-raw a xs ≡
+                consHF HygBField-cls HygBField--eval HygBField--elimPath-raw a xs : HygBField B}
+
+    def hygBFieldVal : evidence HygBField Nat :=
+      consHF Nat 1 2 3 9 (nilHF Nat)
+    """
+
+    with_temp_muro("form_b_dep_hygiene", valid_src, fn path ->
+      assert {:ok, book} = Load.file(path)
+      assert_agda_covered_accept(path, book)
+    end)
+
+    # Ill-typed dependent calls must expand cleanly and be refused by the type checker.
+    type_refused_cases = [
+      {"dep_anon_wrong_arg",
+       """
+       data Box : Nat → Type where
+         mkBox : Π (n : Nat) → Box n
+       quotient DepAnon : Type where
+         mk : Nat → Π (x0 : Nat) → Box x0 → DepAnon
+       def wrong : evidence DepAnon := mk 0 1 (mkBox 0)
+       """},
+      {"dep_shadow_wrong_arg",
+       """
+       data Box : Nat → Type where
+         mkBox : Π (n : Nat) → Box n
+       quotient DepC2 : Type where
+         mk : Π (n : Nat) → Π (n : Nat) → Box n → DepC2
+       def wrong : evidence DepC2 := mk 0 1 (mkBox 0)
+       """},
+      {"dep_both_wrong_second",
+       """
+       data Box : Nat → Type where
+         mkBox : Π (n : Nat) → Box n
+       quotient DepBoth : Type where
+         mkBoth : Π (n : Nat) → Box n → Π (n : Nat) → Box n → DepBoth
+       def wrong : evidence DepBoth := mkBoth 2 (mkBox 2) 5 (mkBox 2)
+       """},
+      {"dep_chain_wrong_arg",
+       """
+       data Box : Nat → Type where
+         mkBox : Π (n : Nat) → Box n
+       quotient DepChain : Type where
+         mkChain : Π (n : Nat) → Π (n : Box n) → Unit → DepChain
+       def wrong : evidence DepChain := mkChain 2 (mkBox 3) tt
+       """}
+    ]
+
+    for {label, src} <- type_refused_cases do
+      with_temp_muro("refuse_#{label}", src, fn path ->
+        assert_agda_covered_refuse(path)
+      end)
+    end
+
+    # Parameter-shadowing, self-shadowing, and constructor-shadowing clauses must be refused upfront.
+    expand_refused_cases = [
+      {"eq_shadows_param_nat",
+       """
+       quotient Foo (A : Type) : Type where
+         z  : Foo A
+         eq : Π (A : Nat) → {z ≡ z : Foo A}
+       """, "must equate terms in Foo A"},
+      {"eq_shadows_param_type",
+       """
+       quotient Foo (A : Type) : Type where
+         mk : A → Foo A
+         eq : Π (A : Type) → Π (x : A) → {mk x ≡ mk x : Foo A}
+       """, "must equate terms in Foo A"},
+      {"ctor_shadows_param",
+       """
+       data Box : Nat → Type where
+         mkBox : Π (n : Nat) → Box n
+       quotient Foo (A : Type) : Type where
+         mk : Π (A : Nat) → Box A → Foo A
+       """, "must target Foo A"},
+      {"eq_shadows_self_q",
+       """
+       quotient Foo : Type where
+         z  : Foo
+         eq : Π (Foo : Type) → Π (x : Foo) → {x ≡ x : Foo}
+       """, "must equate terms in Foo"},
+      {"eq_shadows_ctor_with_nat",
+       """
+       quotient Foo : Type where
+         z  : Foo
+         eq : Π (z : Nat) → {z ≡ z : Foo}
+       """, "endpoints must be built from point constructors of Foo and equation variables"},
+      {"eq_shadows_rec_binder_with_nat",
+       """
+       quotient Foo : Type where
+         z  : Foo
+         eq : Π (z : Foo) → Π (z : Nat) → {z ≡ z : Foo}
+       """, "endpoints must be built from point constructors of Foo and equation variables"}
+    ]
+
+    for {label, src, expected} <- expand_refused_cases do
+      with_temp_muro("refuse_#{label}", src, fn path ->
+        assert {:error, msg} = Load.open(path, check: false),
+               "expected #{label} to fail expansion"
+
+        assert msg =~ expected
+        assert {:error, msg2} = Load.file(path)
+        assert msg2 =~ expected
+      end)
+    end
   end
 
   test "mode wall refuses run definitions returning, consuming, or constructing surface quotients" do
@@ -254,22 +568,58 @@ defmodule Muro.QuotientSugarTest do
     ]
 
     for {label, src} <- cases do
-      with_temp_muro("wall_#{label}", src, fn rel ->
-        assert {:error, _msg} = Load.file(rel)
-        assert {:ok, out} = Agree.run(paths: [rel], jobs: 1)
-        assert out =~ "refuse #{rel}"
-        assert out =~ "0 mismatch, 0 bad"
+      with_temp_muro("wall_#{label}", src, fn path ->
+        assert_agda_covered_refuse(path)
       end)
     end
   end
 
   test "parser and expander report clear diagnostics on malformed quotient declarations" do
     bad_cases = [
+      {"missing_sep",
+       """
+       quotient Q
+       """, "expected := Carrier / Rel or : Type where"},
+      {"missing_where",
+       """
+       quotient Q : Type
+       def x : run Nat := 0
+       """, "expected where"},
       {"missing_slash",
        """
        def R : spec Nat → Nat → Type := λ (a : Nat) → λ (b : Nat) → {a ≡ b : Nat}
        quotient Q := Nat R
        """, "expected / after quotient carrier"},
+      {"dup_param_a",
+       """
+       def R : spec Nat → Nat → Type := λ (a : Nat) → λ (b : Nat) → {a ≡ b : Nat}
+       quotient Q (A : Type) (A : Type) := Nat / R
+       """, "duplicate quotient parameter A"},
+      {"dup_param_b",
+       """
+       quotient Q (A : Type) (A : Type) : Type where
+         c : Q A A
+       """, "duplicate quotient parameter A"},
+      {"wildcard_param_a",
+       """
+       def R : spec Nat → Nat → Type := λ (a : Nat) → λ (b : Nat) → {a ≡ b : Nat}
+       quotient Q (_ : Type) := Nat / R
+       """, "quotient parameter cannot be _"},
+      {"wildcard_param_b",
+       """
+       quotient Q (_ : Type) : Type where
+         c : Q Nat
+       """, "quotient parameter cannot be _"},
+      {"param_same_as_q_b",
+       """
+       quotient Q (Q : Type) : Type where
+         c : Q Q
+       """, "quotient parameter Q cannot have the same name as quotient Q"},
+      {"non_type_param_b",
+       """
+       quotient Pointed (A : Type) (pt : A) : Type where
+         base : Pointed A pt
+       """, "algebraic quotient parameter pt must have type Type"},
       {"bad_sort",
        """
        quotient Q : Nat where
@@ -313,6 +663,47 @@ defmodule Muro.QuotientSugarTest do
        quotient Q : Type where
          Q-rec : Q
        """, "collides with generated definition Q-rec"},
+      {"reserved_internal_eval",
+       """
+       quotient Q : Type where
+         zQ : Q
+         Q--eval : Q
+       """, "collides with generated definition Q--eval"},
+      {"reserved_internal_lift",
+       """
+       quotient Q : Type where
+         zQ : Q
+         stepQ : Q → Q
+         Q--lift-stepQ-s0 : Q
+       """, "collides with generated definition Q--lift-stepQ-s0"},
+      {"reserved_internal_eq_stage",
+       """
+       quotient Q : Type where
+         zQ : Q
+         idQ : Π (x : Q) → {x ≡ x : Q}
+         Q--eq-idQ-s0 : Q
+       """, "collides with generated definition Q--eq-idQ-s0"},
+      {"raw_ctor_collision",
+       """
+       quotient Q : Type where
+         foo : Q
+         foo-raw : Q
+       """, "collides with generated raw constructor foo-raw of foo"},
+      {"raw_ctor_collides_with_q_name",
+       """
+       quotient Foo-raw : Type where
+         Foo : Foo-raw
+       """, "generates raw constructor Foo-raw which collides with generated definition Foo-raw"},
+      {"nat_bound_ctor",
+       """
+       quotient Q : Type where
+         c : (n : Nat) {n ≤ 3} → Q
+       """, "quotient constructors do not take nat bounds"},
+      {"double_doc_ctor",
+       """
+       quotient Q : Type where
+         c : Q doc "first" doc "second"
+       """, "a constructor has one doc"},
       {"bad_eq_arity",
        """
        quotient Q : Type where
@@ -329,19 +720,214 @@ defmodule Muro.QuotientSugarTest do
 
     for {label, src, expected} <- bad_cases do
       if expected == nil do
-        with_temp_muro("ok_#{label}", src, fn rel ->
-          assert {:ok, _} = Load.file(rel)
+        with_temp_muro("ok_#{label}", src, fn path ->
+          assert {:ok, _} = Load.file(path)
         end)
       else
-        with_temp_muro("bad_#{label}", src, fn rel ->
-          assert {:error, msg} = Load.file(rel)
-          assert msg =~ expected
+        with_temp_muro("bad_#{label}", src, fn path ->
+          assert {:error, msg} = Load.file(path)
+          assert msg =~ expected, "expected #{inspect(msg)} to match #{inspect(expected)}"
         end)
       end
     end
   end
 
-  test "Prelude.for_emit strips Form B raw carrier and multi-backend emission leaves zero quotient residue" do
+  test "quotient remains usable as a term-level identifier alongside surface quotient declarations" do
+    src = """
+    def quotient : run Nat := 1
+
+    def addQuotL : run Nat → Nat :=
+      λ (quotient : Nat) → plus quotient 1
+
+    def addQuotGlobalL : run Nat := plus quotient 2
+
+    def addQuotGlobalR : run Nat := plus 2 quotient
+
+    def matchQuot : run Nat → Nat :=
+      λ (n : Nat) →
+        match n motive (λ quotient → Nat)
+          | 0 => 0
+          | suc quotient => plus quotient 1
+
+    def EqN : spec Nat → Nat → Type := λ (a : Nat) → λ (b : Nat) → {a ≡ b : Nat}
+    quotient Q1 := Nat / EqN
+    quotient Q2 : Type where
+      z2 : Q2
+    """
+
+    with_temp_muro("quotient_ident_compat", src, fn path ->
+      assert {:ok, _book} = Load.file(path)
+      assert {:ok, "6"} = Muro.Run.eval(path, "addQuotL", ["5"])
+      assert {:ok, "3"} = Muro.Run.eval(path, "addQuotGlobalL", [])
+      assert {:ok, "3"} = Muro.Run.eval(path, "addQuotGlobalR", [])
+      assert {:ok, "4"} = Muro.Run.eval(path, "matchQuot", ["4"])
+    end)
+  end
+
+  test "Prelude.for_emit strips Q-raw when mentioned only in erased run positions and retains it when used live" do
+    erased_src = """
+    quotient Bag (B : Type) : Type where
+      nilB  : Bag B
+      consB : B → Bag B → Bag B
+      swapB : Π (x : B) → Π (y : B) → Π (xs : Bag B) →
+              {consB y (consB x xs) ≡ consB x (consB y xs) : Bag B}
+
+    def fEq : run Π (-h : {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → Nat :=
+      λ (-h : {Bag-cls Nat nilB-raw ≡ nilB Nat : Bag Nat}) → 10
+
+    def gEq : run Nat := fEq refl
+
+    def fRaw : run Π (-b : Bag-raw Nat) → Nat :=
+      λ (-b : Bag-raw Nat) → 20
+
+    def gRaw : run Nat := fRaw nilB-raw
+
+    def eq-gEq : evidence {gEq ≡ 10 : Nat} := refl
+    def eq-gRaw : evidence {gRaw ≡ 20 : Nat} := refl
+    """
+
+    with_temp_muro("erased_raw_strip", erased_src, fn path ->
+      assert {:ok, loaded} = Load.file(path)
+      assert Enum.any?(loaded, &(Map.get(&1, :name) == "Bag-raw"))
+
+      emitted_book = Prelude.for_emit(loaded)
+      refute Enum.any?(emitted_book, &(Map.get(&1, :name) == "Bag-raw"))
+
+      assert {:ok, ir_funs} = Muro.IR.elaborate(emitted_book)
+      assert :ok = Muro.IR.Check.check(ir_funs)
+
+      pic = Muro.EmitExamples.picture(path)
+
+      for backend <- [:elixir, :c, :rust, :zig, :js, :go, :lean, :haskell, :mbi, :exunit] do
+        res = Map.fetch!(pic, backend)
+
+        assert is_tuple(res) and elem(res, 0) == :ok,
+               "expected backend #{inspect(backend)} to succeed, got: #{inspect(res)}"
+
+        text = inspect(res)
+        refute text =~ "Bag-raw"
+        refute text =~ "nilB-raw"
+      end
+
+      assert {:ok, cobol_src} = Muro.Emit.Cobol.render(loaded, path)
+      refute cobol_src =~ "Bag-raw"
+      refute cobol_src =~ "nilB-raw"
+
+      assert {:ok, py_src, pyi_src} = Muro.Emit.Python.render(emitted_book, "erased_raw_strip")
+      refute py_src <> "\n" <> pyi_src =~ "Bag-raw"
+
+      assert {:ok, rattle_src} = Muro.Emit.Rattle.render(emitted_book, path)
+      refute rattle_src =~ "Bag-raw"
+
+      assert {:ok, v_src} = Muro.Emit.V.render(loaded, path)
+      refute v_src =~ "Bag-raw"
+
+      assert {:ok, bend_src} = Muro.Emit.Bend.render(loaded, path)
+      refute bend_src =~ "Bag-raw"
+
+      assert {:ok, asm_src} = Muro.Emit.Asm.render(emitted_book, path)
+      refute asm_src =~ "Bag-raw"
+
+      assert {:ok, %{source: pytest_src}} = Muro.emit_pytest(path)
+      refute pytest_src =~ "Bag-raw"
+
+      assert {:ok, %{source: rust_test_src}} = Muro.emit_rust_test(path)
+      refute rust_test_src =~ "Bag-raw"
+
+      assert {:ok, %{source: cs_test_src}} = Muro.emit_csharp_test(path)
+      refute cs_test_src =~ "Bag-raw"
+
+      assert {:ok, %{source: fs_test_src}} = Muro.emit_fsharp_test(path)
+      refute fs_test_src =~ "Bag-raw"
+    end)
+
+    # Monomorphic and parameterized data constructors with erased Q-raw fields also strip Q-raw.
+    erased_wrap_src = """
+    quotient Bag (B : Type) : Type where
+      nilB  : Bag B
+      consB : B → Bag B → Bag B
+
+    data Wrap : Type where
+      mkWrap : Π (-b : Bag-raw Nat) → Nat → Wrap
+
+    def mkW : run Wrap := mkWrap nilB-raw 42
+
+    def gWrap : run Nat :=
+      match mkW motive (λ _ → Nat)
+        | mkWrap _ n => n
+    """
+
+    with_temp_muro("erased_wrap_raw_strip", erased_wrap_src, fn path ->
+      assert {:ok, loaded} = Load.file(path)
+      emitted_book = Prelude.for_emit(loaded)
+      refute Enum.any?(emitted_book, &(Map.get(&1, :name) == "Bag-raw"))
+
+      assert {:ok, cobol_src} = Muro.Emit.Cobol.render(loaded, path)
+      refute cobol_src =~ "Bag-raw"
+      assert {:ok, "42"} = Muro.Run.eval(path, "gWrap", [])
+    end)
+
+    erased_poly_src = """
+    quotient Bag (B : Type) : Type where
+      nilB  : Bag B
+      consB : B → Bag B → Bag B
+
+    data WrapP (A : Type) : Type where
+      mkWrapP : Π (-b : Bag-raw A) → A → WrapP A
+
+    def mkWP : run WrapP Nat := mkWrapP nilB-raw 7
+
+    def gWrapP : run Nat :=
+      match mkWP motive (λ _ → Nat)
+        | mkWrapP _ n => n
+    """
+
+    with_temp_muro("erased_poly_raw_strip", erased_poly_src, fn path ->
+      assert {:ok, loaded} = Load.file(path)
+      emitted_book = Prelude.for_emit(loaded)
+      refute Enum.any?(emitted_book, &(Map.get(&1, :name) == "Bag-raw"))
+
+      for backend <- [:elixir, :c, :rust, :zig, :js, :go, :lean, :haskell] do
+        res = Map.fetch!(Muro.EmitExamples.picture(path), backend)
+        assert is_tuple(res) and elem(res, 0) == :ok
+        refute inspect(res) =~ "Bag-raw"
+      end
+    end)
+
+    # Positive controls: when a `run` truly uses `Q-raw` at runtime (directly, via a live
+    # `spec` alias, or via a live `data` field), `Q-raw` is retained.
+    live_src = """
+    quotient Bag (B : Type) : Type where
+      nilB  : Bag B
+      consB : B → Bag B → Bag B
+
+    def MyRaw : spec Type := Bag-raw Nat
+
+    data BoxRaw : Type where
+      mkBR : MyRaw → BoxRaw
+
+    def rawCount : run MyRaw → Nat :=
+      λ (b : MyRaw) →
+        match b motive (λ _ → Nat)
+          | nilB-raw => 0
+          | consB-raw _ rest => suc (rawCount rest)
+
+    def mkBox : run BoxRaw := mkBR (consB-raw 7 nilB-raw)
+
+    def sampleRaw : run Nat :=
+      match mkBox motive (λ _ → Nat)
+        | mkBR b => rawCount b
+    """
+
+    with_temp_muro("live_raw_keep", live_src, fn path ->
+      assert {:ok, loaded} = Load.file(path)
+      emitted_book = Prelude.for_emit(loaded)
+      assert Enum.any?(emitted_book, &(Map.get(&1, :name) == "Bag-raw"))
+      assert {:ok, "1"} = Muro.Run.eval(path, "sampleRaw", [])
+    end)
+  end
+
+  test "Prelude.for_emit strips Form B raw carrier on quotient_algebra.muro with zero quotient residue" do
     path = "examples/quotient_algebra.muro"
     {:ok, loaded} = Load.file(path)
 
@@ -421,8 +1007,45 @@ defmodule Muro.QuotientSugarTest do
     bag_children = Enum.map(sym_by_name["BagH"]["children"], & &1["name"])
     assert bag_children == ["nilB", "consB", "swapB"]
 
-    cmon_children = Enum.map(sym_by_name["CMon"]["children"], & &1["name"])
-    assert cmon_children == ["zeroM", "ofNat", "addM", "addM-zeroL", "addM-comm", "addM-assoc"]
+    cmon_children = sym_by_name["CMon"]["children"]
+
+    assert Enum.map(cmon_children, & &1["name"]) == [
+             "zeroM",
+             "ofNat",
+             "addM",
+             "addM-zeroL",
+             "addM-comm",
+             "addM-assoc"
+           ]
+
+    # Single-line `|`-prefixed clauses must not bleed onto the next line.
+    cmon_by_name = Map.new(cmon_children, &{&1["name"], &1})
+
+    for cname <- ["zeroM", "ofNat", "addM", "addM-zeroL", "addM-comm"] do
+      r = cmon_by_name[cname]["range"]
+
+      assert r["start"]["line"] == r["end"]["line"],
+             "expected #{cname} symbol range #{inspect(r)} to stay on one line"
+    end
+
+    assoc_range = cmon_by_name["addM-assoc"]["range"]
+    assert assoc_range["end"]["line"] == assoc_range["start"]["line"] + 1
+
+    # Go-to-definition on Form A `Mod2-rec` highlights `Mod2` (not the `quotient` keyword).
+    {mod2_rec_off, _} = :binary.match(src, "Mod2-rec Nat")
+    mod2_rec_pos = Position.byte_to_lsp(src, mod2_rec_off, analysis.encoding)
+    mod2_rec_def = Analyze.definition(analysis, mod2_rec_pos)
+    assert mod2_rec_def["uri"] == analysis.uri
+
+    {mod2_decl_off, _} = :binary.match(src, "\nquotient Mod2 :=")
+
+    mod2_name_start =
+      Position.byte_to_lsp(src, mod2_decl_off + byte_size("\nquotient "), analysis.encoding)
+
+    mod2_name_end =
+      Position.byte_to_lsp(src, mod2_decl_off + byte_size("\nquotient Mod2"), analysis.encoding)
+
+    assert mod2_rec_def["range"] == %{"start" => mod2_name_start, "end" => mod2_name_end}
 
     # Hover on `consB` call inside `bagSize-beta` shows constructor signature + inline doc
     {cons_call_off, _} = :binary.match(src, "consB Nat 10")

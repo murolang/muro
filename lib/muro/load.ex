@@ -744,7 +744,10 @@ defmodule Muro.Load do
   end
 
   # A file reached by two imports brings the same entries twice.
-  defp origin(d), do: {Map.get(d, :file), Map.get(d, :loc)}
+  # Surface desugaring (such as `quotient`) emits multiple declarations
+  # sharing one source `{file, loc}`, so include `kind` and `name`.
+  defp origin(d),
+    do: {Map.get(d, :file), Map.get(d, :loc), Map.get(d, :kind, :def), Map.get(d, :name)}
 
   # One import stays on this process. Two or more run at the same time.
   # `ordered: true` joins their books in the order the imports are

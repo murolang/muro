@@ -175,7 +175,7 @@ defmodule Muro.Lsp.Analyze do
          enc
        )
        when is_list(ctors) do
-    ctor_spans(ctors, src, {a, b})
+    quotient_ctor_spans(ctors, src, {a, b})
     |> Enum.map(fn {ctor, full_span, name_span} ->
       {ca, cb} = clamp_span(full_span, {a, b})
       range = Position.byte_range_to_lsp(src, ca, cb, enc)
@@ -1389,6 +1389,13 @@ defmodule Muro.Lsp.Analyze do
 
   # -- Simple type helpers for pattern binders -------------------------------
 
+  defp infer_simple_type({:def, name}, _env, analysis) do
+    case find_decl_or_ctor(analysis.all_decls, name) do
+      {:decl, %{type: ty}} -> ty
+      _ -> nil
+    end
+  end
+
   defp infer_simple_type({:var, name}, env, analysis) do
     case find_binder(env, name) do
       %{type_named: ty} when not is_nil(ty) ->
@@ -1595,6 +1602,24 @@ defmodule Muro.Lsp.Analyze do
   end
 
   defp leading_keyword_count(_, _, _), do: 1
+
+  defp quotient_ctor_spans(ctors, src, {a, b}) do
+    if Enum.all?(ctors, &match?(%{extent: {_, _}, loc: {_, _}}, &1)) do
+      Enum.map(ctors, fn %{name: name, loc: {line, col}, extent: ext} = ctor ->
+        full_span = Position.trimmed_extent(src, ext)
+
+        name_span =
+          case Print.pos_to_byte(src, line, col) do
+            ns when is_integer(ns) -> {ns, ns + byte_size(name)}
+            _ -> full_span
+          end
+
+        {ctor, full_span, name_span}
+      end)
+    else
+      ctor_spans(ctors, src, {a, b})
+    end
+  end
 
   defp ctor_spans(ctors, src, {a, b}) do
     slice = binary_part(src, a, max(b - a, 0))
