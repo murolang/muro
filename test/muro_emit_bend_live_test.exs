@@ -118,6 +118,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/path_quot_bag.muro" => "bend: unsupported non-Data type argument in popMin",
     "examples/ping.muro" => "bend: session in ping",
     "examples/prefix.muro" => "bend: session in ack",
+    "examples/real_hybrid.muro" => "bend: affine p used more than once in iNorm",
     "examples/real_proj.muro" => "bend: unsupported F32 in hold",
     "examples/ramanujan.muro" => "bend: unsupported F32 in hold",
     "examples/real_proj_nx.muro" => "bend: unsupported tensor in addF",

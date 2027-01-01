@@ -128,7 +128,7 @@ defmodule Muro.StdCliffordTest do
     assert apply(mod, :mvGradeInv, [apply(mod, :mvGradeInv, [m1])]) == m1
   end
 
-  test "examples/clifford.muro checks with zero axioms and emits across CPU and proof backends" do
+  test "examples/clifford.muro checks with zero axioms and evaluates emitted Elixir" do
     assert Muro.check_file("examples/clifford.muro") == :ok
     assert Muro.Check.axiom_lines() == []
 
@@ -142,28 +142,39 @@ defmodule Muro.StdCliffordTest do
              {:vec3, {:rat, 3, 0, 0}, {:rat, 4, 0, 0}, {:rat, 0, 0, 0}}
            ]) ==
              {:rat, 25, 0, 0}
+  end
 
-    dir = tmp()
-    copy = Path.join(dir, "clifford.muro")
-    File.cp!("examples/clifford.muro", copy)
-
+  test "examples/clifford.muro emits C and Rust" do
+    copy = copy_clifford_example()
     assert {:ok, [h, c]} = Muro.emit_c(copy, nif: false)
     assert File.regular?(h) and File.regular?(c)
     assert {:ok, [rs]} = Muro.emit_rust(copy)
     assert File.regular?(rs)
+  end
+
+  test "examples/clifford.muro emits Zig and Go" do
+    copy = copy_clifford_example()
     assert {:ok, [zig]} = Muro.emit_zig(copy)
     assert File.regular?(zig)
     assert {:ok, [go]} = Muro.emit_go(copy)
     assert File.regular?(go)
+  end
+
+  test "examples/clifford.muro emits Lean and Haskell" do
+    copy = copy_clifford_example()
     assert {:ok, [lean]} = Muro.emit_lean(copy)
     assert File.regular?(lean)
     assert {:ok, [hs]} = Muro.emit_haskell(copy)
     assert File.regular?(hs)
+  end
+
+  test "examples/clifford.muro emits JavaScript and Python" do
+    copy = copy_clifford_example()
     assert {:ok, _} = Muro.emit_js(copy)
     assert {:ok, _} = Muro.emit_python(copy)
   end
 
-  test "examples/clifford_wgsl.muro checks with zero axioms and emits all 8 WGSL compute kernels" do
+  test "examples/clifford_wgsl.muro checks with zero axioms and renders all 8 WGSL compute kernels" do
     assert Muro.check_file("examples/clifford_wgsl.muro") == :ok
     assert Muro.Check.axiom_lines() == []
 
@@ -180,7 +191,9 @@ defmodule Muro.StdCliffordTest do
     assert text =~ "bitcast<f32>(params.s_b7)"
     assert text =~ "select("
     refute text =~ "unsafe"
+  end
 
+  test "examples/clifford_wgsl.muro scaffolds a WGSL wgpu crate with all 8 kernels" do
     dir = tmp()
     assert {:ok, paths} = Muro.emit_wgsl("examples/clifford_wgsl.muro", out: dir)
     assert File.regular?(Path.join(dir, "Cargo.toml"))
@@ -223,6 +236,13 @@ defmodule Muro.StdCliffordTest do
     b1 = Bitwise.band(Bitwise.bsr(b, 1), 1)
     b0 = Bitwise.band(b, 1)
     a2 * b1 + a2 * b0 + a1 * b0
+  end
+
+  defp copy_clifford_example do
+    dir = tmp()
+    copy = Path.join(dir, "clifford.muro")
+    File.cp!("examples/clifford.muro", copy)
+    copy
   end
 
   defp tmp do

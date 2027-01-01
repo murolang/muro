@@ -2,25 +2,25 @@
 title: Library
 slug: library
 order: 16
-summary: The ordinary library, imported as std:. Bool, excluded middle, formally proved Cl(3,0) Clifford algebra, branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and function extensionality, a proved priority queue, a binary successor, and unsigned word arithmetic.
+summary: The ordinary library, imported as std:. Bool, excluded middle, formally proved Cl(3,0) Clifford algebra, branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and walled set-quotients, a proved priority queue, computable Cauchy reals and dyadic/real quotients, classical reals with completeness and an erased bridge, a binary successor, and unsigned word arithmetic.
 ---
 
 # Library
 
-In brief: fourteen ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
+In brief: sixteen ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
 
 ```
 import "std:list.muro"
 ```
 
-The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `clifford.muro`, `ct.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `path.muro`, `pq.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
+The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `clifford.muro`, `ct.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `path.muro`, `pq.muro`, `real-class.muro`, `real-comp.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
 
 ```
 unknown standard library book "nope.muro"
-available books: bool.muro, classical.muro, clifford.muro, ct.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, path.muro, pq.muro, suc_bin.muro, word.muro
+available books: bool.muro, classical.muro, clifford.muro, ct.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, path.muro, pq.muro, real-class.muro, real-comp.muro, suc_bin.muro, word.muro
 ```
 
-`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `ct.muro` imports nothing. `clifford.muro` imports `bool.muro`, `le.muro`, and `path.muro`, `pq.muro` imports `list.muro` and `ord.muro`, `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
+`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `ct.muro` imports nothing. `clifford.muro` imports `bool.muro`, `le.muro`, and `path.muro`, `pq.muro` imports `list.muro` and `ord.muro`, `real-comp.muro` imports `le.muro` and `path.muro`, `real-class.muro` imports `classical.muro` and `real-comp.muro`, `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
 
 The id of a loaded book is `std:list.muro`, not a path on disk. An error inside a library book is reported at that id. `mix muro.gen` hashes an imported library book as `std/<file>`. The prelude is not in that hash. The version pin covers the checker, the emitter, the prelude, and this library. Changing a library book changes the hash of every book that imports it.
 
@@ -30,7 +30,7 @@ These books are not the prelude. The prelude stays `pred`, `plus`, `inj-suc`, `p
 
 Agda does not model `import` or file loading. What it checks is the book after the imports have been joined. See [Limits](limits.md).
 
-A `run` in this library, other than `std:gpu.muro` and `std:kernel.muro`, is first-order. A function argument is outside the closed run image that C, Rust, and assembly emit. `std:gpu.muro` and `std:kernel.muro` are the exception: their combinators take a function, and the WGSL backend is what emits them.
+A `run` in this library, other than `std:gpu.muro`, `std:kernel.muro`, and `std:real-comp.muro`, is first-order. `std:real-class.muro` has no `run` definitions. A function argument or a constructor storing a function is outside the closed run image that C, Rust, Zig, Go, V, and assembly emit. `std:gpu.muro` and `std:kernel.muro` pass functions to combinators emitted by WGSL, and `Real` in `std:real-comp.muro` stores its approximation sequence and modulus as functions emitted by Elixir, Python, JavaScript, Lean, and Haskell.
 
 ## bool.muro
 
@@ -216,7 +216,23 @@ Check the embedded book on disk with `mix muro.check lib/muro/std/classical.muro
 
 `examples/classical.muro` imports the book. `excluded` is `LEM`, `from_neg` is `dne`, and `zero` is a `run` that mentions neither. `examples/drinker.muro` is the drinker paradox on that import. `D` is a domain, `Drinks` a predicate, and `someone` an inhabitant of `D`. `All` is the proposition that everyone drinks. `from_all` and `to_all` identify `All` with `Π (y : D) → Drinks y`. Those binders are hypotheses, not axioms: a written `Π` is not an evidence term, so `LEM` cannot take the quantifier itself. A predicate family `Π (_ : A) → Type` is not a valid data parameter, so a polymorphic dependent pair over an arbitrary predicate cannot be declared. A witness type on a closed domain does check. The existence here is the elimination form, every consequence of such an element, so the theorem is for an arbitrary `D` and `Drinks`. `LEM` is the only axiom. The proof matches `LEM` at `All` and does not choose the element. Checking the file prints `counterexample`, `drinker`, and `dne`, each `depends on classical.LEM`. `zero` does not mention the theorem. It is silent, and it is emitted.
 
-A design for a computable `Real` and a classical `CReal` is [Reals](reals.md). Those books are not in the library yet. `examples/real_proj.muro` and `examples/exact_reals.muro` are evidence examples. They are not a `std:` import.
+The computable `Real` and classical `CReal` books are [`real-comp.muro`](#real-compmuro) and [`real-class.muro`](#real-classmuro); see [Reals](reals.md). `examples/real_hybrid.muro` imports both books. `examples/real_proj.muro` and `examples/exact_reals.muro` are standalone evidence and interval-enclosure examples.
+
+## real-comp.muro
+
+Signed integers `Int` (`mkInt pos neg`), signed dyadics `Dyadic` (`dyadic num exp`, denoting `(pos - neg) / 2^exp`), computable Cauchy reals `Real` (`mk seq mod`), precision-parameterized comparison `compare` returning `Near` (`lt`, `gt`, `close`), total `sqrt` taking an erased constructive `Nonneg` witness, and the walled set-quotients `QDyad := Quot Dyadic EqDyad` and `QReal := Quot Real EqReal`. It imports `le.muro` and `path.muro` and has zero axioms.
+
+`ofDyadic`, `zeroR`, `oneR`, `regReal`, `neg`, `add`, `sub`, `doubleReal`, `boundExp`, `mul`, `compare`, and `sqrt` are `run`. `Cauchy`, `EqReal`, and `Nonneg` are `spec`. Constructive `evidence` proves `ofDyadic-cauchy`, `neg-cauchy`, `add-cauchy`, `sub-cauchy`, `eqReal-refl`, `eqReal-sym`, `eqReal-trans` (requiring `Cauchy` hypotheses, via `dAbsDiff-tri` and `leDyad-from-slack`), `compare-lt-sound`, `compare-gt-sound` (sample separation at index `e + 2`, not a limit theorem), the commutative-ring path laws on `QDyad` (`qdNeg-invol`, `qdAdd-comm`, `qdAdd-assoc`, `qdAdd-zero-l`, `qdAdd-neg-l`, `qdMul-comm`, `qdMul-one-l`), and the quotient laws on `QReal` (`qrReg-eq`, `qrNeg-invol`, `qrAdd-comm`, `qrAdd-neg-l`, `qrAdd-agree`, `qrAdd-cong-cls`). `mul` and `sqrt` store moduli. `mul-cauchy` and `sqrt-cauchy` are not proved.
+
+Check on disk with `mix muro.check lib/muro/std/real-comp.muro`. Import it with `import "std:real-comp.muro"`. See [Reals](reals.md#computable-layer).
+
+## real-class.muro
+
+Classical Dedekind/Cauchy-complete reals `CReal` in `evidence` and `spec`, the classical irrational-power theorem, and the erased bridge from computable `Real` and `QReal` into `CReal`. It imports `classical.muro` and `real-comp.muro`.
+
+`CReal`, `czero`, `cone`, `cadd`, `cmul`, `cneg`, `cinv`, `cle`, the ordered-field laws, elimination-form least-upper-bound completeness (`lub`, `lub_upper`, `lub_least`), `cpow` (`cpow_two`, `cpow_mul`), `RatProp` (`rat_to`, `rat_from`), and the bridge axioms (`embed`, `embed_ofDyadic_zero`, `embed_ofDyadic_one`, `add-agree`, `mul-agree`, `neg-agree`, `embed_eqReal`, `cRealHasPropPaths`) are `evidence` axioms. `csqrt2` is defined via `lub` (with `sqrt2_bnd`, `csqrt2_nonneg`, `csqrt2_sq`, `cint_sq_abs`, and `cnat_times_two_sq` proved directly from the ordered-field and `lub` axioms), `no_sqrt2_nat` and `csqrt2_irrational` prove the irrationality of `csqrt2` without postulating it, `irrational_power` proves `IrrationalPower` via `LEM`, and `cRealIsSet`, `sub-agree`, `double-agree`, and `embedQReal` (`embedQReal-beta`, `embedQReal-neg`) are derived in `evidence`. Every `run` that reaches any of these axioms is refused by the wall.
+
+Check on disk with `mix muro.check lib/muro/std/real-class.muro`. Import it with `import "std:real-class.muro"`. See [Reals](reals.md#classical-layer).
 
 ## Examples
 
