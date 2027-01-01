@@ -73,6 +73,16 @@ defmodule Muro.Emit.WgslHost do
     linear_group(gy, gx) * @wg + lid
   end
 
+  @doc false
+  def checked_arena_words(n, arena_words)
+      when is_integer(n) and n >= 0 and is_integer(arena_words) and arena_words >= 0 do
+    cond do
+      arena_words == 0 -> {:ok, 0}
+      n * arena_words > 4_294_967_295 -> :error
+      true -> {:ok, n * arena_words}
+    end
+  end
+
   def cargo(stem) when is_binary(stem) do
     """
     [package]
@@ -391,6 +401,16 @@ defmodule Muro.Emit.WgslHost do
         }
     }
 
+    fn checked_arena_words(n: u32, arena_words: u32) -> Result<u64, GpuError> {
+        if arena_words == 0 {
+            return Ok(0);
+        }
+        let total_words = n.checked_mul(arena_words).ok_or(GpuError::Dispatch)?;
+        let total_u64 = u64::from(total_words);
+        total_u64.checked_mul(4).ok_or(GpuError::Dispatch)?;
+        Ok(total_u64)
+    }
+
     fn plan(job: &Job) -> (Vec<Pass>, Vec<u64>) {
         match job.kind {
             Kind::Element => {
@@ -401,8 +421,10 @@ defmodule Muro.Emit.WgslHost do
                 slots.push(Slot::Output);
                 let mut sizes = Vec::new();
                 if job.arena_words > 0 {
+                    let arena_total_words = checked_arena_words(job.n, job.arena_words)
+                        .expect("arena word count fits in u32");
                     slots.push(Slot::Scratch(0));
-                    sizes.push(u64::from(job.n) * u64::from(job.arena_words));
+                    sizes.push(arena_total_words);
                 }
                 let pass = Pass {
                     add: false,
@@ -508,9 +530,13 @@ defmodule Muro.Emit.WgslHost do
     }
 
     fn buffer(device: &wgpu::Device, label: &str, elems: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let size = elems
+            .max(1)
+            .checked_mul(4)
+            .expect("buffer byte size fits in u64");
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: elems.max(1) * 4,
+            size,
             usage,
             mapped_at_creation: false,
         })
@@ -781,6 +807,9 @@ defmodule Muro.Emit.WgslHost do
     }
 
     fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+        if job.arena_words > 0 {
+            checked_arena_words(job.n, job.arena_words)?;
+        }
         let out_len = job.out_len;
         let count = u64::from(job.n);
         let ready = Ready::begin(gpu, job);
@@ -1263,13 +1292,13 @@ defmodule Muro.Emit.WgslHost do
           {:struct, sname, _, _} = kind
           rs = rstruct(sname, struct_names)
 
-          "{ let mut muro_v = Vec::with_capacity(#{src}.len() * #{rs}::WORDS); for muro_item in #{src} { muro_item.to_words(&mut muro_v); } muro_v }"
+          "{ let mut muro_v = Vec::with_capacity(#{src}.len().checked_mul(#{rs}::WORDS).expect(\"input word count fits in usize\")); for muro_item in #{src} { muro_item.to_words(&mut muro_v); } muro_v }"
 
         match?({:opt, _}, kind) or match?({:pair, _, _}, kind) ->
           w = elem_words(kind)
           push = host_field_to_words("muro_item", kind, "muro_v", "&mut muro_v", 0)
 
-          "{ let mut muro_v = Vec::with_capacity(#{src}.len() * #{w}); for &muro_item in #{src} { #{push} } muro_v }"
+          "{ let mut muro_v = Vec::with_capacity(#{src}.len().checked_mul(#{w}).expect(\"input word count fits in usize\")); for &muro_item in #{src} { #{push} } muro_v }"
 
         true ->
           "#{src}.to_vec()"

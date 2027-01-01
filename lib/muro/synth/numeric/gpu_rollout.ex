@@ -1587,6 +1587,10 @@ defmodule Muro.Synth.Numeric.GpuRollout do
                   }
               }
           }
+          assert!(
+              !src.contains("var<storage, read_write> muro_arena"),
+              "shader declares muro_arena without MURO_ARENA_WORDS"
+          );
           0
       }
 
@@ -1656,7 +1660,12 @@ defmodule Muro.Synth.Numeric.GpuRollout do
               .iter()
               .flat_map(|w| w.to_le_bytes())
               .collect();
-          let out_bytes_len = (lanes as u64) * (RolloutOutW::WORDS as u64) * 4;
+          let out_words = lanes
+              .checked_mul(u32::try_from(RolloutOutW::WORDS).expect("RolloutOutW::WORDS fits in u32"))
+              .expect("output word count fits in u32");
+          let out_bytes_len = u64::from(out_words)
+              .checked_mul(4)
+              .expect("output byte size fits in u64");
 
           let ub = dev.create_buffer(&wgpu::BufferDescriptor {
               label: Some("u"),
@@ -1677,9 +1686,15 @@ defmodule Muro.Synth.Numeric.GpuRollout do
               mapped_at_creation: false,
           });
           let ab = if arena_words > 0 {
+              let arena_total_words = lanes
+                  .checked_mul(arena_words)
+                  .expect("arena word count fits in u32");
+              let arena_bytes = u64::from(arena_total_words)
+                  .checked_mul(4)
+                  .expect("arena byte size fits in u64");
               Some(dev.create_buffer(&wgpu::BufferDescriptor {
                   label: Some("arena"),
-                  size: ((lanes as u64) * (arena_words as u64) * 4).max(4),
+                  size: arena_bytes.max(4),
                   usage: wgpu::BufferUsages::STORAGE,
                   mapped_at_creation: false,
               }))
@@ -1712,9 +1727,9 @@ defmodule Muro.Synth.Numeric.GpuRollout do
               entries: &bg_entries,
           });
 
-          let groups = (lanes + 63) / 64;
+          let groups = lanes.div_ceil(64);
           let gx = groups.min(65535);
-          let gy = (groups + 65534) / 65535;
+          let gy = groups.div_ceil(65535).max(1);
 
           let t0 = Instant::now();
           let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });

@@ -2885,6 +2885,262 @@ defmodule Muro.EmitWgslTest do
     cargo_clippy_crate(crate_dir)
   end
 
+  test "storage arena regression suite: deferred sizing, loop mutator ordering, aliases, and shadowing" do
+    dir = tmp("arena_regressions")
+    muro_path = Path.join(dir, "arena_reg.muro")
+    File.write!(muro_path, Muro.ArenaRegressionFixture.book())
+    assert :ok = Muro.check_file(muro_path)
+
+    crate_dir = Path.join(dir, "crate")
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: crate_dir)
+
+    wgsl_files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    expected_kernels = ~w(
+      runLoopOOB runLoopOOBStg runNonTailAlloc runLoopB1 runLoopB2 runLoopCycle
+      runLoopChain runBadMut runBadLoop runLazyFieldAlias runSelfAliasFresh
+      runIndirectAlias runOverwriteA runOverwriteA2 runOverwriteNat runDupDestr
+      runBigSetShadow runShadowedMut runShadowedLoop runBadWrap runLetShadowLoop
+      runShadowNatLoop runSetByOwnIdx runGetByOwnIdx runDupBind
+    )
+
+    assert length(wgsl_files) == length(expected_kernels)
+
+    for k <- expected_kernels do
+      wgsl = File.read!(Path.join([crate_dir, "kernels", "#{k}.wgsl"]))
+      assert wgsl =~ "arrayLength(&muro_arena) / MURO_ARENA_WORDS", "missing bounds guard in #{k}"
+      assert wgsl =~ "var<private> muro_sp_base: u32;", "missing sp_base in #{k}"
+      assert wgsl =~ "var<private> muro_sp_end: u32;", "missing sp_end in #{k}"
+      assert wgsl =~ "if (dst > src && dst < src + words)", "missing overlap-safe copy in #{k}"
+    end
+
+    # Bug 1: deferred :mut_stmt call must include callee_peak AFTER ls and staging allocs
+    oob_wgsl = File.read!(Path.join([crate_dir, "kernels", "runLoopOOB.wgsl"]))
+    [_, oob_words_s] = Regex.run(~r/const MURO_ARENA_WORDS: u32 = (\d+)u;/, oob_wgsl)
+
+    # Must exceed the buggy 224 words: main + runOne + 2 slots + 2 fresh big7 + heavyMut (3 Big7 = 84)
+    assert String.to_integer(oob_words_s) >= 256, "MURO_ARENA_WORDS too small: #{oob_words_s}"
+
+    oob_stg_wgsl = File.read!(Path.join([crate_dir, "kernels", "runLoopOOBStg.wgsl"]))
+    [_, stg_words_s] = Regex.run(~r/const MURO_ARENA_WORDS: u32 = (\d+)u;/, oob_stg_wgsl)
+    # Staging copies for swap + heavyMut peak must all be covered
+    assert String.to_integer(stg_words_s) >= 224, "MURO_ARENA_WORDS too small: #{stg_words_s}"
+
+    # Bug 2a: loopB1 must run muro_f_bigAddGo BEFORE overwriting p2_b via muro_a_copy inside the loop
+    b1_wgsl = File.read!(Path.join([crate_dir, "kernels", "runLoopB1.wgsl"]))
+    [b1_fn] = Regex.run(~r/fn muro_f_loopB1\b.*?\n\}/s, b1_wgsl)
+    [_, b1_loop] = String.split(b1_fn, "loop {", parts: 2)
+    {add_pos, _} = :binary.match(b1_loop, "muro_f_bigAddGo(")
+    {copy_pos, _} = :binary.match(b1_loop, "muro_a_copy(p2_b,")
+    assert add_pos < copy_pos, "loopB1 overwrote p2_b before bigAddGo read it:\n#{b1_fn}"
+
+    # Bug 2b: loopB2 must run muro_f_bigAddGo BEFORE overwriting p1_b via inplace store inside the loop
+    b2_wgsl = File.read!(Path.join([crate_dir, "kernels", "runLoopB2.wgsl"]))
+    [b2_fn] = Regex.run(~r/fn muro_f_loopB2\b.*?\n\}/s, b2_wgsl)
+    [_, b2_loop] = String.split(b2_fn, "loop {", parts: 2)
+    {add2_pos, _} = :binary.match(b2_loop, "muro_f_bigAddGo(")
+    {store_pos, _} = :binary.match(b2_loop, "muro_a_store_MuroD_Quad4((p1_b +")
+    assert add2_pos < store_pos, "loopB2 overwrote p1_b before bigAddGo read it:\n#{b2_fn}"
+
+    # Bug 3a: badMut must not mutate p0_p in place before reading aliasA
+    bm_wgsl = File.read!(Path.join([crate_dir, "kernels", "runBadMut.wgsl"]))
+
+    assert bm_wgsl =~ ~r/fn muro_f_badMut\([^)]*\) -> u32/,
+           "badMut should not lower as in-place mutator:\n#{bm_wgsl}"
+
+    # Bug 3b: badLoop must copy before calling muro_f_bigRevAddGo when snap aliases acc
+    bl_wgsl = File.read!(Path.join([crate_dir, "kernels", "runBadLoop.wgsl"]))
+    [bl_fn] = Regex.run(~r/fn muro_f_badLoop\b.*?\n\}/s, bl_wgsl)
+    assert bl_fn =~ "muro_a_copy(", "badLoop must copy aliased snap before bigRevAddGo:\n#{bl_fn}"
+
+    # Bug 4: overwriteA / overwriteA2 / overwriteNat must not compile to silent no-op mutators
+    for fname <- ~w(overwriteA overwriteA2 overwriteNat) do
+      kname = "run" <> String.upcase(String.slice(fname, 0, 1)) <> String.slice(fname, 1..-1//1)
+      wgsl = File.read!(Path.join([crate_dir, "kernels", "#{kname}.wgsl"]))
+
+      assert wgsl =~ ~r/fn muro_f_#{fname}\([^)]*\) -> u32/,
+             "#{fname} should not be a no-op mutator:\n#{wgsl}"
+    end
+
+    # Bug 5b: setByOwnIdx must switch on the struct's own field, never outer parameter p0_i
+    own_wgsl = File.read!(Path.join([crate_dir, "kernels", "runSetByOwnIdx.wgsl"]))
+    [own_fn] = Regex.run(~r/fn muro_f_setByOwnIdx\b.*?\n\}/s, own_wgsl)
+    refute own_fn =~ "min(p0_i,", "setByOwnIdx must not index by outer shadowed p0_i:\n#{own_fn}"
+
+    # Bug 5c: dupBind must not silently treat shadowed field 0 as unchanged
+    dup_wgsl = File.read!(Path.join([crate_dir, "kernels", "runDupBind.wgsl"]))
+
+    assert dup_wgsl =~ ~r/fn muro_f_dupBind\([^)]*\) -> u32/,
+           "dupBind should not lower as single-field mutator:\n#{dup_wgsl}"
+
+    naga_check!(wgsl_files)
+    cargo_check_crate!(crate_dir)
+    cargo_clippy_crate(crate_dir)
+  end
+
+  test "storage arena verifier refuses unsafe schedules and host refuses u32 arena overflow" do
+    alias Muro.Emit.Wgsl.Structured
+    alias Muro.Emit.WgslHost
+
+    # Verifier computes peak of deferred call after staging allocation
+    lines_deferred = [
+      "let _muro_loop_sp: u32 = muro_sp;",
+      "loop {",
+      "    let _t0_ar: u32 = muro_a_alloc(28u);",
+      "    let _t1_stg: u32 = muro_a_alloc(28u);",
+      "    muro_f_heavy(2u, pin1_a);",
+      "    muro_sp = _muro_loop_sp;",
+      "    continue;",
+      "}"
+    ]
+
+    assert {:ok, 140, 0} =
+             Structured.verify_arena_lines(
+               lines_deferred,
+               %{"muro_f_heavy" => %{peak: 84, delta: 0}},
+               "test"
+             )
+
+    # Verifier refuses unbounded loop arena growth (missing muro_sp reset before continue)
+    lines_unbounded = [
+      "let _muro_loop_sp: u32 = muro_sp;",
+      "loop {",
+      "    let _t0_ar: u32 = muro_a_alloc(28u);",
+      "    continue;",
+      "}"
+    ]
+
+    assert {:error, {:arena_error, msg1}} =
+             Structured.verify_arena_lines(lines_unbounded, %{}, "unbounded")
+
+    assert msg1 =~ "unbounded loop arena growth"
+
+    # Verifier refuses loop fall-through growth without sp reset
+    lines_fallthrough = [
+      "loop {",
+      "    let _t0_ar: u32 = muro_a_alloc(28u);",
+      "}"
+    ]
+
+    assert {:error, {:arena_error, msg2}} =
+             Structured.verify_arena_lines(lines_fallthrough, %{}, "fallthrough")
+
+    assert msg2 =~ "unbounded loop arena growth"
+
+    # Verifier refuses reset without matching saved sp
+    assert {:error, {:arena_error, msg3}} =
+             Structured.verify_arena_lines(["muro_sp = _muro_loop_sp;"], %{}, "no_save")
+
+    assert msg3 =~ "without saved loop sp"
+
+    # Verifier refuses dynamic allocation size
+    assert {:error, {:arena_error, msg4}} =
+             Structured.verify_arena_lines(["let x: u32 = muro_a_alloc(n);"], %{}, "dyn")
+
+    assert msg4 =~ "non-constant muro_a_alloc argument"
+
+    # Elixir and Rust WgslHost reject n * arena_words > u32::MAX (prevents WGSL u32 wraparound)
+    assert {:ok, 0} = WgslHost.checked_arena_words(100, 0)
+    assert {:ok, 4_294_967_295} = WgslHost.checked_arena_words(4_294_967_295, 1)
+    assert :error = WgslHost.checked_arena_words(100_000_000, 64)
+    assert :error = WgslHost.checked_arena_words(4_294_967_295, 2)
+
+    dir = tmp("arena_host_overflow")
+    muro_path = Path.join(dir, "overflow.muro")
+    File.write!(muro_path, Muro.ArenaRegressionFixture.book())
+    crate_dir = Path.join(dir, "crate")
+    assert {:ok, _paths} = Muro.emit_wgsl(muro_path, out: crate_dir)
+    lib = File.read!(Path.join(crate_dir, "src/lib.rs"))
+
+    assert lib =~ "fn checked_arena_words(n: u32, arena_words: u32) -> Result<u64, GpuError>"
+    assert lib =~ "n.checked_mul(arena_words)"
+
+    # Compile and execute the emitted Rust checked_arena_words directly with rustc --test
+    rustc = System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc")
+    assert is_binary(rustc) and File.exists?(rustc), "rustc executable not found"
+
+    [checked_fn_src] =
+      Regex.run(
+        ~r/fn checked_arena_words\(n: u32, arena_words: u32\) -> Result<u64, GpuError> \{.*?\n\}/s,
+        lib
+      )
+
+    harness = """
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum GpuError {
+        Dispatch,
+    }
+
+    #{checked_fn_src}
+
+    #[test]
+    fn checked_arena_words_prevents_u32_wrap() {
+        assert_eq!(checked_arena_words(100, 0), Ok(0));
+        assert_eq!(checked_arena_words(1024, 4144), Ok(4_243_456));
+        assert_eq!(checked_arena_words(u32::MAX, 1), Ok(u64::from(u32::MAX)));
+        assert_eq!(checked_arena_words(100_000_000, 64), Err(GpuError::Dispatch));
+        assert_eq!(checked_arena_words(u32::MAX, 2), Err(GpuError::Dispatch));
+    }
+    """
+
+    harness_path = Path.join(dir, "arena_overflow_test.rs")
+    bin_path = Path.join(dir, "arena_overflow_test")
+    File.write!(harness_path, harness)
+
+    {out, status} =
+      System.cmd(rustc, ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+    assert run_status == 0, run_out
+
+    # GpuRollout checked arithmetic
+    gpu_rollout_src = File.read!("lib/muro/synth/numeric/gpu_rollout.ex")
+    assert gpu_rollout_src =~ ".checked_mul(arena_words)"
+  end
+
+  test "structured WGSL refuses closed shift literals above 2^32 - 1 while accepting valid shifts" do
+    src = """
+    import "std:gpu.muro"
+
+    def shlOk32 : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → shli x 4294967295) xs
+
+    def shrOk64 : run Π (-n : Nat) → Π (xs : Vec I64 n) → Vec I64 n :=
+      λ (-n : Nat) → λ (xs : Vec I64 n) →
+        gmap I64 I64 n (λ (x : I64) → shri x 64) xs
+
+    def shlHuge32 : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → shli x 4294967296) xs
+
+    def shrHuge64 : run Π (-n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (-n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → shri x 4294967296) xs
+
+    def shrHugeI64 : run Π (-n : Nat) → Π (xs : Vec I64 n) → Vec I64 n :=
+      λ (-n : Nat) → λ (xs : Vec I64 n) →
+        gmap I64 I64 n (λ (x : I64) → shri x 4294967296) xs
+    """
+
+    dir = tmp("shift_literal_guard")
+    path = Path.join(dir, "shift_guard.muro")
+    File.write!(path, src)
+    assert :ok = Muro.check_file(path)
+    assert {:ok, text} = Muro.emit_wgsl(path)
+
+    assert text =~ "// kernel shlOk32\n"
+    assert text =~ "// kernel shrOk64\n"
+    assert text =~ "// refused shlHuge32:"
+    assert text =~ "// refused shrHuge64:"
+    assert text =~ "// refused shrHugeI64:"
+    refute text =~ "// kernel shlHuge32\n"
+    refute text =~ "// kernel shrHuge64\n"
+    refute text =~ "// kernel shrHugeI64\n"
+  end
+
   defp kernel_reason(kernels, name) do
     Enum.find(kernels, &(&1.name == name)).reason
   end

@@ -413,6 +413,170 @@ defmodule Muro.WideGpuTest do
     end
   end
 
+  @tag :gpu
+  test "storage arena regression suite matches Elixir bit-for-bit on live GPU" do
+    dir = tmp_dir("arena_regressions_gpu")
+    muro_path = Path.join(dir, "arena_reg.muro")
+    File.write!(muro_path, Muro.ArenaRegressionFixture.book())
+    assert :ok = Muro.check_file(muro_path)
+
+    {:ok, loaded} = Muro.Load.file(muro_path, [])
+    erased = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    ref_mod = Module.concat(Muro.ArenaRegRef, "M#{System.unique_integer([:positive])}")
+    Code.compile_string(Muro.Emit.emit_module(ref_mod, erased))
+
+    crate_dir = Path.join(dir, "crate")
+    assert {:ok, _paths} = Muro.emit_wgsl(muro_path, out: crate_dir)
+
+    big_inputs =
+      for lane <- 0..3 do
+        quads =
+          for slot <- 0..6 do
+            base = lane * 100 + slot * 10
+            {:quad4, base + 1, base + 2, base + 3, base + 4}
+          end
+
+        List.to_tuple([:big7 | quads])
+      end
+
+    pair_inputs =
+      for lane <- 0..3 do
+        a = Enum.at(big_inputs, lane)
+
+        b_quads =
+          for slot <- 0..6 do
+            base = (lane + 4) * 100 + slot * 10
+            {:quad4, base + 5, base + 6, base + 7, base + 8}
+          end
+
+        {:pairBig, a, List.to_tuple([:big7 | b_quads])}
+      end
+
+    big_kernels = [
+      {:runLoopOOB, &ref_mod.runLoopOOBOne/1},
+      {:runLoopOOBStg, &ref_mod.runLoopOOBStgOne/1},
+      {:runLoopB1, &ref_mod.runLoopB1One/1},
+      {:runLoopB2, &ref_mod.runLoopB2One/1},
+      {:runLoopChain, &ref_mod.runLoopChainOne/1},
+      {:runBadLoop, &ref_mod.runBadLoopOne/1},
+      {:runSelfAliasFresh, &ref_mod.runSelfAliasFreshOne/1},
+      {:runIndirectAlias, &ref_mod.runIndirectAliasOne/1},
+      {:runBigSetShadow, &ref_mod.runBigSetShadowOne/1},
+      {:runShadowedMut, &ref_mod.runShadowedMutOne/1},
+      {:runShadowedLoop, &ref_mod.runShadowedLoopOne/1},
+      {:runLetShadowLoop, &ref_mod.runLetShadowLoopOne/1},
+      {:runShadowNatLoop, &ref_mod.runShadowNatLoopOne/1},
+      {:runSetByOwnIdx, &ref_mod.runSetByOwnIdxOne/1},
+      {:runDupBind, &ref_mod.runDupBindOne/1}
+    ]
+
+    pair_kernels = [
+      {:runNonTailAlloc, &ref_mod.runNonTailAllocOne/1},
+      {:runLoopCycle, &ref_mod.runLoopCycleOne/1},
+      {:runBadMut, &ref_mod.runBadMutOne/1},
+      {:runLazyFieldAlias, &ref_mod.runLazyFieldAliasOne/1},
+      {:runOverwriteA, &ref_mod.runOverwriteAOne/1},
+      {:runOverwriteA2, &ref_mod.runOverwriteA2One/1},
+      {:runOverwriteNat, &ref_mod.runOverwriteNatOne/1},
+      {:runDupDestr, &ref_mod.runDupDestrOne/1},
+      {:runBadWrap, &ref_mod.runBadWrapOne/1}
+    ]
+
+    quad_kernels = [
+      {:runGetByOwnIdx, &ref_mod.runGetByOwnIdxOne/1}
+    ]
+
+    fmt_quad = fn {:quad4, a, b, c, d} ->
+      "Quad4 { a: #{a}, b: #{b}, c: #{c}, d: #{d} }"
+    end
+
+    fmt_big = fn {:big7, x0, x1, x2, x3, x4, x5, x6} ->
+      "Big7 { x0: #{fmt_quad.(x0)}, x1: #{fmt_quad.(x1)}, x2: #{fmt_quad.(x2)}, x3: #{fmt_quad.(x3)}, x4: #{fmt_quad.(x4)}, x5: #{fmt_quad.(x5)}, x6: #{fmt_quad.(x6)} }"
+    end
+
+    fmt_pair = fn {:pairBig, a, b} ->
+      "PairBig { a: #{fmt_big.(a)}, b: #{fmt_big.(b)} }"
+    end
+
+    big_checks =
+      Enum.map_join(big_kernels, "\n", fn {kname, ref_fn} ->
+        expected = Enum.map(big_inputs, ref_fn) |> Enum.map_join(", ", fmt_big)
+
+        """
+            let got = arena_reg::#{kname}(&gpu, &bigs).unwrap();
+            let exp = vec![#{expected}];
+            assert_eq!(got, exp, "mismatch in #{kname}");
+        """
+      end)
+
+    pair_checks =
+      Enum.map_join(pair_kernels, "\n", fn {kname, ref_fn} ->
+        expected = Enum.map(pair_inputs, ref_fn) |> Enum.map_join(", ", fmt_pair)
+
+        """
+            let got = arena_reg::#{kname}(&gpu, &pairs).unwrap();
+            let exp = vec![#{expected}];
+            assert_eq!(got, exp, "mismatch in #{kname}");
+        """
+      end)
+
+    quad_checks =
+      Enum.map_join(quad_kernels, "\n", fn {kname, ref_fn} ->
+        expected = Enum.map(big_inputs, ref_fn) |> Enum.map_join(", ", fmt_quad)
+
+        """
+            let got = arena_reg::#{kname}(&gpu, &bigs).unwrap();
+            let exp = vec![#{expected}];
+            assert_eq!(got, exp, "mismatch in #{kname}");
+        """
+      end)
+
+    bin_dir = Path.join(crate_dir, "src/bin")
+    File.mkdir_p!(bin_dir)
+
+    File.write!(
+      Path.join(bin_dir, "arena_reg_check.rs"),
+      """
+      use arena_reg::{Big7, Gpu, PairBig, Quad4};
+
+      fn main() {
+          let Some(gpu) = Gpu::open() else {
+              eprintln!("skipped: no adapter found");
+              std::process::exit(2);
+          };
+
+          let bigs = vec![#{Enum.map_join(big_inputs, ", ", fmt_big)}];
+          let pairs = vec![#{Enum.map_join(pair_inputs, ", ", fmt_pair)}];
+
+      #{big_checks}
+      #{pair_checks}
+      #{quad_checks}
+          println!("ARENA_REGRESSIONS_GPU_OK");
+      }
+      """
+    )
+
+    target = Path.join(Muro.TestTmp.shared_dir(), "muro_gpu_target")
+    File.mkdir_p!(target)
+    env = System.get_env() |> Map.put("CARGO_TARGET_DIR", target) |> Map.to_list()
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--bin", "arena_reg_check", "-j", "2"],
+        cd: crate_dir,
+        stderr_to_stdout: true,
+        env: env
+      )
+
+    if status == 2 or String.contains?(out, "skipped: no adapter") do
+      IO.puts(:stderr, "skipped: no adapter found")
+    else
+      assert status == 0, out
+      assert out =~ "ARENA_REGRESSIONS_GPU_OK"
+    end
+  end
+
   defp gpu_wide_runner do
     """
     use wide_k::{Gpu, I128, U128};

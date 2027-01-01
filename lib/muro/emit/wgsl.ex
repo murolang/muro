@@ -213,6 +213,7 @@ defmodule Muro.Emit.Wgsl do
       structured_candidate?(defn, defs) ->
         case Muro.Emit.Wgsl.Structured.build(defn, book) do
           {:ok, kernel} -> kernel
+          {:error, {:arena_error, msg}} -> refused(name, msg)
           {:error, _} -> refused(name, reason)
         end
 
@@ -230,6 +231,7 @@ defmodule Muro.Emit.Wgsl do
         if structured_candidate?(defn, defs) do
           case Muro.Emit.Wgsl.Structured.build(defn, book) do
             {:ok, kernel} -> kernel
+            {:error, {:arena_error, msg}} -> refused(defn.name, msg)
             {:error, _} -> refused(defn.name, reason)
           end
         else
@@ -1837,7 +1839,8 @@ defmodule Muro.Emit.Wgsl do
 
   defp shift_amount(n) do
     case nat_lit(n) do
-      {:ok, v} -> {:ok, "#{v}u"}
+      {:ok, v} when v <= 0xFFFF_FFFF -> {:ok, "#{v}u"}
+      {:ok, v} -> {:error, "Nat literal #{v} exceeds u32 in WGSL fragment"}
       :error -> {:error, "non-scalar body is outside the U32 fragment"}
     end
   end
