@@ -794,44 +794,412 @@ defmodule Muro.IRCheckTest do
     assert :ok = Check.check([ok, step], closures: true)
   end
 
-  # Isolated, this test is about 10s. In a parallel mix test it can exceed
-  # 60s while loading the corpus, even after the tokeniser is linear.
+  test "constructor reusable data fields resolve named AST types and respect parameter shadowing" do
+    book = [
+      %{kind: :data, name: "Tok", params: [], ctors: [%{name: "t0", type: {:var, "Tok"}}]},
+      %{
+        kind: :data,
+        name: "Act",
+        params: [],
+        ctors: [%{name: "mkAct", type: {:pi, :reuse, {:var, "Tok"}, "u", {:var, "Act"}}}]
+      },
+      %{
+        kind: :data,
+        name: "ShadowBox",
+        params: [{:erased, "Tok", :typ}],
+        ctors: [%{name: "mkBox", type: {:pi, :reuse, {:var, "Tok"}, "v", {:var, "ShadowBox"}}}]
+      },
+      %{
+        kind: :data,
+        name: "PiShadow",
+        params: [],
+        ctors: [
+          %{
+            name: "mkPi",
+            type:
+              {:pi, :erased, :typ, "Tok", {:pi, :reuse, {:var, "Tok"}, "v", {:var, "PiShadow"}}}
+          }
+        ]
+      }
+    ]
+
+    ok_funs = [
+      fun("evalTok", [{"p", :opaque, :affine}], {:data, "Tok"}, {:con, "Tok", "t0", []}),
+      fun(
+        "buildAct",
+        [{"p", :opaque, :affine}],
+        {:data, "Act"},
+        {:con, "Act", "mkAct", [{:call, "evalTok", [{:var, "p"}]}]}
+      )
+    ]
+
+    assert :ok = Check.check(ok_funs, book: book)
+
+    shadow_funs = [
+      fun(
+        "buildShadow",
+        [{"p", :opaque, :affine}],
+        {:data, "ShadowBox"},
+        {:con, "ShadowBox", "mkBox", [{:var, "p"}]}
+      )
+    ]
+
+    assert {:error, errors} = Check.check(shadow_funs, book: book)
+    assert Enum.any?(errors, &(&1 =~ "field of mkBox uses p as reusable"))
+
+    pi_shadow_funs = [
+      fun(
+        "buildPiShadow",
+        [{"p", :opaque, :affine}],
+        {:data, "PiShadow"},
+        {:con, "PiShadow", "mkPi", [{:var, "p"}]}
+      )
+    ]
+
+    assert {:error, pi_errors} = Check.check(pi_shadow_funs, book: book)
+    assert Enum.any?(pi_errors, &(&1 =~ "field of mkPi uses p as reusable"))
+  end
+
+  test "constructor reusable fields match is_data/3 on applied parameterized data and Atom" do
+    fn_ty = {:pi, :affine, :nat, "_", :nat}
+
+    book = [
+      %{name: "hello", type: :atom, body: {:atom, "hello"}},
+      %{
+        kind: :data,
+        name: "Box",
+        params: [{:erased, "A", :typ}],
+        indices: [],
+        ctors: [
+          %{
+            name: "box",
+            type: {:pi, :affine, {:var, "A"}, "x", {:app, {:var, "Box"}, {:var, "A"}}}
+          }
+        ]
+      },
+      %{
+        kind: :data,
+        name: "Vec",
+        params: [{:erased, "A", :typ}],
+        indices: [{:erased, "n", :nat}],
+        ctors: [
+          %{
+            name: "vnil",
+            type: {:app, {:app, {:var, "Vec"}, {:var, "A"}}, :ze}
+          }
+        ]
+      },
+      %{
+        kind: :data,
+        name: "WrapFn",
+        params: [],
+        indices: [],
+        ctors: [
+          %{
+            name: "mkWrapFn",
+            type: {:pi, :reuse, {:app, {:var, "Box"}, fn_ty}, "b", {:var, "WrapFn"}}
+          }
+        ]
+      },
+      %{
+        kind: :data,
+        name: "WrapPoly",
+        params: [{:erased, "A", :typ}],
+        indices: [],
+        ctors: [
+          %{
+            name: "mkWrapPoly",
+            type:
+              {:pi, :reuse, {:app, {:var, "Box"}, {:var, "A"}}, "b",
+               {:app, {:var, "WrapPoly"}, {:var, "A"}}}
+          }
+        ]
+      },
+      %{
+        kind: :data,
+        name: "WrapNat",
+        params: [],
+        indices: [],
+        ctors: [
+          %{
+            name: "mkWrapNat",
+            type: {:pi, :reuse, {:app, {:var, "Box"}, :nat}, "b", {:var, "WrapNat"}}
+          }
+        ]
+      },
+      %{
+        kind: :data,
+        name: "WrapNested",
+        params: [],
+        indices: [],
+        ctors: [
+          %{
+            name: "mkWrapNested",
+            type:
+              {:pi, :reuse, {:app, {:var, "Box"}, {:app, {:var, "Box"}, :nat}}, "b",
+               {:var, "WrapNested"}}
+          }
+        ]
+      },
+      %{
+        kind: :data,
+        name: "WrapVecNat",
+        params: [],
+        indices: [{:erased, "n", :nat}],
+        ctors: [
+          %{
+            name: "mkWrapVecNat",
+            type:
+              {:pi, :erased, :nat, "n",
+               {:pi, :reuse, {:app, {:app, {:var, "Vec"}, :nat}, {:var, "n"}}, "v",
+                {:app, {:var, "WrapVecNat"}, {:var, "n"}}}}
+          }
+        ]
+      },
+      %{
+        kind: :data,
+        name: "WrapVecFn",
+        params: [],
+        indices: [{:erased, "n", :nat}],
+        ctors: [
+          %{
+            name: "mkWrapVecFn",
+            type:
+              {:pi, :erased, :nat, "n",
+               {:pi, :reuse, {:app, {:app, {:var, "Vec"}, fn_ty}, {:var, "n"}}, "v",
+                {:app, {:var, "WrapVecFn"}, {:var, "n"}}}}
+          }
+        ]
+      },
+      %{
+        kind: :data,
+        name: "WrapAtom",
+        params: [],
+        indices: [],
+        ctors: [%{name: "mkWrapAtom", type: {:pi, :reuse, :atom, "a", {:var, "WrapAtom"}}}]
+      },
+      %{
+        kind: :data,
+        name: "WrapOptFn",
+        params: [],
+        indices: [],
+        ctors: [
+          %{
+            name: "mkWrapOptFn",
+            type:
+              {:pi, :reuse, {:word, :opt, [{:app, {:var, "Box"}, fn_ty}]}, "o",
+               {:var, "WrapOptFn"}}
+          }
+        ]
+      }
+    ]
+
+    # Negative: Box (Nat -> Nat) is not Data; linear capture in + field must be refused.
+    wrap_fn_bad = [
+      fun(
+        "badFn",
+        [{"p", :nat, :linear}],
+        {:data, "WrapFn"},
+        {:con, "WrapFn", "mkWrapFn",
+         [{:con, "Box", "box", [{:lam, "n", :nat, :affine, {:var, "p"}}]}]}
+      )
+    ]
+
+    assert {:error, fn_errs} = Check.check(wrap_fn_bad, book: book, closures: true)
+    assert Enum.any?(fn_errs, &(&1 =~ "field of mkWrapFn uses p as reusable"))
+
+    # Layout agreement on Box (Nat -> Nat) is still preserved.
+    wrap_fn_closed = [
+      fun(
+        "okFn",
+        [],
+        {:data, "WrapFn"},
+        {:con, "WrapFn", "mkWrapFn", [{:con, "Box", "box", [{:lam, "n", :nat, :affine, :ze}]}]}
+      )
+    ]
+
+    assert :ok = Check.check(wrap_fn_closed, book: book, closures: true)
+
+    wrap_fn_wrong_lay = [
+      fun("badLay", [], {:data, "WrapFn"}, {:con, "WrapFn", "mkWrapFn", [:ze]})
+    ]
+
+    assert {:error, lay_errs} = Check.check(wrap_fn_wrong_lay, book: book, closures: true)
+    assert Enum.any?(lay_errs, &(&1 =~ "expected {:data, \"Box\"}"))
+
+    # Negative: polymorphic Box A is not Data; affine capture in + field must be refused.
+    wrap_poly_bad = [
+      fun(
+        "badPoly",
+        [{"p", :opaque, :affine}],
+        {:data, "WrapPoly"},
+        {:con, "WrapPoly", "mkWrapPoly", [{:con, "Box", "box", [{:var, "p"}]}]}
+      )
+    ]
+
+    assert {:error, poly_errs} = Check.check(wrap_poly_bad, book: book, closures: false)
+    assert Enum.any?(poly_errs, &(&1 =~ "field of mkWrapPoly uses p as reusable"))
+
+    assert {:error, poly_errs_cl} = Check.check(wrap_poly_bad, book: book, closures: true)
+    assert Enum.any?(poly_errs_cl, &(&1 =~ "field of mkWrapPoly uses p as reusable"))
+
+    # Positive: valid Data parameter arguments (Box Nat, Box (Box Nat), Vec Nat n) are accepted.
+    wrap_nat_ok = [
+      fun(
+        "okNat",
+        [{"p", :nat, :linear}],
+        {:data, "WrapNat"},
+        {:con, "WrapNat", "mkWrapNat", [{:con, "Box", "box", [{:var, "p"}]}]}
+      )
+    ]
+
+    assert :ok = Check.check(wrap_nat_ok, book: book)
+
+    wrap_nested_ok = [
+      fun(
+        "okNested",
+        [{"p", :nat, :affine}],
+        {:data, "WrapNested"},
+        {:con, "WrapNested", "mkWrapNested",
+         [{:con, "Box", "box", [{:con, "Box", "box", [{:var, "p"}]}]}]}
+      )
+    ]
+
+    assert :ok = Check.check(wrap_nested_ok, book: book)
+
+    wrap_vec_nat_ok = [
+      fun(
+        "okVecNat",
+        [{"v", {:data, "Vec"}, :affine}],
+        {:data, "WrapVecNat"},
+        {:con, "WrapVecNat", "mkWrapVecNat", [{:var, "v"}]}
+      )
+    ]
+
+    assert :ok = Check.check(wrap_vec_nat_ok, book: book)
+
+    # Negative: Vec (Nat -> Nat) n has non-Data parameter argument.
+    wrap_vec_fn_bad = [
+      fun(
+        "badVecFn",
+        [{"v", {:data, "Vec"}, :affine}],
+        {:data, "WrapVecFn"},
+        {:con, "WrapVecFn", "mkWrapVecFn", [{:var, "v"}]}
+      )
+    ]
+
+    assert {:error, vec_fn_errs} = Check.check(wrap_vec_fn_bad, book: book)
+    assert Enum.any?(vec_fn_errs, &(&1 =~ "field of mkWrapVecFn uses v as reusable"))
+
+    # Negative: Atom is not Data in Muro.Check.is_data/3, while layout agreement stays intact.
+    wrap_atom_bad = [
+      fun(
+        "badAtom",
+        [{"a", {:data, "Atom"}, :affine}],
+        {:data, "WrapAtom"},
+        {:con, "WrapAtom", "mkWrapAtom", [{:var, "a"}]}
+      )
+    ]
+
+    assert {:error, atom_errs} = Check.check(wrap_atom_bad, book: book)
+    assert Enum.any?(atom_errs, &(&1 =~ "field of mkWrapAtom uses a as reusable"))
+
+    wrap_atom_closed = [
+      fun(
+        "okAtom",
+        [],
+        {:data, "WrapAtom"},
+        {:con, "WrapAtom", "mkWrapAtom", [{:con, "Atom", "hello", []}]}
+      )
+    ]
+
+    assert :ok = Check.check(wrap_atom_closed, book: book)
+
+    wrap_atom_wrong_lay = [
+      fun("badAtomLay", [], {:data, "WrapAtom"}, {:con, "WrapAtom", "mkWrapAtom", [:ze]})
+    ]
+
+    assert {:error, atom_lay_errs} = Check.check(wrap_atom_wrong_lay, book: book)
+    assert Enum.any?(atom_lay_errs, &(&1 =~ "expected {:data, \"Atom\"}"))
+
+    # Non-constructor reuse positions also reject Atom and non-Data parameterized layouts.
+    atom_let_bad = [
+      fun(
+        "badAtomLet",
+        [{"a", {:data, "Atom"}, :affine}],
+        {:data, "Atom"},
+        {:let, "x", {:data, "Atom"}, :reuse, {:var, "a"}, {:var, "x"}}
+      )
+    ]
+
+    assert {:error, atom_let_errs} = Check.check(atom_let_bad, book: book)
+    assert Enum.any?(atom_let_errs, &(&1 =~ "let x uses a as reusable"))
+
+    box_fn_let_bad = [
+      fun(
+        "badBoxFnLet",
+        [{"p", :nat, :linear}],
+        {:data, "Box", [{:fn, :nat, :nat}]},
+        {:let, "b", {:data, "Box", [{:fn, :nat, :nat}]}, :reuse,
+         {:con, "Box", "box", [{:lam, "n", :nat, :affine, {:var, "p"}}]}, {:var, "b"}}
+      )
+    ]
+
+    assert {:error, box_fn_let_errs} = Check.check(box_fn_let_bad, book: book, closures: true)
+    assert Enum.any?(box_fn_let_errs, &(&1 =~ "let b uses p as reusable"))
+
+    box_poly_let_bad = [
+      fun(
+        "badBoxPolyLet",
+        [{"p", :opaque, :affine}],
+        {:data, "Box", [:opaque]},
+        {:let, "b", {:data, "Box", [:opaque]}, :reuse, {:con, "Box", "box", [{:var, "p"}]},
+         {:var, "b"}}
+      )
+    ]
+
+    assert {:error, box_poly_let_errs} = Check.check(box_poly_let_bad, book: book, closures: true)
+    assert Enum.any?(box_poly_let_errs, &(&1 =~ "let b uses p as reusable"))
+
+    wrap_opt_fn_bad = [
+      fun(
+        "badOptFn",
+        [{"o", {:opt, {:data, "Box"}}, :affine}],
+        {:data, "WrapOptFn"},
+        {:con, "WrapOptFn", "mkWrapOptFn", [{:var, "o"}]}
+      )
+    ]
+
+    assert {:error, opt_fn_errs} = Check.check(wrap_opt_fn_bad, book: book)
+    assert Enum.any?(opt_fn_errs, &(&1 =~ "field of mkWrapOptFn uses o as reusable"))
+
+    vec_f32_let_ok = [
+      fun(
+        "okVecF32Let",
+        [{"v", {:data, "Vec", [:f32, :opaque]}, :affine}],
+        {:data, "Vec", [:f32, :opaque]},
+        {:let, "x", {:data, "Vec", [:f32, :opaque]}, :reuse, {:var, "v"}, {:var, "x"}}
+      )
+    ]
+
+    assert :ok = Check.check(vec_f32_let_ok, book: book, closures: true)
+  end
+
+  # Parallel across the corpus so large Q40 examples stay well under the timeout.
   @tag timeout: 180_000
   test "corpus elaborations and Share images check" do
     {ok, skipped, failures} =
-      Enum.reduce(corpus_paths(), {0, 0, []}, fn path, {ok, skipped, failures} ->
-        case load_path(path) do
-          {:error, _} ->
-            {ok, skipped + 1, failures}
+      corpus_paths()
+      |> Task.async_stream(&check_corpus_path/1, timeout: :infinity)
+      |> Enum.reduce({0, 0, []}, fn
+        {:ok, :ok}, {ok, skipped, failures} ->
+          {ok + 1, skipped, failures}
 
-          {:ok, book} ->
-            case IR.elaborate(book) do
-              {:error, _} ->
-                {ok, skipped + 1, failures}
+        {:ok, :skipped}, {ok, skipped, failures} ->
+          {ok, skipped + 1, failures}
 
-              {:ok, funs} ->
-                default =
-                  {Check.check(funs, book: book), Check.check(Share.funs(funs), book: book)}
-
-                closed =
-                  case IR.elaborate(book, closures: true) do
-                    {:error, _} ->
-                      {:ok, :ok}
-
-                    {:ok, cfuns} ->
-                      {Check.check(cfuns, book: book, closures: true),
-                       Check.check(Share.funs(cfuns), book: book, closures: true)}
-                  end
-
-                case {default, closed} do
-                  {{:ok, :ok}, {:ok, :ok}} ->
-                    {ok + 1, skipped, failures}
-
-                  {a, b} ->
-                    {ok, skipped, [{path, a, b} | failures]}
-                end
-            end
-        end
+        {:ok, {:fail, entry}}, {ok, skipped, failures} ->
+          {ok, skipped, [entry | failures]}
       end)
 
     assert failures == [], """
@@ -841,6 +1209,38 @@ defmodule Muro.IRCheckTest do
     """
 
     assert ok > 0
+  end
+
+  defp check_corpus_path(path) do
+    case load_path(path) do
+      {:error, _} ->
+        :skipped
+
+      {:ok, book} ->
+        case IR.elaborate(book) do
+          {:error, _} ->
+            :skipped
+
+          {:ok, funs} ->
+            default =
+              {Check.check(funs, book: book), Check.check(Share.funs(funs), book: book)}
+
+            closed =
+              case IR.elaborate(book, closures: true) do
+                {:error, _} ->
+                  {:ok, :ok}
+
+                {:ok, cfuns} ->
+                  {Check.check(cfuns, book: book, closures: true),
+                   Check.check(Share.funs(cfuns), book: book, closures: true)}
+              end
+
+            case {default, closed} do
+              {{:ok, :ok}, {:ok, :ok}} -> :ok
+              {a, b} -> {:fail, {path, a, b}}
+            end
+        end
+    end
   end
 
   defp format_fail({path, a, b}),

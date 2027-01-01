@@ -230,6 +230,12 @@ defmodule Muro.CLI.Synth do
       |> put_hook(:max_depth, hooks)
       |> put_hook(:max_period, hooks)
       |> put_hook(:gpu, hooks)
+      |> put_hook(:horizon, hooks)
+      |> put_hook(:max_ms, hooks)
+      |> put_hook(:phase1_ms, hooks)
+      |> put_hook(:verify_starts, hooks)
+      |> put_hook(:threads, hooks)
+      |> put_hook(:beam_size, hooks)
 
     case Muro.Synth.Procedure.Numeric.run(path, numeric_opts) do
       {:error, :book, message} ->
@@ -325,7 +331,7 @@ defmodule Muro.CLI.Synth do
     payload =
       %{
         status: result.status,
-        program: program_json(result.program),
+        program: Map.get(result, :program_text) || program_json(result.program),
         versions: result.versions,
         cex: Enum.map(result.cex, &cex_json/1),
         note: note(result.status),
@@ -362,6 +368,12 @@ defmodule Muro.CLI.Synth do
 
   defp program_json({:factored, _, _, _} = pol),
     do: Muro.Synth.Numeric.Book.render_policy_comment(pol)
+
+  defp program_json({:q40_policy, _} = pol),
+    do: Muro.Synth.Numeric.HopperCegis.render_policy_comment(pol)
+
+  defp program_json({:hopper_policy, _, _, _} = pol),
+    do: Muro.Synth.Numeric.HopperCegis.render_policy_comment(pol)
 
   defp program_json(programs) when is_list(programs),
     do: Enum.map(programs, &Muro.Synth.render/1)

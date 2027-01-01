@@ -19,7 +19,7 @@ defmodule Muro.Synth.Numeric.Cegis do
   #      of the synthesized PredProg and gates acceptance solely on Muro's
   #      checker (`Muro.check_file/2`).
 
-  alias Muro.Synth.Numeric.{Book, Cegar, Features, GpuEval, Host}
+  alias Muro.Synth.Numeric.{Book, Cegar, Features, GpuEval, HopperCegis, Host}
 
   @default_max_coeff 4
   @default_max_splits 250
@@ -177,6 +177,9 @@ defmodule Muro.Synth.Numeric.Cegis do
     case Host.open(path, host_opts) do
       {:error, _kind, _msg} = err ->
         err
+
+      {:ok, %{mode: :q40} = host} ->
+        HopperCegis.run_host(host, opts)
 
       {:ok, host} ->
         initial_starts = Cegar.sample_box_points(host.init_box, 17)

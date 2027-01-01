@@ -1,0 +1,2766 @@
+-- real-class.muro - classical ordered-complete reals CReal in evidence and
+-- spec, the constructive-plus-LEM proof of irrational_power (there exist
+-- irrationals a, b with a^b rational), and the erased bridge from computable
+-- Real and walled QReal into CReal.
+--
+-- Every postulate in this book is an evidence axiom. No run may depend on any
+-- of them; a run whose type or body reaches CReal, LEM, lub, or embed is
+-- refused by the wall and never emitted.
+
+import "classical.muro"
+import "real-comp.muro"
+
+-- Classical real numbers and ordered-field signature.
+
+axiom CReal : evidence Type
+
+axiom czero : evidence CReal
+
+axiom cone : evidence CReal
+
+axiom cadd : evidence Π (x : CReal) → Π (y : CReal) → CReal
+
+axiom cmul : evidence Π (x : CReal) → Π (y : CReal) → CReal
+
+axiom cneg : evidence Π (x : CReal) → CReal
+
+def EqCReal : spec Π (x : CReal) → Π (y : CReal) → Type :=
+  λ (x : CReal) → λ (y : CReal) → {x ≡ y : CReal}
+
+def Neq : spec Π (x : CReal) → Π (y : CReal) → Type :=
+  λ (x : CReal) → λ (y : CReal) → EqCReal x y → Empty
+
+axiom cinv : evidence Π (x : CReal) → Π (- nz : Neq x czero) → CReal
+
+axiom cle : evidence Π (x : CReal) → Π (y : CReal) → Type
+
+def csub : evidence Π (x : CReal) → Π (y : CReal) → CReal :=
+  λ (x : CReal) → λ (y : CReal) → cadd x (cneg y)
+
+def ctwo : evidence CReal := cadd cone cone
+
+def clt : spec Π (x : CReal) → Π (y : CReal) → Type :=
+  λ (x : CReal) → λ (y : CReal) → cle x y × Neq x y
+
+-- Ordered-field axioms.
+
+axiom cadd_comm : evidence Π (x : CReal) → Π (y : CReal) →
+  EqCReal (cadd x y) (cadd y x)
+
+axiom cadd_assoc : evidence Π (x : CReal) → Π (y : CReal) → Π (z : CReal) →
+  EqCReal (cadd (cadd x y) z) (cadd x (cadd y z))
+
+axiom cadd_zero_l : evidence Π (x : CReal) →
+  EqCReal (cadd czero x) x
+
+axiom cadd_neg_l : evidence Π (x : CReal) →
+  EqCReal (cadd (cneg x) x) czero
+
+axiom cmul_comm : evidence Π (x : CReal) → Π (y : CReal) →
+  EqCReal (cmul x y) (cmul y x)
+
+axiom cmul_assoc : evidence Π (x : CReal) → Π (y : CReal) → Π (z : CReal) →
+  EqCReal (cmul (cmul x y) z) (cmul x (cmul y z))
+
+axiom cmul_one_l : evidence Π (x : CReal) →
+  EqCReal (cmul cone x) x
+
+axiom cmul_inv_l : evidence Π (x : CReal) → Π (- nz : Neq x czero) →
+  EqCReal (cmul (cinv x nz) x) cone
+
+axiom cmul_distrib_l : evidence Π (x : CReal) → Π (y : CReal) → Π (z : CReal) →
+  EqCReal (cmul x (cadd y z)) (cadd (cmul x y) (cmul x z))
+
+axiom cone_neq_czero : evidence Neq cone czero
+
+axiom cle_refl : evidence Π (x : CReal) → cle x x
+
+axiom cle_antisym : evidence Π (x : CReal) → Π (y : CReal) →
+  cle x y → cle y x → EqCReal x y
+
+axiom cle_trans : evidence Π (x : CReal) → Π (y : CReal) → Π (z : CReal) →
+  cle x y → cle y z → cle x z
+
+axiom cle_total : evidence Π (x : CReal) → Π (y : CReal) →
+  Either (cle x y) (cle y x)
+
+axiom cle_add_l : evidence Π (x : CReal) → Π (y : CReal) → Π (z : CReal) →
+  cle y z → cle (cadd x y) (cadd x z)
+
+axiom cle_mul_nonneg : evidence Π (x : CReal) → Π (y : CReal) →
+  cle czero x → cle czero y → cle czero (cmul x y)
+
+axiom czero_le_cone : evidence cle czero cone
+
+-- Least-upper-bound completeness in elimination form.
+
+def UpperBound : spec Π (S : CReal → Type) → Π (u : CReal) → Type :=
+  λ (S : CReal → Type) → λ (u : CReal) →
+    Π (x : CReal) → S x → cle x u
+
+def InhabitedSet : spec Π (S : CReal → Type) → Type :=
+  λ (S : CReal → Type) →
+    Π (- Q : Type) → (Π (x : CReal) → S x → Q) → Q
+
+def BoundedAbove : spec Π (S : CReal → Type) → Type :=
+  λ (S : CReal → Type) →
+    Π (- Q : Type) → (Π (u : CReal) → UpperBound S u → Q) → Q
+
+axiom lub : evidence
+  Π (- S : CReal → Type) →
+  Π (- inh : InhabitedSet S) →
+  Π (- bnd : BoundedAbove S) →
+  CReal
+
+axiom lub_upper : evidence
+  Π (- S : CReal → Type) →
+  Π (- inh : InhabitedSet S) →
+  Π (- bnd : BoundedAbove S) →
+  UpperBound S (lub S inh bnd)
+
+axiom lub_least : evidence
+  Π (- S : CReal → Type) →
+  Π (- inh : InhabitedSet S) →
+  Π (- bnd : BoundedAbove S) →
+  Π (u : CReal) → UpperBound S u → cle (lub S inh bnd) u
+
+-- Basic field consequences.
+
+def cadd_zero_r : evidence Π (x : CReal) → EqCReal (cadd x czero) x :=
+  λ (x : CReal) →
+    eq-trans CReal (cadd x czero) (cadd czero x) x
+      (cadd_comm x czero)
+      (cadd_zero_l x)
+
+def cadd_neg_r : evidence Π (x : CReal) → EqCReal (cadd x (cneg x)) czero :=
+  λ (x : CReal) →
+    eq-trans CReal (cadd x (cneg x)) (cadd (cneg x) x) czero
+      (cadd_comm x (cneg x))
+      (cadd_neg_l x)
+
+def cmul_one_r : evidence Π (x : CReal) → EqCReal (cmul x cone) x :=
+  λ (x : CReal) →
+    eq-trans CReal (cmul x cone) (cmul cone x) x
+      (cmul_comm x cone)
+      (cmul_one_l x)
+
+def cmul_inv_r : evidence Π (x : CReal) → Π (- nz : Neq x czero) →
+                          EqCReal (cmul x (cinv x nz)) cone :=
+  λ (x : CReal) → λ (- nz : Neq x czero) →
+    eq-trans CReal (cmul x (cinv x nz)) (cmul (cinv x nz) x) cone
+      (cmul_comm x (cinv x nz))
+      (cmul_inv_l x nz)
+
+def cadd_cancel_l : evidence Π (a : CReal) → Π (x : CReal) → Π (y : CReal) →
+                             EqCReal (cadd a x) (cadd a y) → EqCReal x y :=
+  λ (a : CReal) → λ (x : CReal) → λ (y : CReal) →
+  λ (h : EqCReal (cadd a x) (cadd a y)) →
+    eq-trans CReal x (cadd czero x) y
+      (sym CReal (cadd czero x) x (cadd_zero_l x))
+      (eq-trans CReal (cadd czero x) (cadd (cadd (cneg a) a) x) y
+        (cong CReal CReal (λ (z : CReal) → cadd z x) czero (cadd (cneg a) a)
+          (sym CReal (cadd (cneg a) a) czero (cadd_neg_l a)))
+        (eq-trans CReal (cadd (cadd (cneg a) a) x) (cadd (cneg a) (cadd a x)) y
+          (cadd_assoc (cneg a) a x)
+          (eq-trans CReal (cadd (cneg a) (cadd a x)) (cadd (cneg a) (cadd a y)) y
+            (cong CReal CReal (λ (z : CReal) → cadd (cneg a) z) (cadd a x) (cadd a y) h)
+            (eq-trans CReal (cadd (cneg a) (cadd a y)) (cadd (cadd (cneg a) a) y) y
+              (sym CReal (cadd (cadd (cneg a) a) y) (cadd (cneg a) (cadd a y))
+                (cadd_assoc (cneg a) a y))
+              (eq-trans CReal (cadd (cadd (cneg a) a) y) (cadd czero y) y
+                (cong CReal CReal (λ (z : CReal) → cadd z y) (cadd (cneg a) a) czero
+                  (cadd_neg_l a))
+                (cadd_zero_l y))))))
+
+def cmul_zero_r : evidence Π (x : CReal) → EqCReal (cmul x czero) czero :=
+  λ (x : CReal) →
+    cadd_cancel_l (cmul x czero) (cmul x czero) czero
+      (eq-trans CReal
+        (cadd (cmul x czero) (cmul x czero))
+        (cmul x (cadd czero czero))
+        (cadd (cmul x czero) czero)
+        (sym CReal (cmul x (cadd czero czero)) (cadd (cmul x czero) (cmul x czero))
+          (cmul_distrib_l x czero czero))
+        (eq-trans CReal
+          (cmul x (cadd czero czero))
+          (cmul x czero)
+          (cadd (cmul x czero) czero)
+          (cong CReal CReal (λ (z : CReal) → cmul x z) (cadd czero czero) czero
+            (cadd_zero_l czero))
+          (sym CReal (cadd (cmul x czero) czero) (cmul x czero)
+            (cadd_zero_r (cmul x czero)))))
+
+def cmul_zero_l : evidence Π (x : CReal) → EqCReal (cmul czero x) czero :=
+  λ (x : CReal) →
+    eq-trans CReal (cmul czero x) (cmul x czero) czero
+      (cmul_comm czero x)
+      (cmul_zero_r x)
+
+def cneg_zero : evidence EqCReal (cneg czero) czero :=
+  eq-trans CReal (cneg czero) (cadd (cneg czero) czero) czero
+    (sym CReal (cadd (cneg czero) czero) (cneg czero) (cadd_zero_r (cneg czero)))
+    (cadd_neg_l czero)
+
+def czero_le_ctwo : evidence cle czero ctwo :=
+  rewrite (sym CReal (cadd czero czero) czero (cadd_zero_l czero))
+    motive (λ z → cle z ctwo)
+  in
+  cle_trans (cadd czero czero) (cadd czero cone) (cadd cone cone)
+    (cle_add_l czero czero cone czero_le_cone)
+    (rewrite (cadd_comm czero cone) motive (λ z → cle z (cadd cone cone)) in
+     cle_add_l cone czero cone czero_le_cone)
+
+-- Canonical embeddings of Nat and Int into CReal, Rational, and Irrational.
+
+def cnat : evidence Π (n : Nat) → CReal :=
+  λ (n : Nat) →
+    match n motive (λ _ → CReal)
+      | 0 => czero
+      | suc k => cadd cone (cnat k)
+
+def cint : evidence Π (z : Int) → CReal :=
+  λ (z : Int) →
+    match z motive (λ _ → CReal)
+      | mkInt p q => csub (cnat p) (cnat q)
+
+def Rational : spec Π (x : CReal) → Type :=
+  λ (x : CReal) →
+    Π (- R : Type) →
+    (Π (+ p : Int) → Π (+ q : Nat) →
+     Π (- nz : Neq (cnat (suc q)) czero) →
+     EqCReal x (cmul (cint p) (cinv (cnat (suc q)) nz)) → R) →
+    R
+
+def Irrational : spec Π (x : CReal) → Type :=
+  λ (x : CReal) → Rational x → Empty
+
+def cnat1_eq_cone : evidence EqCReal (cnat 1) cone :=
+  cadd_zero_r cone
+
+def cnat1_neq_czero : evidence Neq (cnat 1) czero :=
+  λ (h : EqCReal (cnat 1) czero) →
+    cone_neq_czero
+      (eq-trans CReal cone (cnat 1) czero
+        (sym CReal (cnat 1) cone cnat1_eq_cone)
+        h)
+
+def cinv_cone : evidence Π (- nz : Neq cone czero) → EqCReal (cinv cone nz) cone :=
+  λ (- nz : Neq cone czero) →
+    eq-trans CReal (cinv cone nz) (cmul (cinv cone nz) cone) cone
+      (sym CReal (cmul (cinv cone nz) cone) (cinv cone nz) (cmul_one_r (cinv cone nz)))
+      (cmul_inv_l cone nz)
+
+def cinv_cnat1 : evidence EqCReal (cinv (cnat 1) cnat1_neq_czero) cone :=
+  eq-trans CReal
+    (cinv (cnat 1) cnat1_neq_czero)
+    (cmul (cinv (cnat 1) cnat1_neq_czero) cone)
+    cone
+    (sym CReal (cmul (cinv (cnat 1) cnat1_neq_czero) cone)
+      (cinv (cnat 1) cnat1_neq_czero)
+      (cmul_one_r (cinv (cnat 1) cnat1_neq_czero)))
+    (eq-trans CReal
+      (cmul (cinv (cnat 1) cnat1_neq_czero) cone)
+      (cmul (cinv (cnat 1) cnat1_neq_czero) (cnat 1))
+      cone
+      (cong CReal CReal (λ (z : CReal) → cmul (cinv (cnat 1) cnat1_neq_czero) z)
+        cone (cnat 1) (sym CReal (cnat 1) cone cnat1_eq_cone))
+      (cmul_inv_l (cnat 1) cnat1_neq_czero))
+
+def cint_rational : evidence Π (z : Int) → Rational (cint z) :=
+  λ (z : Int) →
+  λ (- R : Type) →
+    match z motive (λ (wz : Int) →
+      (Π (+ p : Int) → Π (+ q : Nat) →
+       Π (- nz : Neq (cnat (suc q)) czero) →
+       EqCReal (cint wz) (cmul (cint p) (cinv (cnat (suc q)) nz)) → R) → R)
+      | mkInt zp zq =>
+          λ (k1 : Π (+ p : Int) → Π (+ q : Nat) →
+                  Π (- nz : Neq (cnat (suc q)) czero) →
+                  EqCReal (cint (mkInt zp zq)) (cmul (cint p) (cinv (cnat (suc q)) nz)) → R) →
+            k1 (mkInt zp zq) 0 cnat1_neq_czero
+              (eq-trans CReal (cint (mkInt zp zq)) (cmul (cint (mkInt zp zq)) cone)
+                (cmul (cint (mkInt zp zq)) (cinv (cnat 1) cnat1_neq_czero))
+                (sym CReal (cmul (cint (mkInt zp zq)) cone) (cint (mkInt zp zq))
+                  (cmul_one_r (cint (mkInt zp zq))))
+                (cong CReal CReal (λ (w : CReal) → cmul (cint (mkInt zp zq)) w)
+                  cone (cinv (cnat 1) cnat1_neq_czero)
+                  (sym CReal (cinv (cnat 1) cnat1_neq_czero) cone cinv_cnat1)))
+
+def cint_two_eq_ctwo : evidence EqCReal (cint (mkInt 2 0)) ctwo :=
+  eq-trans CReal
+    (cadd (cadd cone (cadd cone czero)) (cneg czero))
+    (cadd (cadd cone (cadd cone czero)) czero)
+    ctwo
+    (cong CReal CReal (λ (w : CReal) → cadd (cadd cone (cadd cone czero)) w)
+      (cneg czero) czero cneg_zero)
+    (eq-trans CReal
+      (cadd (cadd cone (cadd cone czero)) czero)
+      (cadd cone (cadd cone czero))
+      ctwo
+      (cadd_zero_r (cadd cone (cadd cone czero)))
+      (cong CReal CReal (λ (w : CReal) → cadd cone w)
+        (cadd cone czero) cone (cadd_zero_r cone)))
+
+def ctwo_rational : evidence Rational ctwo :=
+  rewrite (sym CReal (cint (mkInt 2 0)) ctwo cint_two_eq_ctwo)
+    motive (λ w → Rational w)
+  in
+  cint_rational (mkInt 2 0)
+
+-- Constructive 2-adic parity descent on Nat proving 2 * (q + 1)^2 != m^2.
+
+def paritySplit : evidence Π (+ m : Nat) →
+                           Π (- Q : Type) →
+                           (Π (+ k : Nat) → {m ≡ times 2 k : Nat} → Q) →
+                           (Π (+ k : Nat) → {m ≡ suc (times 2 k) : Nat} → Q) →
+                           Q :=
+  λ (+ m : Nat) →
+    match m motive (λ (x : Nat) →
+      Π (- Q : Type) →
+      (Π (+ k : Nat) → {x ≡ times 2 k : Nat} → Q) →
+      (Π (+ k : Nat) → {x ≡ suc (times 2 k) : Nat} → Q) →
+      Q)
+      | 0 =>
+          λ (- Q : Type) →
+          λ (onEven : Π (+ k : Nat) → {0 ≡ times 2 k : Nat} → Q) →
+          λ (_ : Π (+ k : Nat) → {0 ≡ suc (times 2 k) : Nat} → Q) →
+            onEven 0 refl
+      | suc m1 =>
+          λ (- Q : Type) →
+          λ (onEven : Π (+ k : Nat) → {suc m1 ≡ times 2 k : Nat} → Q) →
+          λ (onOdd : Π (+ k : Nat) → {suc m1 ≡ suc (times 2 k) : Nat} → Q) →
+            paritySplit m1 Q
+              (λ (+ k : Nat) → λ (ev : {m1 ≡ times 2 k : Nat}) →
+                onOdd k (cong Nat Nat (λ (z : Nat) → suc z) m1 (times 2 k) ev))
+              (λ (+ k : Nat) → λ (od : {m1 ≡ suc (times 2 k) : Nat}) →
+                onEven (suc k)
+                  (cong Nat Nat (λ (z : Nat) → suc z) m1 (suc (times 2 k)) od))
+
+def even_neq_odd : evidence Π (a : Nat) → Π (b : Nat) →
+                            {times 2 a ≡ suc (times 2 b) : Nat} → Empty :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) →
+                            {times 2 x ≡ suc (times 2 b) : Nat} → Empty)
+      | 0 =>
+          λ (b : Nat) → λ (h : {0 ≡ suc (times 2 b) : Nat}) →
+            natZeroNeqSuc (times 2 b) (idToPath Nat 0 (suc (times 2 b)) h)
+      | suc a1 =>
+          λ (b : Nat) →
+            (match b motive (λ (y : Nat) →
+                              {suc (suc (times 2 a1)) ≡ suc (times 2 y) : Nat} → Empty)
+              | 0 =>
+                  λ (h : {suc (suc (times 2 a1)) ≡ 1 : Nat}) →
+                    natSucNeqZero (times 2 a1)
+                      (idToPath Nat (suc (times 2 a1)) 0
+                        (inj-suc (suc (times 2 a1)) 0 h))
+              | suc b1 =>
+                  λ (h : {suc (suc (times 2 a1)) ≡ suc (suc (suc (times 2 b1))) : Nat}) →
+                    even_neq_odd a1 b1
+                      (inj-suc (times 2 a1) (suc (times 2 b1))
+                        (inj-suc (suc (times 2 a1)) (suc (suc (times 2 b1))) h)))
+
+def even_sq_nat : evidence Π (+ k : Nat) →
+                           {times (times 2 k) (times 2 k) ≡
+                            times 2 (times 2 (times k k)) : Nat} :=
+  λ (+ k : Nat) →
+    eq-trans Nat
+      (times (times 2 k) (times 2 k))
+      (times 2 (times k (times 2 k)))
+      (times 2 (times 2 (times k k)))
+      (times-assoc 2 k (times 2 k))
+      (cong Nat Nat (λ (z : Nat) → times 2 z)
+        (times k (times 2 k))
+        (times 2 (times k k))
+        (eq-trans Nat
+          (times k (times 2 k))
+          (times (times 2 k) k)
+          (times 2 (times k k))
+          (times-comm k (times 2 k))
+          (times-assoc 2 k k)))
+
+def odd_sq_nat : evidence Π (+ k : Nat) →
+                          {times (suc (times 2 k)) (suc (times 2 k)) ≡
+                           suc (times 2 (plus (times 2 (times k k)) (times 2 k))) : Nat} :=
+  λ (+ k : Nat) →
+    eq-trans Nat
+      (times (suc (times 2 k)) (suc (times 2 k)))
+      (plus (suc (times 2 k)) (times (times 2 k) (suc (times 2 k))))
+      (suc (times 2 (plus (times 2 (times k k)) (times 2 k))))
+      (times-suc-l (times 2 k) (suc (times 2 k)))
+      (cong Nat Nat (λ (z : Nat) → suc z)
+        (plus (times 2 k) (times (times 2 k) (suc (times 2 k))))
+        (times 2 (plus (times 2 (times k k)) (times 2 k)))
+        (eq-trans Nat
+          (plus (times 2 k) (times (times 2 k) (suc (times 2 k))))
+          (plus (times 2 k) (plus (times 2 k) (times (times 2 k) (times 2 k))))
+          (times 2 (plus (times 2 (times k k)) (times 2 k)))
+          refl
+          (eq-trans Nat
+            (plus (times 2 k) (plus (times 2 k) (times (times 2 k) (times 2 k))))
+            (plus (plus (times 2 k) (times 2 k)) (times 2 (times 2 (times k k))))
+            (times 2 (plus (times 2 (times k k)) (times 2 k)))
+            (eq-trans Nat
+              (plus (times 2 k) (plus (times 2 k) (times (times 2 k) (times 2 k))))
+              (plus (times 2 k) (plus (times 2 k) (times 2 (times 2 (times k k)))))
+              (plus (plus (times 2 k) (times 2 k)) (times 2 (times 2 (times k k))))
+              (cong Nat Nat (λ (z : Nat) → plus (times 2 k) (plus (times 2 k) z))
+                (times (times 2 k) (times 2 k))
+                (times 2 (times 2 (times k k)))
+                (even_sq_nat k))
+              (sym Nat
+                (plus (plus (times 2 k) (times 2 k)) (times 2 (times 2 (times k k))))
+                (plus (times 2 k) (plus (times 2 k) (times 2 (times 2 (times k k)))))
+                (plus-assoc (times 2 k) (times 2 k) (times 2 (times 2 (times k k))))))
+            (eq-trans Nat
+              (plus (plus (times 2 k) (times 2 k)) (times 2 (times 2 (times k k))))
+              (plus (times 2 (times 2 (times k k))) (times 2 (times 2 k)))
+              (times 2 (plus (times 2 (times k k)) (times 2 k)))
+              (eq-trans Nat
+                (plus (plus (times 2 k) (times 2 k)) (times 2 (times 2 (times k k))))
+                (plus (times 2 (times 2 (times k k))) (plus (times 2 k) (times 2 k)))
+                (plus (times 2 (times 2 (times k k))) (times 2 (times 2 k)))
+                (plus-comm (plus (times 2 k) (times 2 k)) (times 2 (times 2 (times k k))))
+                (cong Nat Nat (λ (z : Nat) → plus (times 2 (times 2 (times k k))) z)
+                  (plus (times 2 k) (times 2 k))
+                  (times 2 (times 2 k))
+                  (eq-trans Nat
+                    (plus (times 2 k) (times 2 k))
+                    (times (times 2 k) 2)
+                    (times 2 (times 2 k))
+                    (cong Nat Nat (λ (z : Nat) → plus (times 2 k) z)
+                      (times 2 k) (plus (times 2 k) 0)
+                      (sym Nat (plus (times 2 k) 0) (times 2 k) (plus-right-zero (times 2 k))))
+                    (times-comm (times 2 k) 2))))
+              (sym Nat
+                (times 2 (plus (times 2 (times k k)) (times 2 k)))
+                (plus (times 2 (times 2 (times k k))) (times 2 (times 2 k)))
+                (times-dist 2 (times 2 (times k k)) (times 2 k)))))))
+
+def double_le_one_empty : evidence Π (+ s : Nat) →
+                                   Le 1 s → Le (times 2 s) s → Empty :=
+  λ (+ s : Nat) → λ (pos : Le 1 s) → λ (le : Le (times 2 s) s) →
+    (match s motive (λ (w : Nat) → Le 1 w → Le (times 2 w) w → Empty)
+      | 0 => λ (bad : Empty) → λ (_ : Le 0 0) → bad
+      | suc s1 =>
+          λ (_ : Unit) → λ (le1 : Le (times 2 (suc s1)) (suc s1)) →
+            le-times-pos-cancel-l (suc s1) tt 2 1
+              (le-cast-l (times (suc s1) 2) (times 2 (suc s1)) (times (suc s1) 1)
+                (times-comm (suc s1) 2)
+                (le-cast-r (times 2 (suc s1)) (suc s1) (times (suc s1) 1)
+                  (sym Nat (times (suc s1) 1) (suc s1) (times-one-r (suc s1)))
+                  le1)))
+      pos le
+
+def sq_lt_from_double : evidence Π (+ a : Nat) → Π (+ b : Nat) →
+                                 {times 2 (times (suc a) (suc a)) ≡
+                                  times (suc b) (suc b) : Nat} →
+                                 Le (suc a) b :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+  λ (eq : {times 2 (times (suc a) (suc a)) ≡ times (suc b) (suc b) : Nat}) →
+    (match cmpNat (suc a) (suc b) motive (λ (o : CmpOrder) →
+        CmpNatAt (suc a) (suc b) o → Le (suc a) b)
+      | ordLt => λ (lt : Le (suc (suc a)) (suc b)) → lt
+      | ordEq =>
+          λ (same : {suc a ≡ suc b : Nat}) →
+            matchEmpty
+              (double_le_one_empty (times (suc b) (suc b)) tt
+                (le-cast-l
+                  (times 2 (times (suc b) (suc b)))
+                  (times 2 (times (suc a) (suc a)))
+                  (times (suc b) (suc b))
+                  (cong Nat Nat (λ (z : Nat) → times 2 (times z z)) (suc b) (suc a)
+                    (sym Nat (suc a) (suc b) same))
+                  (le-cast-l
+                    (times 2 (times (suc a) (suc a)))
+                    (times (suc b) (suc b))
+                    (times (suc b) (suc b))
+                    eq
+                    (le-refl (times (suc b) (suc b))))))
+              motive (λ _ → Le (suc a) b)
+      | ordGt =>
+          λ (gt : Le (suc (suc b)) (suc a)) →
+            matchEmpty
+              (double_le_one_empty (times (suc a) (suc a)) tt
+                (le-cast-l
+                  (times 2 (times (suc a) (suc a)))
+                  (times (suc b) (suc b))
+                  (times (suc a) (suc a))
+                  eq
+                  (le-trans
+                    (times (suc b) (suc b))
+                    (times (suc a) (suc b))
+                    (times (suc a) (suc a))
+                    (times-mono-l (suc b) (suc a) (suc b)
+                      (le-trans (suc b) (suc (suc b)) (suc a) (le-step (suc b)) gt))
+                    (times-mono-r (suc a) (suc b) (suc a)
+                      (le-trans (suc b) (suc (suc b)) (suc a) (le-step (suc b)) gt)))))
+              motive (λ _ → Le (suc a) b))
+      (cmpNat-sound (suc a) (suc b))
+
+def no_sqrt2_nat : evidence Π (fuel : Nat) → Π (+ q : Nat) → Π (+ m : Nat) →
+                            Le (suc q) fuel →
+                            {times 2 (times (suc q) (suc q)) ≡ times m m : Nat} →
+                            Empty :=
+  λ (fuel : Nat) →
+    match fuel motive (λ (f : Nat) →
+      Π (+ q : Nat) → Π (+ m : Nat) →
+      Le (suc q) f →
+      {times 2 (times (suc q) (suc q)) ≡ times m m : Nat} →
+      Empty)
+      | 0 =>
+          λ (+ q : Nat) → λ (+ m : Nat) →
+          λ (bad : Empty) →
+          λ (_ : {times 2 (times (suc q) (suc q)) ≡ times m m : Nat}) →
+            bad
+      | suc fuel1 =>
+          λ (+ q : Nat) → λ (+ m : Nat) →
+          λ (leQ : Le q fuel1) →
+          λ (eq : {times 2 (times (suc q) (suc q)) ≡ times m m : Nat}) →
+            paritySplit m Empty
+              (λ (+ k : Nat) → λ (ev : {m ≡ times 2 k : Nat}) →
+                (match k motive (λ (w : Nat) →
+                    {m ≡ times 2 w : Nat} → Empty)
+                  | 0 =>
+                      λ (ev0 : {m ≡ 0 : Nat}) →
+                        natSucNeqZero
+                          (suc (times 2 (plus q (times (suc q) q))))
+                          (idToPath Nat
+                            (times 2 (times (suc q) (suc q)))
+                            0
+                            (eq-trans Nat
+                              (times 2 (times (suc q) (suc q)))
+                              (times m m)
+                              0
+                              eq
+                              (cong Nat Nat (λ (z : Nat) → times z z) m 0 ev0)))
+                  | suc k1 =>
+                      λ (evS : {m ≡ times 2 (suc k1) : Nat}) →
+                        no_sqrt2_nat fuel1 k1 (suc q)
+                          (le-trans (suc k1) q fuel1
+                            (sq_lt_from_double k1 q
+                              (sym Nat
+                                (times (suc q) (suc q))
+                                (times 2 (times (suc k1) (suc k1)))
+                                (times-pos-cancel-l 2 tt
+                                  (times (suc q) (suc q))
+                                  (times 2 (times (suc k1) (suc k1)))
+                                  (eq-trans Nat
+                                    (times 2 (times (suc q) (suc q)))
+                                    (times m m)
+                                    (times 2 (times 2 (times (suc k1) (suc k1))))
+                                    eq
+                                    (eq-trans Nat
+                                      (times m m)
+                                      (times (times 2 (suc k1)) (times 2 (suc k1)))
+                                      (times 2 (times 2 (times (suc k1) (suc k1))))
+                                      (cong Nat Nat (λ (z : Nat) → times z z)
+                                        m (times 2 (suc k1)) evS)
+                                      (even_sq_nat (suc k1)))))))
+                            leQ)
+                          (sym Nat
+                            (times (suc q) (suc q))
+                            (times 2 (times (suc k1) (suc k1)))
+                            (times-pos-cancel-l 2 tt
+                              (times (suc q) (suc q))
+                              (times 2 (times (suc k1) (suc k1)))
+                              (eq-trans Nat
+                                (times 2 (times (suc q) (suc q)))
+                                (times m m)
+                                (times 2 (times 2 (times (suc k1) (suc k1))))
+                                eq
+                                (eq-trans Nat
+                                  (times m m)
+                                  (times (times 2 (suc k1)) (times 2 (suc k1)))
+                                  (times 2 (times 2 (times (suc k1) (suc k1))))
+                                  (cong Nat Nat (λ (z : Nat) → times z z)
+                                    m (times 2 (suc k1)) evS)
+                                  (even_sq_nat (suc k1)))))))
+                  ev)
+              (λ (+ k : Nat) → λ (od : {m ≡ suc (times 2 k) : Nat}) →
+                even_neq_odd
+                  (times (suc q) (suc q))
+                  (plus (times 2 (times k k)) (times 2 k))
+                  (eq-trans Nat
+                    (times 2 (times (suc q) (suc q)))
+                    (times m m)
+                    (suc (times 2 (plus (times 2 (times k k)) (times 2 k))))
+                    eq
+                    (eq-trans Nat
+                      (times m m)
+                      (times (suc (times 2 k)) (suc (times 2 k)))
+                      (suc (times 2 (plus (times 2 (times k k)) (times 2 k))))
+                      (cong Nat Nat (λ (z : Nat) → times z z) m (suc (times 2 k)) od)
+                      (odd_sq_nat k))))
+
+-- Order injectivity of cnat and square root of 2 via LUB completeness.
+
+def cnat_nonneg : evidence Π (n : Nat) → cle czero (cnat n) :=
+  λ (n : Nat) →
+    match n motive (λ (k : Nat) → cle czero (cnat k))
+      | 0 => cle_refl czero
+      | suc k1 =>
+          rewrite (sym CReal (cadd czero czero) czero (cadd_zero_l czero))
+            motive (λ z → cle z (cadd cone (cnat k1)))
+          in
+          cle_trans (cadd czero czero) (cadd czero (cnat k1)) (cadd cone (cnat k1))
+            (cle_add_l czero czero (cnat k1) (cnat_nonneg k1))
+            (rewrite (cadd_comm czero (cnat k1))
+              motive (λ z → cle z (cadd cone (cnat k1)))
+             in
+             rewrite (cadd_comm cone (cnat k1))
+               motive (λ z → cle (cadd (cnat k1) czero) z)
+             in
+             cle_add_l (cnat k1) czero cone czero_le_cone)
+
+def cnat_suc_neq_zero : evidence Π (n : Nat) → Neq (cnat (suc n)) czero :=
+  λ (n : Nat) → λ (eq : EqCReal (cadd cone (cnat n)) czero) →
+    cone_neq_czero
+      (cle_antisym cone czero
+        (rewrite (sym CReal (cadd cone czero) cone (cadd_zero_r cone))
+          motive (λ z → cle z czero)
+         in
+         rewrite (sym CReal (cadd cone (cnat n)) czero eq)
+           motive (λ z → cle (cadd cone czero) z)
+         in
+         cle_add_l cone czero (cnat n) (cnat_nonneg n))
+        czero_le_cone)
+
+def cnat_inj : evidence Π (m : Nat) → Π (n : Nat) →
+                        EqCReal (cnat m) (cnat n) → {m ≡ n : Nat} :=
+  λ (m : Nat) →
+    match m motive (λ (x : Nat) → Π (n : Nat) →
+                            EqCReal (cnat x) (cnat n) → {x ≡ n : Nat})
+      | 0 =>
+          λ (n : Nat) →
+            (match n motive (λ (y : Nat) → EqCReal czero (cnat y) → {0 ≡ y : Nat})
+              | 0 => λ (_ : EqCReal czero czero) → refl
+              | suc n1 =>
+                  λ (h : EqCReal czero (cnat (suc n1))) →
+                    matchEmpty
+                      (cnat_suc_neq_zero n1 (sym CReal czero (cnat (suc n1)) h))
+                      motive (λ _ → {0 ≡ suc n1 : Nat}))
+      | suc m1 =>
+          λ (n : Nat) →
+            (match n motive (λ (y : Nat) → EqCReal (cnat (suc m1)) (cnat y) → {suc m1 ≡ y : Nat})
+              | 0 =>
+                  λ (h : EqCReal (cnat (suc m1)) czero) →
+                    matchEmpty (cnat_suc_neq_zero m1 h)
+                      motive (λ _ → {suc m1 ≡ 0 : Nat})
+              | suc n1 =>
+                  λ (h : EqCReal (cadd cone (cnat m1)) (cadd cone (cnat n1))) →
+                    cong Nat Nat (λ (z : Nat) → suc z) m1 n1
+                      (cnat_inj m1 n1 (cadd_cancel_l cone (cnat m1) (cnat n1) h)))
+
+-- Ordered-field and ring consequences needed to eliminate extra axioms.
+
+def cneg_unique : evidence Π (x : CReal) → Π (y : CReal) →
+                           EqCReal (cadd x y) czero → EqCReal y (cneg x) :=
+  λ (x : CReal) → λ (y : CReal) → λ (h : EqCReal (cadd x y) czero) →
+    cadd_cancel_l x y (cneg x)
+      (eq-trans CReal (cadd x y) czero (cadd x (cneg x))
+        h
+        (sym CReal (cadd x (cneg x)) czero (cadd_neg_r x)))
+
+def cneg_invol : evidence Π (x : CReal) → EqCReal (cneg (cneg x)) x :=
+  λ (x : CReal) →
+    sym CReal x (cneg (cneg x)) (cneg_unique (cneg x) x (cadd_neg_l x))
+
+def cneg_add : evidence Π (x : CReal) → Π (y : CReal) →
+                        EqCReal (cneg (cadd x y)) (cadd (cneg x) (cneg y)) :=
+  λ (x : CReal) → λ (y : CReal) →
+    sym CReal (cadd (cneg x) (cneg y)) (cneg (cadd x y))
+      (cneg_unique (cadd x y) (cadd (cneg x) (cneg y))
+        (eq-trans CReal
+          (cadd (cadd x y) (cadd (cneg x) (cneg y)))
+          (cadd x (cadd y (cadd (cneg x) (cneg y))))
+          czero
+          (cadd_assoc x y (cadd (cneg x) (cneg y)))
+          (eq-trans CReal
+            (cadd x (cadd y (cadd (cneg x) (cneg y))))
+            (cadd x (cadd (cneg x) (cadd y (cneg y))))
+            czero
+            (cong CReal CReal (λ (z : CReal) → cadd x z)
+              (cadd y (cadd (cneg x) (cneg y)))
+              (cadd (cneg x) (cadd y (cneg y)))
+              (eq-trans CReal
+                (cadd y (cadd (cneg x) (cneg y)))
+                (cadd (cadd y (cneg x)) (cneg y))
+                (cadd (cneg x) (cadd y (cneg y)))
+                (sym CReal (cadd (cadd y (cneg x)) (cneg y)) (cadd y (cadd (cneg x) (cneg y)))
+                  (cadd_assoc y (cneg x) (cneg y)))
+                (eq-trans CReal
+                  (cadd (cadd y (cneg x)) (cneg y))
+                  (cadd (cadd (cneg x) y) (cneg y))
+                  (cadd (cneg x) (cadd y (cneg y)))
+                  (cong CReal CReal (λ (z : CReal) → cadd z (cneg y))
+                    (cadd y (cneg x)) (cadd (cneg x) y) (cadd_comm y (cneg x)))
+                  (cadd_assoc (cneg x) y (cneg y)))))
+            (eq-trans CReal
+              (cadd x (cadd (cneg x) (cadd y (cneg y))))
+              (cadd x (cadd (cneg x) czero))
+              czero
+              (cong CReal CReal (λ (z : CReal) → cadd x (cadd (cneg x) z))
+                (cadd y (cneg y)) czero (cadd_neg_r y))
+              (eq-trans CReal
+                (cadd x (cadd (cneg x) czero))
+                (cadd x (cneg x))
+                czero
+                (cong CReal CReal (λ (z : CReal) → cadd x z)
+                  (cadd (cneg x) czero) (cneg x) (cadd_zero_r (cneg x)))
+                (cadd_neg_r x))))))
+
+def cmul_distrib_r : evidence Π (a : CReal) → Π (b : CReal) → Π (c : CReal) →
+                              EqCReal (cmul (cadd a b) c) (cadd (cmul a c) (cmul b c)) :=
+  λ (a : CReal) → λ (b : CReal) → λ (c : CReal) →
+    eq-trans CReal (cmul (cadd a b) c) (cmul c (cadd a b)) (cadd (cmul a c) (cmul b c))
+      (cmul_comm (cadd a b) c)
+      (eq-trans CReal (cmul c (cadd a b)) (cadd (cmul c a) (cmul c b)) (cadd (cmul a c) (cmul b c))
+        (cmul_distrib_l c a b)
+        (eq-trans CReal
+          (cadd (cmul c a) (cmul c b))
+          (cadd (cmul a c) (cmul c b))
+          (cadd (cmul a c) (cmul b c))
+          (cong CReal CReal (λ (z : CReal) → cadd z (cmul c b))
+            (cmul c a) (cmul a c) (cmul_comm c a))
+          (cong CReal CReal (λ (z : CReal) → cadd (cmul a c) z)
+            (cmul c b) (cmul b c) (cmul_comm c b))))
+
+def cmul_neg_l : evidence Π (x : CReal) → Π (y : CReal) →
+                          EqCReal (cmul (cneg x) y) (cneg (cmul x y)) :=
+  λ (x : CReal) → λ (y : CReal) →
+    cneg_unique (cmul x y) (cmul (cneg x) y)
+      (eq-trans CReal
+        (cadd (cmul x y) (cmul (cneg x) y))
+        (cmul (cadd x (cneg x)) y)
+        czero
+        (sym CReal (cmul (cadd x (cneg x)) y) (cadd (cmul x y) (cmul (cneg x) y))
+          (cmul_distrib_r x (cneg x) y))
+        (eq-trans CReal (cmul (cadd x (cneg x)) y) (cmul czero y) czero
+          (cong CReal CReal (λ (z : CReal) → cmul z y) (cadd x (cneg x)) czero (cadd_neg_r x))
+          (cmul_zero_l y)))
+
+def cmul_neg_r : evidence Π (x : CReal) → Π (y : CReal) →
+                          EqCReal (cmul x (cneg y)) (cneg (cmul x y)) :=
+  λ (x : CReal) → λ (y : CReal) →
+    eq-trans CReal (cmul x (cneg y)) (cmul (cneg y) x) (cneg (cmul x y))
+      (cmul_comm x (cneg y))
+      (eq-trans CReal (cmul (cneg y) x) (cneg (cmul y x)) (cneg (cmul x y))
+        (cmul_neg_l y x)
+        (cong CReal CReal cneg (cmul y x) (cmul x y) (cmul_comm y x)))
+
+def cmul_neg_neg : evidence Π (x : CReal) → Π (y : CReal) →
+                            EqCReal (cmul (cneg x) (cneg y)) (cmul x y) :=
+  λ (x : CReal) → λ (y : CReal) →
+    eq-trans CReal (cmul (cneg x) (cneg y)) (cneg (cmul x (cneg y))) (cmul x y)
+      (cmul_neg_l x (cneg y))
+      (eq-trans CReal (cneg (cmul x (cneg y))) (cneg (cneg (cmul x y))) (cmul x y)
+        (cong CReal CReal cneg (cmul x (cneg y)) (cneg (cmul x y)) (cmul_neg_r x y))
+        (cneg_invol (cmul x y)))
+
+def cle_mul_mono_l : evidence Π (a : CReal) → Π (b : CReal) → Π (c : CReal) →
+                              cle czero a → cle b c → cle (cmul a b) (cmul a c) :=
+  λ (a : CReal) → λ (b : CReal) → λ (c : CReal) →
+  λ (ha : cle czero a) → λ (hbc : cle b c) →
+    rewrite
+      (sym CReal (cadd (cmul a b) czero) (cmul a b) (cadd_zero_r (cmul a b)))
+      motive (λ z → cle z (cmul a c))
+    in
+    rewrite
+      (sym CReal
+        (cadd (cmul a b) (cmul a (cadd (cneg b) c)))
+        (cmul a c)
+        (eq-trans CReal
+          (cadd (cmul a b) (cmul a (cadd (cneg b) c)))
+          (cadd (cmul a b) (cadd (cneg (cmul a b)) (cmul a c)))
+          (cmul a c)
+          (cong CReal CReal (λ (w : CReal) → cadd (cmul a b) w)
+            (cmul a (cadd (cneg b) c))
+            (cadd (cneg (cmul a b)) (cmul a c))
+            (eq-trans CReal
+              (cmul a (cadd (cneg b) c))
+              (cadd (cmul a (cneg b)) (cmul a c))
+              (cadd (cneg (cmul a b)) (cmul a c))
+              (cmul_distrib_l a (cneg b) c)
+              (cong CReal CReal (λ (w : CReal) → cadd w (cmul a c))
+                (cmul a (cneg b)) (cneg (cmul a b)) (cmul_neg_r a b))))
+          (eq-trans CReal
+            (cadd (cmul a b) (cadd (cneg (cmul a b)) (cmul a c)))
+            (cadd (cadd (cmul a b) (cneg (cmul a b))) (cmul a c))
+            (cmul a c)
+            (sym CReal
+              (cadd (cadd (cmul a b) (cneg (cmul a b))) (cmul a c))
+              (cadd (cmul a b) (cadd (cneg (cmul a b)) (cmul a c)))
+              (cadd_assoc (cmul a b) (cneg (cmul a b)) (cmul a c)))
+            (eq-trans CReal
+              (cadd (cadd (cmul a b) (cneg (cmul a b))) (cmul a c))
+              (cadd czero (cmul a c))
+              (cmul a c)
+              (cong CReal CReal (λ (w : CReal) → cadd w (cmul a c))
+                (cadd (cmul a b) (cneg (cmul a b))) czero (cadd_neg_r (cmul a b)))
+              (cadd_zero_l (cmul a c))))))
+      motive (λ z → cle (cadd (cmul a b) czero) z)
+    in
+    cle_add_l (cmul a b) czero (cmul a (cadd (cneg b) c))
+      (cle_mul_nonneg a (cadd (cneg b) c) ha
+        (rewrite (sym CReal (cadd (cneg b) b) czero (cadd_neg_l b))
+          motive (λ z → cle z (cadd (cneg b) c))
+         in
+         cle_add_l (cneg b) b c hbc))
+
+def cnat_add : evidence Π (m : Nat) → Π (n : Nat) →
+                        EqCReal (cnat (plus m n)) (cadd (cnat m) (cnat n)) :=
+  λ (m : Nat) →
+    match m motive (λ (k : Nat) → Π (n : Nat) →
+                            EqCReal (cnat (plus k n)) (cadd (cnat k) (cnat n)))
+      | 0 => λ (n : Nat) → sym CReal (cadd czero (cnat n)) (cnat n) (cadd_zero_l (cnat n))
+      | suc m1 =>
+          λ (n : Nat) →
+            eq-trans CReal
+              (cadd cone (cnat (plus m1 n)))
+              (cadd cone (cadd (cnat m1) (cnat n)))
+              (cadd (cadd cone (cnat m1)) (cnat n))
+              (cong CReal CReal (λ (z : CReal) → cadd cone z)
+                (cnat (plus m1 n)) (cadd (cnat m1) (cnat n)) (cnat_add m1 n))
+              (sym CReal
+                (cadd (cadd cone (cnat m1)) (cnat n))
+                (cadd cone (cadd (cnat m1) (cnat n)))
+                (cadd_assoc cone (cnat m1) (cnat n)))
+
+def cnat_mul : evidence Π (m : Nat) → Π (n : Nat) →
+                        EqCReal (cnat (times m n)) (cmul (cnat m) (cnat n)) :=
+  λ (m : Nat) →
+    match m motive (λ (k : Nat) → Π (n : Nat) →
+                            EqCReal (cnat (times k n)) (cmul (cnat k) (cnat n)))
+      | 0 =>
+          λ (n : Nat) →
+            eq-trans CReal (cnat (times 0 n)) czero (cmul czero (cnat n))
+              (cong Nat CReal cnat (times 0 n) 0 (times-comm 0 n))
+              (sym CReal (cmul czero (cnat n)) czero (cmul_zero_l (cnat n)))
+      | suc m1 =>
+          λ (n : Nat) →
+            eq-trans CReal
+              (cnat (times (suc m1) n))
+              (cnat (plus n (times m1 n)))
+              (cmul (cadd cone (cnat m1)) (cnat n))
+              (cong Nat CReal cnat (times (suc m1) n) (plus n (times m1 n))
+                (times-suc-l m1 n))
+              (eq-trans CReal
+                (cnat (plus n (times m1 n)))
+                (cadd (cnat n) (cnat (times m1 n)))
+                (cmul (cadd cone (cnat m1)) (cnat n))
+                (cnat_add n (times m1 n))
+                (eq-trans CReal
+                  (cadd (cnat n) (cnat (times m1 n)))
+                  (cadd (cmul cone (cnat n)) (cmul (cnat m1) (cnat n)))
+                  (cmul (cadd cone (cnat m1)) (cnat n))
+                  (eq-trans CReal
+                    (cadd (cnat n) (cnat (times m1 n)))
+                    (cadd (cmul cone (cnat n)) (cnat (times m1 n)))
+                    (cadd (cmul cone (cnat n)) (cmul (cnat m1) (cnat n)))
+                    (cong CReal CReal (λ (z : CReal) → cadd z (cnat (times m1 n)))
+                      (cnat n) (cmul cone (cnat n))
+                      (sym CReal (cmul cone (cnat n)) (cnat n) (cmul_one_l (cnat n))))
+                    (cong CReal CReal (λ (z : CReal) → cadd (cmul cone (cnat n)) z)
+                      (cnat (times m1 n)) (cmul (cnat m1) (cnat n)) (cnat_mul m1 n)))
+                  (sym CReal
+                    (cmul (cadd cone (cnat m1)) (cnat n))
+                    (cadd (cmul cone (cnat n)) (cmul (cnat m1) (cnat n)))
+                    (cmul_distrib_r cone (cnat m1) (cnat n)))))
+
+def cnat_two_eq_ctwo : evidence EqCReal (cnat 2) ctwo :=
+  cong CReal CReal (λ (z : CReal) → cadd cone z) (cadd cone czero) cone (cadd_zero_r cone)
+
+def csub_suc_cancel : evidence Π (a : CReal) → Π (b : CReal) →
+                               EqCReal (csub (cadd cone a) (cadd cone b)) (csub a b) :=
+  λ (a : CReal) → λ (b : CReal) →
+    eq-trans CReal
+      (cadd (cadd cone a) (cneg (cadd cone b)))
+      (cadd (cadd cone a) (cadd (cneg cone) (cneg b)))
+      (cadd a (cneg b))
+      (cong CReal CReal (λ (z : CReal) → cadd (cadd cone a) z)
+        (cneg (cadd cone b)) (cadd (cneg cone) (cneg b)) (cneg_add cone b))
+      (eq-trans CReal
+        (cadd (cadd cone a) (cadd (cneg cone) (cneg b)))
+        (cadd cone (cadd a (cadd (cneg cone) (cneg b))))
+        (cadd a (cneg b))
+        (cadd_assoc cone a (cadd (cneg cone) (cneg b)))
+        (eq-trans CReal
+          (cadd cone (cadd a (cadd (cneg cone) (cneg b))))
+          (cadd cone (cadd (cneg cone) (cadd a (cneg b))))
+          (cadd a (cneg b))
+          (cong CReal CReal (λ (z : CReal) → cadd cone z)
+            (cadd a (cadd (cneg cone) (cneg b)))
+            (cadd (cneg cone) (cadd a (cneg b)))
+            (eq-trans CReal
+              (cadd a (cadd (cneg cone) (cneg b)))
+              (cadd (cadd a (cneg cone)) (cneg b))
+              (cadd (cneg cone) (cadd a (cneg b)))
+              (sym CReal (cadd (cadd a (cneg cone)) (cneg b)) (cadd a (cadd (cneg cone) (cneg b)))
+                (cadd_assoc a (cneg cone) (cneg b)))
+              (eq-trans CReal
+                (cadd (cadd a (cneg cone)) (cneg b))
+                (cadd (cadd (cneg cone) a) (cneg b))
+                (cadd (cneg cone) (cadd a (cneg b)))
+                (cong CReal CReal (λ (z : CReal) → cadd z (cneg b))
+                  (cadd a (cneg cone)) (cadd (cneg cone) a) (cadd_comm a (cneg cone)))
+                (cadd_assoc (cneg cone) a (cneg b)))))
+          (eq-trans CReal
+            (cadd cone (cadd (cneg cone) (cadd a (cneg b))))
+            (cadd (cadd cone (cneg cone)) (cadd a (cneg b)))
+            (cadd a (cneg b))
+            (sym CReal
+              (cadd (cadd cone (cneg cone)) (cadd a (cneg b)))
+              (cadd cone (cadd (cneg cone) (cadd a (cneg b))))
+              (cadd_assoc cone (cneg cone) (cadd a (cneg b))))
+            (eq-trans CReal
+              (cadd (cadd cone (cneg cone)) (cadd a (cneg b)))
+              (cadd czero (cadd a (cneg b)))
+              (cadd a (cneg b))
+              (cong CReal CReal (λ (z : CReal) → cadd z (cadd a (cneg b)))
+                (cadd cone (cneg cone)) czero (cadd_neg_r cone))
+              (cadd_zero_l (cadd a (cneg b)))))))
+
+-- Dedekind cut { x >= 0 | x^2 <= 2 } and csqrt2 := lub Sqrt2Set.
+
+def Sqrt2Set : spec Π (x : CReal) → Type :=
+  λ (x : CReal) → cle czero x × cle (cmul x x) ctwo
+
+def sqrt2_inh : evidence InhabitedSet Sqrt2Set :=
+  λ (- Q : Type) → λ (k : Π (x : CReal) → Sqrt2Set x → Q) →
+    k czero
+      (cle_refl czero,
+       rewrite (cmul_zero_l czero)
+         motive (λ z → cle z ctwo)
+       in czero_le_ctwo)
+
+def sqrt2_upper_ctwo : evidence UpperBound Sqrt2Set ctwo :=
+  λ (x : CReal) → λ (inS : Sqrt2Set x) →
+    let (nx, sqle) = inS in
+    match cle_total x ctwo motive (λ _ → cle x ctwo)
+      | left le => le
+      | right ge =>
+          matchEmpty
+            (cone_neq_czero
+              (cle_antisym cone czero
+                (cle_trans cone ctwo czero
+                  (rewrite (sym CReal (cadd cone czero) cone (cadd_zero_r cone))
+                    motive (λ z → cle z ctwo)
+                   in
+                   cle_add_l cone czero cone czero_le_cone)
+                  (rewrite (sym CReal (cadd (cneg ctwo) ctwo) czero (cadd_neg_l ctwo))
+                    motive (λ z → cle ctwo z)
+                   in
+                   rewrite
+                     (sym CReal
+                       (cadd (cneg ctwo) (cmul ctwo ctwo))
+                       ctwo
+                       (eq-trans CReal
+                         (cadd (cneg ctwo) (cmul ctwo ctwo))
+                         (cadd (cneg ctwo) (cadd ctwo ctwo))
+                         ctwo
+                         (cong CReal CReal (λ (w : CReal) → cadd (cneg ctwo) w)
+                           (cmul ctwo ctwo) (cadd ctwo ctwo)
+                           (eq-trans CReal
+                             (cmul (cadd cone cone) ctwo)
+                             (cadd (cmul cone ctwo) (cmul cone ctwo))
+                             (cadd ctwo ctwo)
+                             (cmul_distrib_r cone cone ctwo)
+                             (eq-trans CReal
+                               (cadd (cmul cone ctwo) (cmul cone ctwo))
+                               (cadd ctwo (cmul cone ctwo))
+                               (cadd ctwo ctwo)
+                               (cong CReal CReal (λ (w : CReal) → cadd w (cmul cone ctwo))
+                                 (cmul cone ctwo) ctwo (cmul_one_l ctwo))
+                               (cong CReal CReal (λ (w : CReal) → cadd ctwo w)
+                                 (cmul cone ctwo) ctwo (cmul_one_l ctwo)))))
+                         (eq-trans CReal
+                           (cadd (cneg ctwo) (cadd ctwo ctwo))
+                           (cadd (cadd (cneg ctwo) ctwo) ctwo)
+                           ctwo
+                           (sym CReal
+                             (cadd (cadd (cneg ctwo) ctwo) ctwo)
+                             (cadd (cneg ctwo) (cadd ctwo ctwo))
+                             (cadd_assoc (cneg ctwo) ctwo ctwo))
+                           (eq-trans CReal
+                             (cadd (cadd (cneg ctwo) ctwo) ctwo)
+                             (cadd czero ctwo)
+                             ctwo
+                             (cong CReal CReal (λ (w : CReal) → cadd w ctwo)
+                               (cadd (cneg ctwo) ctwo) czero (cadd_neg_l ctwo))
+                             (cadd_zero_l ctwo)))))
+                     motive (λ z → cle z (cadd (cneg ctwo) ctwo))
+                   in
+                   cle_add_l (cneg ctwo) (cmul ctwo ctwo) ctwo
+                     (cle_trans (cmul ctwo ctwo) (cmul ctwo x) ctwo
+                       (cle_mul_mono_l ctwo ctwo x czero_le_ctwo ge)
+                       (cle_trans (cmul ctwo x) (cmul x x) ctwo
+                         (rewrite (cmul_comm ctwo x)
+                           motive (λ z → cle z (cmul x x))
+                          in
+                          cle_mul_mono_l x ctwo x nx ge)
+                         sqle))))
+                czero_le_cone))
+            motive (λ _ → cle x ctwo)
+
+def sqrt2_bnd : evidence BoundedAbove Sqrt2Set :=
+  λ (- Q : Type) → λ (k : Π (u : CReal) → UpperBound Sqrt2Set u → Q) →
+    k ctwo sqrt2_upper_ctwo
+
+def csqrt2 : evidence CReal :=
+  lub Sqrt2Set sqrt2_inh sqrt2_bnd
+
+def csqrt2_nonneg : evidence cle czero csqrt2 :=
+  lub_upper Sqrt2Set sqrt2_inh sqrt2_bnd czero
+    (cle_refl czero,
+     rewrite (cmul_zero_l czero)
+       motive (λ z → cle z ctwo)
+     in czero_le_ctwo)
+
+-- Derive csqrt2 * csqrt2 = ctwo directly from the ordered-field and lub axioms.
+
+def cadd_cancel_sub : evidence Π (a : CReal) → Π (b : CReal) → Π (c : CReal) →
+                               EqCReal (csub (cadd a b) (cadd a c)) (csub b c) :=
+  λ (a : CReal) → λ (b : CReal) → λ (c : CReal) →
+    eq-trans CReal
+      (cadd (cadd a b) (cneg (cadd a c)))
+      (cadd (cadd a b) (cadd (cneg a) (cneg c)))
+      (cadd b (cneg c))
+      (cong CReal CReal (λ (z : CReal) → cadd (cadd a b) z)
+        (cneg (cadd a c)) (cadd (cneg a) (cneg c)) (cneg_add a c))
+      (eq-trans CReal
+        (cadd (cadd a b) (cadd (cneg a) (cneg c)))
+        (cadd a (cadd b (cadd (cneg a) (cneg c))))
+        (cadd b (cneg c))
+        (cadd_assoc a b (cadd (cneg a) (cneg c)))
+        (eq-trans CReal
+          (cadd a (cadd b (cadd (cneg a) (cneg c))))
+          (cadd a (cadd (cneg a) (cadd b (cneg c))))
+          (cadd b (cneg c))
+          (cong CReal CReal (λ (z : CReal) → cadd a z)
+            (cadd b (cadd (cneg a) (cneg c)))
+            (cadd (cneg a) (cadd b (cneg c)))
+            (eq-trans CReal
+              (cadd b (cadd (cneg a) (cneg c)))
+              (cadd (cadd b (cneg a)) (cneg c))
+              (cadd (cneg a) (cadd b (cneg c)))
+              (sym CReal (cadd (cadd b (cneg a)) (cneg c)) (cadd b (cadd (cneg a) (cneg c)))
+                (cadd_assoc b (cneg a) (cneg c)))
+              (eq-trans CReal
+                (cadd (cadd b (cneg a)) (cneg c))
+                (cadd (cadd (cneg a) b) (cneg c))
+                (cadd (cneg a) (cadd b (cneg c)))
+                (cong CReal CReal (λ (z : CReal) → cadd z (cneg c))
+                  (cadd b (cneg a)) (cadd (cneg a) b) (cadd_comm b (cneg a)))
+                (cadd_assoc (cneg a) b (cneg c)))))
+          (eq-trans CReal
+            (cadd a (cadd (cneg a) (cadd b (cneg c))))
+            (cadd (cadd a (cneg a)) (cadd b (cneg c)))
+            (cadd b (cneg c))
+            (sym CReal
+              (cadd (cadd a (cneg a)) (cadd b (cneg c)))
+              (cadd a (cadd (cneg a) (cadd b (cneg c))))
+              (cadd_assoc a (cneg a) (cadd b (cneg c))))
+            (eq-trans CReal
+              (cadd (cadd a (cneg a)) (cadd b (cneg c)))
+              (cadd czero (cadd b (cneg c)))
+              (cadd b (cneg c))
+              (cong CReal CReal (λ (z : CReal) → cadd z (cadd b (cneg c)))
+                (cadd a (cneg a)) czero (cadd_neg_r a))
+              (cadd_zero_l (cadd b (cneg c)))))))
+
+def cadd_swap_mid : evidence Π (a : CReal) → Π (b : CReal) → Π (c : CReal) → Π (d : CReal) →
+                             EqCReal (cadd (cadd a b) (cadd c d)) (cadd (cadd a c) (cadd b d)) :=
+  λ (a : CReal) → λ (b : CReal) → λ (c : CReal) → λ (d : CReal) →
+    eq-trans CReal
+      (cadd (cadd a b) (cadd c d))
+      (cadd a (cadd b (cadd c d)))
+      (cadd (cadd a c) (cadd b d))
+      (cadd_assoc a b (cadd c d))
+      (eq-trans CReal
+        (cadd a (cadd b (cadd c d)))
+        (cadd a (cadd c (cadd b d)))
+        (cadd (cadd a c) (cadd b d))
+        (cong CReal CReal (λ (z : CReal) → cadd a z)
+          (cadd b (cadd c d))
+          (cadd c (cadd b d))
+          (eq-trans CReal
+            (cadd b (cadd c d))
+            (cadd (cadd b c) d)
+            (cadd c (cadd b d))
+            (sym CReal (cadd (cadd b c) d) (cadd b (cadd c d)) (cadd_assoc b c d))
+            (eq-trans CReal
+              (cadd (cadd b c) d)
+              (cadd (cadd c b) d)
+              (cadd c (cadd b d))
+              (cong CReal CReal (λ (z : CReal) → cadd z d) (cadd b c) (cadd c b) (cadd_comm b c))
+              (cadd_assoc c b d))))
+        (sym CReal
+          (cadd (cadd a c) (cadd b d))
+          (cadd a (cadd c (cadd b d)))
+          (cadd_assoc a c (cadd b d))))
+
+def cmul_swap_mid : evidence Π (a : CReal) → Π (b : CReal) → Π (c : CReal) → Π (d : CReal) →
+                             EqCReal (cmul (cmul a b) (cmul c d)) (cmul (cmul a c) (cmul b d)) :=
+  λ (a : CReal) → λ (b : CReal) → λ (c : CReal) → λ (d : CReal) →
+    eq-trans CReal
+      (cmul (cmul a b) (cmul c d))
+      (cmul a (cmul b (cmul c d)))
+      (cmul (cmul a c) (cmul b d))
+      (cmul_assoc a b (cmul c d))
+      (eq-trans CReal
+        (cmul a (cmul b (cmul c d)))
+        (cmul a (cmul c (cmul b d)))
+        (cmul (cmul a c) (cmul b d))
+        (cong CReal CReal (λ (z : CReal) → cmul a z)
+          (cmul b (cmul c d))
+          (cmul c (cmul b d))
+          (eq-trans CReal
+            (cmul b (cmul c d))
+            (cmul (cmul b c) d)
+            (cmul c (cmul b d))
+            (sym CReal (cmul (cmul b c) d) (cmul b (cmul c d)) (cmul_assoc b c d))
+            (eq-trans CReal
+              (cmul (cmul b c) d)
+              (cmul (cmul c b) d)
+              (cmul c (cmul b d))
+              (cong CReal CReal (λ (z : CReal) → cmul z d) (cmul b c) (cmul c b) (cmul_comm b c))
+              (cmul_assoc c b d))))
+        (sym CReal
+          (cmul (cmul a c) (cmul b d))
+          (cmul a (cmul c (cmul b d)))
+          (cmul_assoc a c (cmul b d))))
+
+def cmul_sub_r : evidence Π (a : CReal) → Π (b : CReal) → Π (c : CReal) →
+                          EqCReal (cmul (csub a b) c) (csub (cmul a c) (cmul b c)) :=
+  λ (a : CReal) → λ (b : CReal) → λ (c : CReal) →
+    eq-trans CReal
+      (cmul (cadd a (cneg b)) c)
+      (cadd (cmul a c) (cmul (cneg b) c))
+      (cadd (cmul a c) (cneg (cmul b c)))
+      (cmul_distrib_r a (cneg b) c)
+      (cong CReal CReal (λ (z : CReal) → cadd (cmul a c) z)
+        (cmul (cneg b) c) (cneg (cmul b c)) (cmul_neg_l b c))
+
+def cmul_sub_l : evidence Π (a : CReal) → Π (b : CReal) → Π (c : CReal) →
+                          EqCReal (cmul a (csub b c)) (csub (cmul a b) (cmul a c)) :=
+  λ (a : CReal) → λ (b : CReal) → λ (c : CReal) →
+    eq-trans CReal
+      (cmul a (cadd b (cneg c)))
+      (cadd (cmul a b) (cmul a (cneg c)))
+      (cadd (cmul a b) (cneg (cmul a c)))
+      (cmul_distrib_l a b (cneg c))
+      (cong CReal CReal (λ (z : CReal) → cadd (cmul a b) z)
+        (cmul a (cneg c)) (cneg (cmul a c)) (cmul_neg_r a c))
+
+def csub_eq_zero : evidence Π (x : CReal) → Π (y : CReal) →
+                            EqCReal (csub x y) czero → EqCReal x y :=
+  λ (x : CReal) → λ (y : CReal) → λ (h : EqCReal (csub x y) czero) →
+    eq-trans CReal x (cadd x czero) y
+      (sym CReal (cadd x czero) x (cadd_zero_r x))
+      (eq-trans CReal (cadd x czero) (cadd x (cadd (cneg y) y)) y
+        (cong CReal CReal (λ (z : CReal) → cadd x z) czero (cadd (cneg y) y)
+          (sym CReal (cadd (cneg y) y) czero (cadd_neg_l y)))
+        (eq-trans CReal (cadd x (cadd (cneg y) y)) (cadd (cadd x (cneg y)) y) y
+          (sym CReal (cadd (cadd x (cneg y)) y) (cadd x (cadd (cneg y) y))
+            (cadd_assoc x (cneg y) y))
+          (eq-trans CReal (cadd (cadd x (cneg y)) y) (cadd czero y) y
+            (cong CReal CReal (λ (z : CReal) → cadd z y) (cadd x (cneg y)) czero h)
+            (cadd_zero_l y))))
+
+def cle_from_csub_nonneg : evidence Π (x : CReal) → Π (y : CReal) →
+                                    cle czero (csub y x) → cle x y :=
+  λ (x : CReal) → λ (y : CReal) → λ (h : cle czero (csub y x)) →
+    rewrite (sym CReal (cadd x czero) x (cadd_zero_r x))
+      motive (λ z → cle z y)
+    in
+    rewrite
+      (sym CReal
+        (cadd x (cadd y (cneg x)))
+        y
+        (eq-trans CReal
+          (cadd x (cadd y (cneg x)))
+          (cadd x (cadd (cneg x) y))
+          y
+          (cong CReal CReal (λ (w : CReal) → cadd x w)
+            (cadd y (cneg x)) (cadd (cneg x) y) (cadd_comm y (cneg x)))
+          (eq-trans CReal
+            (cadd x (cadd (cneg x) y))
+            (cadd (cadd x (cneg x)) y)
+            y
+            (sym CReal (cadd (cadd x (cneg x)) y) (cadd x (cadd (cneg x) y))
+              (cadd_assoc x (cneg x) y))
+            (eq-trans CReal
+              (cadd (cadd x (cneg x)) y)
+              (cadd czero y)
+              y
+              (cong CReal CReal (λ (w : CReal) → cadd w y)
+                (cadd x (cneg x)) czero (cadd_neg_r x))
+              (cadd_zero_l y)))))
+      motive (λ z → cle (cadd x czero) z)
+    in
+    cle_add_l x czero (csub y x) h
+
+def cle_to_csub_nonneg : evidence Π (x : CReal) → Π (y : CReal) →
+                                  cle x y → cle czero (csub y x) :=
+  λ (x : CReal) → λ (y : CReal) → λ (h : cle x y) →
+    rewrite (sym CReal (cadd (cneg x) x) czero (cadd_neg_l x))
+      motive (λ z → cle z (cadd y (cneg x)))
+    in
+    rewrite (cadd_comm y (cneg x))
+      motive (λ z → cle (cadd (cneg x) x) z)
+    in
+    cle_add_l (cneg x) x y h
+
+def cadd_nonneg : evidence Π (x : CReal) → Π (y : CReal) →
+                           cle czero x → cle czero y → cle czero (cadd x y) :=
+  λ (x : CReal) → λ (y : CReal) → λ (hx : cle czero x) → λ (hy : cle czero y) →
+    rewrite (sym CReal (cadd czero czero) czero (cadd_zero_l czero))
+      motive (λ z → cle z (cadd x y))
+    in
+    cle_trans (cadd czero czero) (cadd czero y) (cadd x y)
+      (cle_add_l czero czero y hy)
+      (rewrite (cadd_comm czero y)
+        motive (λ z → cle z (cadd x y))
+       in
+       rewrite (cadd_comm x y)
+         motive (λ z → cle (cadd y czero) z)
+       in
+       cle_add_l y czero x hx)
+
+def cle_add_pos_neq_zero : evidence Π (x : CReal) → Π (y : CReal) →
+                                    cle czero x → cle czero y → Neq y czero →
+                                    Neq (cadd x y) czero :=
+  λ (x : CReal) → λ (y : CReal) →
+  λ (hx : cle czero x) → λ (hy : cle czero y) → λ (ny : Neq y czero) →
+  λ (eq : EqCReal (cadd x y) czero) →
+    ny
+      (cle_antisym y czero
+        (rewrite (sym CReal (cadd czero y) y (cadd_zero_l y))
+          motive (λ z → cle z czero)
+         in
+         rewrite (sym CReal (cadd x y) czero eq)
+           motive (λ z → cle (cadd czero y) z)
+         in
+         rewrite (cadd_comm czero y)
+           motive (λ z → cle z (cadd x y))
+         in
+         rewrite (cadd_comm x y)
+           motive (λ z → cle (cadd y czero) z)
+         in
+         cle_add_l y czero x hx)
+        hy)
+
+def cmul_cancel_r_zero : evidence Π (a : CReal) → Π (b : CReal) →
+                                  Neq b czero → EqCReal (cmul a b) czero →
+                                  EqCReal a czero :=
+  λ (a : CReal) → λ (b : CReal) → λ (nb : Neq b czero) → λ (h : EqCReal (cmul a b) czero) →
+    eq-trans CReal a (cmul a cone) czero
+      (sym CReal (cmul a cone) a (cmul_one_r a))
+      (eq-trans CReal (cmul a cone) (cmul a (cmul b (cinv b nb))) czero
+        (cong CReal CReal (λ (z : CReal) → cmul a z) cone (cmul b (cinv b nb))
+          (sym CReal (cmul b (cinv b nb)) cone (cmul_inv_r b nb)))
+        (eq-trans CReal (cmul a (cmul b (cinv b nb))) (cmul (cmul a b) (cinv b nb)) czero
+          (sym CReal (cmul (cmul a b) (cinv b nb)) (cmul a (cmul b (cinv b nb)))
+            (cmul_assoc a b (cinv b nb)))
+          (eq-trans CReal (cmul (cmul a b) (cinv b nb)) (cmul czero (cinv b nb)) czero
+            (cong CReal CReal (λ (z : CReal) → cmul z (cinv b nb)) (cmul a b) czero h)
+            (cmul_zero_l (cinv b nb)))))
+
+def cmul_cancel_inv : evidence Π (a : CReal) → Π (d : CReal) → Π (- nz : Neq d czero) →
+                               EqCReal (cmul a (cinv d nz)) czero → EqCReal a czero :=
+  λ (a : CReal) → λ (d : CReal) → λ (- nz : Neq d czero) →
+  λ (h : EqCReal (cmul a (cinv d nz)) czero) →
+    eq-trans CReal a (cmul a cone) czero
+      (sym CReal (cmul a cone) a (cmul_one_r a))
+      (eq-trans CReal (cmul a cone) (cmul a (cmul (cinv d nz) d)) czero
+        (cong CReal CReal (λ (z : CReal) → cmul a z) cone (cmul (cinv d nz) d)
+          (sym CReal (cmul (cinv d nz) d) cone (cmul_inv_l d nz)))
+        (eq-trans CReal (cmul a (cmul (cinv d nz) d)) (cmul (cmul a (cinv d nz)) d) czero
+          (sym CReal (cmul (cmul a (cinv d nz)) d) (cmul a (cmul (cinv d nz) d))
+            (cmul_assoc a (cinv d nz) d))
+          (eq-trans CReal (cmul (cmul a (cinv d nz)) d) (cmul czero d) czero
+            (cong CReal CReal (λ (z : CReal) → cmul z d) (cmul a (cinv d nz)) czero h)
+            (cmul_zero_l d))))
+
+def cmul_neq_zero : evidence Π (a : CReal) → Π (b : CReal) →
+                             Neq a czero → Neq b czero → Neq (cmul a b) czero :=
+  λ (a : CReal) → λ (b : CReal) → λ (na : Neq a czero) → λ (nb : Neq b czero) →
+  λ (h : EqCReal (cmul a b) czero) →
+    na (cmul_cancel_r_zero a b nb h)
+
+def cinv_neq_zero : evidence Π (a : CReal) → Π (- nz : Neq a czero) →
+                             Neq (cinv a nz) czero :=
+  λ (a : CReal) → λ (- nz : Neq a czero) → λ (h : EqCReal (cinv a nz) czero) →
+    cone_neq_czero
+      (eq-trans CReal cone (cmul a (cinv a nz)) czero
+        (sym CReal (cmul a (cinv a nz)) cone (cmul_inv_r a nz))
+        (eq-trans CReal (cmul a (cinv a nz)) (cmul a czero) czero
+          (cong CReal CReal (λ (z : CReal) → cmul a z) (cinv a nz) czero h)
+          (cmul_zero_r a)))
+
+def cinv_nonneg : evidence Π (a : CReal) → Π (- nz : Neq a czero) →
+                           cle czero a → cle czero (cinv a nz) :=
+  λ (a : CReal) → λ (- nz : Neq a czero) → λ (ha : cle czero a) →
+    match cle_total czero (cinv a nz) motive (λ _ → cle czero (cinv a nz))
+      | left le => le
+      | right ge =>
+          matchEmpty
+            (cone_neq_czero
+              (cle_antisym cone czero
+                (rewrite (sym CReal (cadd cone czero) cone (cadd_zero_r cone))
+                  motive (λ z → cle z czero)
+                 in
+                 rewrite (sym CReal (cadd cone (cneg cone)) czero (cadd_neg_r cone))
+                   motive (λ z → cle (cadd cone czero) z)
+                 in
+                 cle_add_l cone czero (cneg cone)
+                   (rewrite
+                     (sym CReal
+                       (cmul a (cneg (cinv a nz)))
+                       (cneg cone)
+                       (eq-trans CReal
+                         (cmul a (cneg (cinv a nz)))
+                         (cneg (cmul a (cinv a nz)))
+                         (cneg cone)
+                         (cmul_neg_r a (cinv a nz))
+                         (cong CReal CReal cneg (cmul a (cinv a nz)) cone (cmul_inv_r a nz))))
+                     motive (λ z → cle czero z)
+                    in
+                    cle_mul_nonneg a (cneg (cinv a nz)) ha
+                      (rewrite
+                        (sym CReal
+                          (cadd czero (cneg (cinv a nz)))
+                          (cneg (cinv a nz))
+                          (cadd_zero_l (cneg (cinv a nz))))
+                        motive (λ z → cle czero z)
+                       in
+                       cle_to_csub_nonneg (cinv a nz) czero ge)))
+                czero_le_cone))
+            motive (λ _ → cle czero (cinv a nz))
+
+def csq_diff : evidence Π (x : CReal) → Π (y : CReal) →
+                        EqCReal (cmul (csub x y) (cadd x y)) (csub (cmul x x) (cmul y y)) :=
+  λ (x : CReal) → λ (y : CReal) →
+    eq-trans CReal
+      (cmul (csub x y) (cadd x y))
+      (csub (cmul x (cadd x y)) (cmul y (cadd x y)))
+      (csub (cmul x x) (cmul y y))
+      (cmul_sub_r x y (cadd x y))
+      (eq-trans CReal
+        (csub (cmul x (cadd x y)) (cmul y (cadd x y)))
+        (csub (cadd (cmul x y) (cmul x x)) (cadd (cmul x y) (cmul y y)))
+        (csub (cmul x x) (cmul y y))
+        (eq-trans CReal
+          (csub (cmul x (cadd x y)) (cmul y (cadd x y)))
+          (csub (cadd (cmul x y) (cmul x x)) (cmul y (cadd x y)))
+          (csub (cadd (cmul x y) (cmul x x)) (cadd (cmul x y) (cmul y y)))
+          (cong CReal CReal (λ (z : CReal) → csub z (cmul y (cadd x y)))
+            (cmul x (cadd x y))
+            (cadd (cmul x y) (cmul x x))
+            (eq-trans CReal
+              (cmul x (cadd x y))
+              (cadd (cmul x x) (cmul x y))
+              (cadd (cmul x y) (cmul x x))
+              (cmul_distrib_l x x y)
+              (cadd_comm (cmul x x) (cmul x y))))
+          (cong CReal CReal (λ (z : CReal) → csub (cadd (cmul x y) (cmul x x)) z)
+            (cmul y (cadd x y))
+            (cadd (cmul x y) (cmul y y))
+            (eq-trans CReal
+              (cmul y (cadd x y))
+              (cadd (cmul y x) (cmul y y))
+              (cadd (cmul x y) (cmul y y))
+              (cmul_distrib_l y x y)
+              (cong CReal CReal (λ (z : CReal) → cadd z (cmul y y))
+                (cmul y x) (cmul x y) (cmul_comm y x)))))
+        (cadd_cancel_sub (cmul x y) (cmul x x) (cmul y y)))
+
+def cle_sq_cancel : evidence Π (x : CReal) → Π (y : CReal) →
+                             cle czero x → cle czero y → Neq y czero →
+                             cle (cmul x x) (cmul y y) → cle x y :=
+  λ (x : CReal) → λ (y : CReal) →
+  λ (hx : cle czero x) → λ (hy : cle czero y) → λ (ny : Neq y czero) →
+  λ (hsq : cle (cmul x x) (cmul y y)) →
+    match cle_total x y motive (λ _ → cle x y)
+      | left le => le
+      | right ge =>
+          rewrite
+            (csub_eq_zero x y
+              (cmul_cancel_r_zero (csub x y) (cadd x y)
+                (cle_add_pos_neq_zero x y hx hy ny)
+                (eq-trans CReal
+                  (cmul (csub x y) (cadd x y))
+                  (csub (cmul x x) (cmul y y))
+                  czero
+                  (csq_diff x y)
+                  (eq-trans CReal
+                    (csub (cmul x x) (cmul y y))
+                    (csub (cmul y y) (cmul y y))
+                    czero
+                    (cong CReal CReal (λ (z : CReal) → csub z (cmul y y))
+                      (cmul x x)
+                      (cmul y y)
+                      (cle_antisym (cmul x x) (cmul y y) hsq
+                        (cle_trans (cmul y y) (cmul y x) (cmul x x)
+                          (cle_mul_mono_l y y x hy ge)
+                          (rewrite (cmul_comm y x)
+                            motive (λ z → cle z (cmul x x))
+                           in
+                           cle_mul_mono_l x y x hx ge))))
+                    (cadd_neg_r (cmul y y))))))
+            motive (λ z → cle z y)
+          in
+          cle_refl y
+
+def csub_div_l : evidence Π (p : CReal) → Π (q : CReal) → Π (d : CReal) →
+                          Π (- nz : Neq d czero) →
+                          EqCReal (csub (cmul p (cinv d nz)) q)
+                                  (cmul (csub p (cmul q d)) (cinv d nz)) :=
+  λ (p : CReal) → λ (q : CReal) → λ (d : CReal) → λ (- nz : Neq d czero) →
+    eq-trans CReal
+      (csub (cmul p (cinv d nz)) q)
+      (csub (cmul p (cinv d nz)) (cmul (cmul q d) (cinv d nz)))
+      (cmul (csub p (cmul q d)) (cinv d nz))
+      (cong CReal CReal (λ (z : CReal) → csub (cmul p (cinv d nz)) z)
+        q
+        (cmul (cmul q d) (cinv d nz))
+        (eq-trans CReal q (cmul q cone) (cmul (cmul q d) (cinv d nz))
+          (sym CReal (cmul q cone) q (cmul_one_r q))
+          (eq-trans CReal (cmul q cone) (cmul q (cmul d (cinv d nz))) (cmul (cmul q d) (cinv d nz))
+            (cong CReal CReal (λ (z : CReal) → cmul q z) cone (cmul d (cinv d nz))
+              (sym CReal (cmul d (cinv d nz)) cone (cmul_inv_r d nz)))
+            (sym CReal (cmul (cmul q d) (cinv d nz)) (cmul q (cmul d (cinv d nz)))
+              (cmul_assoc q d (cinv d nz))))))
+      (sym CReal
+        (cmul (csub p (cmul q d)) (cinv d nz))
+        (csub (cmul p (cinv d nz)) (cmul (cmul q d) (cinv d nz)))
+        (cmul_sub_r p (cmul q d) (cinv d nz)))
+
+def csub_div_r : evidence Π (q : CReal) → Π (p : CReal) → Π (d : CReal) →
+                          Π (- nz : Neq d czero) →
+                          EqCReal (csub q (cmul p (cinv d nz)))
+                                  (cmul (csub (cmul q d) p) (cinv d nz)) :=
+  λ (q : CReal) → λ (p : CReal) → λ (d : CReal) → λ (- nz : Neq d czero) →
+    eq-trans CReal
+      (csub q (cmul p (cinv d nz)))
+      (csub (cmul (cmul q d) (cinv d nz)) (cmul p (cinv d nz)))
+      (cmul (csub (cmul q d) p) (cinv d nz))
+      (cong CReal CReal (λ (z : CReal) → csub z (cmul p (cinv d nz)))
+        q
+        (cmul (cmul q d) (cinv d nz))
+        (eq-trans CReal q (cmul q cone) (cmul (cmul q d) (cinv d nz))
+          (sym CReal (cmul q cone) q (cmul_one_r q))
+          (eq-trans CReal (cmul q cone) (cmul q (cmul d (cinv d nz))) (cmul (cmul q d) (cinv d nz))
+            (cong CReal CReal (λ (z : CReal) → cmul q z) cone (cmul d (cinv d nz))
+              (sym CReal (cmul d (cinv d nz)) cone (cmul_inv_r d nz)))
+            (sym CReal (cmul (cmul q d) (cinv d nz)) (cmul q (cmul d (cinv d nz)))
+              (cmul_assoc q d (cinv d nz))))))
+      (sym CReal
+        (cmul (csub (cmul q d) p) (cinv d nz))
+        (csub (cmul (cmul q d) (cinv d nz)) (cmul p (cinv d nz)))
+        (cmul_sub_r (cmul q d) p (cinv d nz)))
+
+def cmul_dd_invd2 : evidence Π (d : CReal) → Π (- nz : Neq d czero) →
+                             EqCReal (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz))) cone :=
+  λ (d : CReal) → λ (- nz : Neq d czero) →
+    eq-trans CReal
+      (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz)))
+      (cmul (cmul d (cinv d nz)) (cmul d (cinv d nz)))
+      cone
+      (cmul_swap_mid d d (cinv d nz) (cinv d nz))
+      (eq-trans CReal
+        (cmul (cmul d (cinv d nz)) (cmul d (cinv d nz)))
+        (cmul cone cone)
+        cone
+        (eq-trans CReal
+          (cmul (cmul d (cinv d nz)) (cmul d (cinv d nz)))
+          (cmul cone (cmul d (cinv d nz)))
+          (cmul cone cone)
+          (cong CReal CReal (λ (z : CReal) → cmul z (cmul d (cinv d nz)))
+            (cmul d (cinv d nz)) cone (cmul_inv_r d nz))
+          (cong CReal CReal (λ (z : CReal) → cmul cone z)
+            (cmul d (cinv d nz)) cone (cmul_inv_r d nz)))
+        (cmul_one_l cone))
+
+def csub_sq_div_r : evidence Π (c : CReal) → Π (n : CReal) → Π (d : CReal) →
+                             Π (- nz : Neq d czero) →
+                             EqCReal
+                               (csub c (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz))))
+                               (cmul (csub (cmul c (cmul d d)) (cmul n n))
+                                     (cmul (cinv d nz) (cinv d nz))) :=
+  λ (c : CReal) → λ (n : CReal) → λ (d : CReal) → λ (- nz : Neq d czero) →
+    eq-trans CReal
+      (csub c (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz))))
+      (csub
+        (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+        (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz))))
+      (cmul (csub (cmul c (cmul d d)) (cmul n n))
+            (cmul (cinv d nz) (cinv d nz)))
+      (eq-trans CReal
+        (csub c (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz))))
+        (csub
+          (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+          (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz))))
+        (csub
+          (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+          (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz))))
+        (cong CReal CReal (λ (z : CReal) → csub z (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz))))
+          c
+          (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+          (eq-trans CReal c (cmul c cone) (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+            (sym CReal (cmul c cone) c (cmul_one_r c))
+            (eq-trans CReal
+              (cmul c cone)
+              (cmul c (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz))))
+              (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+              (cong CReal CReal (λ (z : CReal) → cmul c z)
+                cone
+                (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz)))
+                (sym CReal (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz))) cone
+                  (cmul_dd_invd2 d nz)))
+              (sym CReal
+                (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+                (cmul c (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz))))
+                (cmul_assoc c (cmul d d) (cmul (cinv d nz) (cinv d nz)))))))
+        (cong CReal CReal
+          (λ (z : CReal) → csub (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz))) z)
+          (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz)))
+          (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz)))
+          (cmul_swap_mid n (cinv d nz) n (cinv d nz))))
+      (sym CReal
+        (cmul (csub (cmul c (cmul d d)) (cmul n n)) (cmul (cinv d nz) (cinv d nz)))
+        (csub
+          (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+          (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz))))
+        (cmul_sub_r (cmul c (cmul d d)) (cmul n n) (cmul (cinv d nz) (cinv d nz))))
+
+def csub_sq_div_l : evidence Π (n : CReal) → Π (d : CReal) → Π (c : CReal) →
+                             Π (- nz : Neq d czero) →
+                             EqCReal
+                               (csub (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz))) c)
+                               (cmul (csub (cmul n n) (cmul c (cmul d d)))
+                                     (cmul (cinv d nz) (cinv d nz))) :=
+  λ (n : CReal) → λ (d : CReal) → λ (c : CReal) → λ (- nz : Neq d czero) →
+    eq-trans CReal
+      (csub (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz))) c)
+      (csub
+        (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz)))
+        (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz))))
+      (cmul (csub (cmul n n) (cmul c (cmul d d)))
+            (cmul (cinv d nz) (cinv d nz)))
+      (eq-trans CReal
+        (csub (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz))) c)
+        (csub (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz))) c)
+        (csub
+          (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz)))
+          (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz))))
+        (cong CReal CReal (λ (z : CReal) → csub z c)
+          (cmul (cmul n (cinv d nz)) (cmul n (cinv d nz)))
+          (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz)))
+          (cmul_swap_mid n (cinv d nz) n (cinv d nz)))
+        (cong CReal CReal
+          (λ (z : CReal) → csub (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz))) z)
+          c
+          (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+          (eq-trans CReal c (cmul c cone) (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+            (sym CReal (cmul c cone) c (cmul_one_r c))
+            (eq-trans CReal
+              (cmul c cone)
+              (cmul c (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz))))
+              (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+              (cong CReal CReal (λ (z : CReal) → cmul c z)
+                cone
+                (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz)))
+                (sym CReal (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz))) cone
+                  (cmul_dd_invd2 d nz)))
+              (sym CReal
+                (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz)))
+                (cmul c (cmul (cmul d d) (cmul (cinv d nz) (cinv d nz))))
+                (cmul_assoc c (cmul d d) (cmul (cinv d nz) (cinv d nz))))))))
+      (sym CReal
+        (cmul (csub (cmul n n) (cmul c (cmul d d))) (cmul (cinv d nz) (cinv d nz)))
+        (csub
+          (cmul (cmul n n) (cmul (cinv d nz) (cinv d nz)))
+          (cmul (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz))))
+        (cmul_sub_r (cmul n n) (cmul c (cmul d d)) (cmul (cinv d nz) (cinv d nz))))
+
+def ctwo_mul : evidence Π (x : CReal) → EqCReal (cmul ctwo x) (cadd x x) :=
+  λ (x : CReal) →
+    eq-trans CReal
+      (cmul (cadd cone cone) x)
+      (cadd (cmul cone x) (cmul cone x))
+      (cadd x x)
+      (cmul_distrib_r cone cone x)
+      (eq-trans CReal
+        (cadd (cmul cone x) (cmul cone x))
+        (cadd x (cmul cone x))
+        (cadd x x)
+        (cong CReal CReal (λ (z : CReal) → cadd z (cmul cone x))
+          (cmul cone x) x (cmul_one_l x))
+        (cong CReal CReal (λ (z : CReal) → cadd x z)
+          (cmul cone x) x (cmul_one_l x)))
+
+def csq_add : evidence Π (a : CReal) → Π (b : CReal) →
+                       EqCReal
+                         (cmul (cadd a b) (cadd a b))
+                         (cadd (cadd (cmul a a) (cmul b b)) (cadd (cmul a b) (cmul a b))) :=
+  λ (a : CReal) → λ (b : CReal) →
+    eq-trans CReal
+      (cmul (cadd a b) (cadd a b))
+      (cadd (cmul a (cadd a b)) (cmul b (cadd a b)))
+      (cadd (cadd (cmul a a) (cmul b b)) (cadd (cmul a b) (cmul a b)))
+      (cmul_distrib_r a b (cadd a b))
+      (eq-trans CReal
+        (cadd (cmul a (cadd a b)) (cmul b (cadd a b)))
+        (cadd (cadd (cmul a a) (cmul a b)) (cadd (cmul b b) (cmul a b)))
+        (cadd (cadd (cmul a a) (cmul b b)) (cadd (cmul a b) (cmul a b)))
+        (eq-trans CReal
+          (cadd (cmul a (cadd a b)) (cmul b (cadd a b)))
+          (cadd (cadd (cmul a a) (cmul a b)) (cmul b (cadd a b)))
+          (cadd (cadd (cmul a a) (cmul a b)) (cadd (cmul b b) (cmul a b)))
+          (cong CReal CReal (λ (z : CReal) → cadd z (cmul b (cadd a b)))
+            (cmul a (cadd a b)) (cadd (cmul a a) (cmul a b)) (cmul_distrib_l a a b))
+          (cong CReal CReal (λ (z : CReal) → cadd (cadd (cmul a a) (cmul a b)) z)
+            (cmul b (cadd a b))
+            (cadd (cmul b b) (cmul a b))
+            (eq-trans CReal
+              (cmul b (cadd a b))
+              (cadd (cmul b a) (cmul b b))
+              (cadd (cmul b b) (cmul a b))
+              (cmul_distrib_l b a b)
+              (eq-trans CReal
+                (cadd (cmul b a) (cmul b b))
+                (cadd (cmul a b) (cmul b b))
+                (cadd (cmul b b) (cmul a b))
+                (cong CReal CReal (λ (z : CReal) → cadd z (cmul b b))
+                  (cmul b a) (cmul a b) (cmul_comm b a))
+                (cadd_comm (cmul a b) (cmul b b))))))
+        (cadd_swap_mid (cmul a a) (cmul a b) (cmul b b) (cmul a b)))
+
+def csq_sub : evidence Π (a : CReal) → Π (b : CReal) →
+                       EqCReal
+                         (cmul (csub a b) (csub a b))
+                         (csub (cadd (cmul a a) (cmul b b)) (cadd (cmul a b) (cmul a b))) :=
+  λ (a : CReal) → λ (b : CReal) →
+    eq-trans CReal
+      (cmul (cadd a (cneg b)) (cadd a (cneg b)))
+      (cadd (cadd (cmul a a) (cmul (cneg b) (cneg b)))
+            (cadd (cmul a (cneg b)) (cmul a (cneg b))))
+      (cadd (cadd (cmul a a) (cmul b b)) (cneg (cadd (cmul a b) (cmul a b))))
+      (csq_add a (cneg b))
+      (eq-trans CReal
+        (cadd (cadd (cmul a a) (cmul (cneg b) (cneg b)))
+              (cadd (cmul a (cneg b)) (cmul a (cneg b))))
+        (cadd (cadd (cmul a a) (cmul b b))
+              (cadd (cmul a (cneg b)) (cmul a (cneg b))))
+        (cadd (cadd (cmul a a) (cmul b b)) (cneg (cadd (cmul a b) (cmul a b))))
+        (cong CReal CReal
+          (λ (z : CReal) → cadd (cadd (cmul a a) z) (cadd (cmul a (cneg b)) (cmul a (cneg b))))
+          (cmul (cneg b) (cneg b)) (cmul b b) (cmul_neg_neg b b))
+        (cong CReal CReal
+          (λ (z : CReal) → cadd (cadd (cmul a a) (cmul b b)) z)
+          (cadd (cmul a (cneg b)) (cmul a (cneg b)))
+          (cneg (cadd (cmul a b) (cmul a b)))
+          (eq-trans CReal
+            (cadd (cmul a (cneg b)) (cmul a (cneg b)))
+            (cadd (cneg (cmul a b)) (cneg (cmul a b)))
+            (cneg (cadd (cmul a b) (cmul a b)))
+            (eq-trans CReal
+              (cadd (cmul a (cneg b)) (cmul a (cneg b)))
+              (cadd (cneg (cmul a b)) (cmul a (cneg b)))
+              (cadd (cneg (cmul a b)) (cneg (cmul a b)))
+              (cong CReal CReal (λ (z : CReal) → cadd z (cmul a (cneg b)))
+                (cmul a (cneg b)) (cneg (cmul a b)) (cmul_neg_r a b))
+              (cong CReal CReal (λ (z : CReal) → cadd (cneg (cmul a b)) z)
+                (cmul a (cneg b)) (cneg (cmul a b)) (cmul_neg_r a b)))
+            (sym CReal
+              (cneg (cadd (cmul a b) (cmul a b)))
+              (cadd (cneg (cmul a b)) (cneg (cmul a b)))
+              (cneg_add (cmul a b) (cmul a b))))))
+
+def csq_add_one : evidence Π (x : CReal) →
+                           EqCReal
+                             (cmul (cadd x cone) (cadd x cone))
+                             (cadd (cadd cone (cadd x x)) (cmul x x)) :=
+  λ (x : CReal) →
+    eq-trans CReal
+      (cmul (cadd x cone) (cadd x cone))
+      (cadd (cadd (cmul x x) (cmul cone cone)) (cadd (cmul x cone) (cmul x cone)))
+      (cadd (cadd cone (cadd x x)) (cmul x x))
+      (csq_add x cone)
+      (eq-trans CReal
+        (cadd (cadd (cmul x x) (cmul cone cone)) (cadd (cmul x cone) (cmul x cone)))
+        (cadd (cadd (cmul x x) cone) (cadd x x))
+        (cadd (cadd cone (cadd x x)) (cmul x x))
+        (eq-trans CReal
+          (cadd (cadd (cmul x x) (cmul cone cone)) (cadd (cmul x cone) (cmul x cone)))
+          (cadd (cadd (cmul x x) cone) (cadd (cmul x cone) (cmul x cone)))
+          (cadd (cadd (cmul x x) cone) (cadd x x))
+          (cong CReal CReal
+            (λ (z : CReal) → cadd (cadd (cmul x x) z) (cadd (cmul x cone) (cmul x cone)))
+            (cmul cone cone) cone (cmul_one_l cone))
+          (cong CReal CReal
+            (λ (z : CReal) → cadd (cadd (cmul x x) cone) z)
+            (cadd (cmul x cone) (cmul x cone))
+            (cadd x x)
+            (eq-trans CReal
+              (cadd (cmul x cone) (cmul x cone))
+              (cadd x (cmul x cone))
+              (cadd x x)
+              (cong CReal CReal (λ (z : CReal) → cadd z (cmul x cone))
+                (cmul x cone) x (cmul_one_r x))
+              (cong CReal CReal (λ (z : CReal) → cadd x z)
+                (cmul x cone) x (cmul_one_r x)))))
+        (eq-trans CReal
+          (cadd (cadd (cmul x x) cone) (cadd x x))
+          (cadd (cmul x x) (cadd cone (cadd x x)))
+          (cadd (cadd cone (cadd x x)) (cmul x x))
+          (cadd_assoc (cmul x x) cone (cadd x x))
+          (cadd_comm (cmul x x) (cadd cone (cadd x x)))))
+
+def poly_a_diff : evidence Π (s : CReal) →
+                           EqCReal
+                             (csub (cmul ctwo (cadd s cone)) (cmul s (cadd s ctwo)))
+                             (csub ctwo (cmul s s)) :=
+  λ (s : CReal) →
+    eq-trans CReal
+      (csub (cmul ctwo (cadd s cone)) (cmul s (cadd s ctwo)))
+      (csub (cadd (cmul ctwo s) ctwo) (cadd (cmul ctwo s) (cmul s s)))
+      (csub ctwo (cmul s s))
+      (eq-trans CReal
+        (csub (cmul ctwo (cadd s cone)) (cmul s (cadd s ctwo)))
+        (csub (cadd (cmul ctwo s) ctwo) (cmul s (cadd s ctwo)))
+        (csub (cadd (cmul ctwo s) ctwo) (cadd (cmul ctwo s) (cmul s s)))
+        (cong CReal CReal (λ (z : CReal) → csub z (cmul s (cadd s ctwo)))
+          (cmul ctwo (cadd s cone))
+          (cadd (cmul ctwo s) ctwo)
+          (eq-trans CReal
+            (cmul ctwo (cadd s cone))
+            (cadd (cmul ctwo s) (cmul ctwo cone))
+            (cadd (cmul ctwo s) ctwo)
+            (cmul_distrib_l ctwo s cone)
+            (cong CReal CReal (λ (z : CReal) → cadd (cmul ctwo s) z)
+              (cmul ctwo cone) ctwo (cmul_one_r ctwo))))
+        (cong CReal CReal (λ (z : CReal) → csub (cadd (cmul ctwo s) ctwo) z)
+          (cmul s (cadd s ctwo))
+          (cadd (cmul ctwo s) (cmul s s))
+          (eq-trans CReal
+            (cmul s (cadd s ctwo))
+            (cadd (cmul s s) (cmul s ctwo))
+            (cadd (cmul ctwo s) (cmul s s))
+            (cmul_distrib_l s s ctwo)
+            (eq-trans CReal
+              (cadd (cmul s s) (cmul s ctwo))
+              (cadd (cmul s s) (cmul ctwo s))
+              (cadd (cmul ctwo s) (cmul s s))
+              (cong CReal CReal (λ (z : CReal) → cadd (cmul s s) z)
+                (cmul s ctwo) (cmul ctwo s) (cmul_comm s ctwo))
+              (cadd_comm (cmul s s) (cmul ctwo s))))))
+      (cadd_cancel_sub (cmul ctwo s) ctwo (cmul s s))
+
+def poly_a_sq_inner : evidence Π (s : CReal) →
+                               EqCReal
+                                 (csub (cmul (cadd s ctwo) (cadd s ctwo))
+                                       (cmul ctwo (cmul (cadd s cone) (cadd s cone))))
+                                 (csub ctwo (cmul s s)) :=
+  λ (s : CReal) →
+    eq-trans CReal
+      (csub (cmul (cadd s ctwo) (cadd s ctwo))
+            (cmul ctwo (cmul (cadd s cone) (cadd s cone))))
+      (csub
+        (cadd (cmul (cadd s cone) (cadd s cone))
+              (cadd cone (cadd (cadd s cone) (cadd s cone))))
+        (cadd (cmul (cadd s cone) (cadd s cone))
+              (cmul (cadd s cone) (cadd s cone))))
+      (csub ctwo (cmul s s))
+      (eq-trans CReal
+        (csub (cmul (cadd s ctwo) (cadd s ctwo))
+              (cmul ctwo (cmul (cadd s cone) (cadd s cone))))
+        (csub
+          (cadd (cmul (cadd s cone) (cadd s cone))
+                (cadd cone (cadd (cadd s cone) (cadd s cone))))
+          (cmul ctwo (cmul (cadd s cone) (cadd s cone))))
+        (csub
+          (cadd (cmul (cadd s cone) (cadd s cone))
+                (cadd cone (cadd (cadd s cone) (cadd s cone))))
+          (cadd (cmul (cadd s cone) (cadd s cone))
+                (cmul (cadd s cone) (cadd s cone))))
+        (cong CReal CReal
+          (λ (z : CReal) → csub z (cmul ctwo (cmul (cadd s cone) (cadd s cone))))
+          (cmul (cadd s ctwo) (cadd s ctwo))
+          (cadd (cmul (cadd s cone) (cadd s cone))
+                (cadd cone (cadd (cadd s cone) (cadd s cone))))
+          (eq-trans CReal
+            (cmul (cadd s (cadd cone cone)) (cadd s (cadd cone cone)))
+            (cmul (cadd (cadd s cone) cone) (cadd (cadd s cone) cone))
+            (cadd (cmul (cadd s cone) (cadd s cone))
+                  (cadd cone (cadd (cadd s cone) (cadd s cone))))
+            (cong CReal CReal (λ (z : CReal) → cmul z z)
+              (cadd s (cadd cone cone))
+              (cadd (cadd s cone) cone)
+              (sym CReal (cadd (cadd s cone) cone) (cadd s (cadd cone cone))
+                (cadd_assoc s cone cone)))
+            (eq-trans CReal
+              (cmul (cadd (cadd s cone) cone) (cadd (cadd s cone) cone))
+              (cadd (cadd cone (cadd (cadd s cone) (cadd s cone)))
+                    (cmul (cadd s cone) (cadd s cone)))
+              (cadd (cmul (cadd s cone) (cadd s cone))
+                    (cadd cone (cadd (cadd s cone) (cadd s cone))))
+              (csq_add_one (cadd s cone))
+              (cadd_comm
+                (cadd cone (cadd (cadd s cone) (cadd s cone)))
+                (cmul (cadd s cone) (cadd s cone))))))
+        (cong CReal CReal
+          (λ (z : CReal) →
+            csub (cadd (cmul (cadd s cone) (cadd s cone))
+                       (cadd cone (cadd (cadd s cone) (cadd s cone)))) z)
+          (cmul ctwo (cmul (cadd s cone) (cadd s cone)))
+          (cadd (cmul (cadd s cone) (cadd s cone))
+                (cmul (cadd s cone) (cadd s cone)))
+          (ctwo_mul (cmul (cadd s cone) (cadd s cone)))))
+      (eq-trans CReal
+        (csub
+          (cadd (cmul (cadd s cone) (cadd s cone))
+                (cadd cone (cadd (cadd s cone) (cadd s cone))))
+          (cadd (cmul (cadd s cone) (cadd s cone))
+                (cmul (cadd s cone) (cadd s cone))))
+        (csub
+          (cadd cone (cadd (cadd s cone) (cadd s cone)))
+          (cmul (cadd s cone) (cadd s cone)))
+        (csub ctwo (cmul s s))
+        (cadd_cancel_sub
+          (cmul (cadd s cone) (cadd s cone))
+          (cadd cone (cadd (cadd s cone) (cadd s cone)))
+          (cmul (cadd s cone) (cadd s cone)))
+        (eq-trans CReal
+          (csub
+            (cadd cone (cadd (cadd s cone) (cadd s cone)))
+            (cmul (cadd s cone) (cadd s cone)))
+          (csub
+            (cadd (cadd cone (cadd s s)) ctwo)
+            (cadd (cadd cone (cadd s s)) (cmul s s)))
+          (csub ctwo (cmul s s))
+          (eq-trans CReal
+            (csub
+              (cadd cone (cadd (cadd s cone) (cadd s cone)))
+              (cmul (cadd s cone) (cadd s cone)))
+            (csub
+              (cadd (cadd cone (cadd s s)) ctwo)
+              (cmul (cadd s cone) (cadd s cone)))
+            (csub
+              (cadd (cadd cone (cadd s s)) ctwo)
+              (cadd (cadd cone (cadd s s)) (cmul s s)))
+            (cong CReal CReal
+              (λ (z : CReal) → csub z (cmul (cadd s cone) (cadd s cone)))
+              (cadd cone (cadd (cadd s cone) (cadd s cone)))
+              (cadd (cadd cone (cadd s s)) ctwo)
+              (eq-trans CReal
+                (cadd cone (cadd (cadd s cone) (cadd s cone)))
+                (cadd cone (cadd (cadd s s) ctwo))
+                (cadd (cadd cone (cadd s s)) ctwo)
+                (cong CReal CReal (λ (z : CReal) → cadd cone z)
+                  (cadd (cadd s cone) (cadd s cone))
+                  (cadd (cadd s s) ctwo)
+                  (cadd_swap_mid s cone s cone))
+                (sym CReal
+                  (cadd (cadd cone (cadd s s)) ctwo)
+                  (cadd cone (cadd (cadd s s) ctwo))
+                  (cadd_assoc cone (cadd s s) ctwo))))
+            (cong CReal CReal
+              (λ (z : CReal) → csub (cadd (cadd cone (cadd s s)) ctwo) z)
+              (cmul (cadd s cone) (cadd s cone))
+              (cadd (cadd cone (cadd s s)) (cmul s s))
+              (csq_add_one s)))
+          (cadd_cancel_sub (cadd cone (cadd s s)) ctwo (cmul s s))))
+
+def poly_a_sq : evidence Π (s : CReal) →
+                         EqCReal
+                           (csub
+                             (cmul ctwo (cmul (cadd s ctwo) (cadd s ctwo)))
+                             (cmul (cmul ctwo (cadd s cone)) (cmul ctwo (cadd s cone))))
+                           (cmul ctwo (csub ctwo (cmul s s))) :=
+  λ (s : CReal) →
+    eq-trans CReal
+      (csub
+        (cmul ctwo (cmul (cadd s ctwo) (cadd s ctwo)))
+        (cmul (cmul ctwo (cadd s cone)) (cmul ctwo (cadd s cone))))
+      (csub
+        (cmul ctwo (cmul (cadd s ctwo) (cadd s ctwo)))
+        (cmul ctwo (cmul ctwo (cmul (cadd s cone) (cadd s cone)))))
+      (cmul ctwo (csub ctwo (cmul s s)))
+      (cong CReal CReal
+        (λ (z : CReal) → csub (cmul ctwo (cmul (cadd s ctwo) (cadd s ctwo))) z)
+        (cmul (cmul ctwo (cadd s cone)) (cmul ctwo (cadd s cone)))
+        (cmul ctwo (cmul ctwo (cmul (cadd s cone) (cadd s cone))))
+        (eq-trans CReal
+          (cmul (cmul ctwo (cadd s cone)) (cmul ctwo (cadd s cone)))
+          (cmul (cmul ctwo ctwo) (cmul (cadd s cone) (cadd s cone)))
+          (cmul ctwo (cmul ctwo (cmul (cadd s cone) (cadd s cone))))
+          (cmul_swap_mid ctwo (cadd s cone) ctwo (cadd s cone))
+          (cmul_assoc ctwo ctwo (cmul (cadd s cone) (cadd s cone)))))
+      (eq-trans CReal
+        (csub
+          (cmul ctwo (cmul (cadd s ctwo) (cadd s ctwo)))
+          (cmul ctwo (cmul ctwo (cmul (cadd s cone) (cadd s cone)))))
+        (cmul ctwo
+          (csub (cmul (cadd s ctwo) (cadd s ctwo))
+                (cmul ctwo (cmul (cadd s cone) (cadd s cone)))))
+        (cmul ctwo (csub ctwo (cmul s s)))
+        (sym CReal
+          (cmul ctwo
+            (csub (cmul (cadd s ctwo) (cadd s ctwo))
+                  (cmul ctwo (cmul (cadd s cone) (cadd s cone)))))
+          (csub
+            (cmul ctwo (cmul (cadd s ctwo) (cadd s ctwo)))
+            (cmul ctwo (cmul ctwo (cmul (cadd s cone) (cadd s cone)))))
+          (cmul_sub_l ctwo
+            (cmul (cadd s ctwo) (cadd s ctwo))
+            (cmul ctwo (cmul (cadd s cone) (cadd s cone)))))
+        (cong CReal CReal (λ (z : CReal) → cmul ctwo z)
+          (csub (cmul (cadd s ctwo) (cadd s ctwo))
+                (cmul ctwo (cmul (cadd s cone) (cadd s cone))))
+          (csub ctwo (cmul s s))
+          (poly_a_sq_inner s)))
+
+def poly_b_diff : evidence Π (s : CReal) →
+                           EqCReal
+                             (csub (cmul s (cmul ctwo s)) (cadd (cmul s s) ctwo))
+                             (csub (cmul s s) ctwo) :=
+  λ (s : CReal) →
+    eq-trans CReal
+      (csub (cmul s (cmul ctwo s)) (cadd (cmul s s) ctwo))
+      (csub (cadd (cmul s s) (cmul s s)) (cadd (cmul s s) ctwo))
+      (csub (cmul s s) ctwo)
+      (cong CReal CReal (λ (z : CReal) → csub z (cadd (cmul s s) ctwo))
+        (cmul s (cmul ctwo s))
+        (cadd (cmul s s) (cmul s s))
+        (eq-trans CReal
+          (cmul s (cmul ctwo s))
+          (cmul ctwo (cmul s s))
+          (cadd (cmul s s) (cmul s s))
+          (eq-trans CReal
+            (cmul s (cmul ctwo s))
+            (cmul (cmul s ctwo) s)
+            (cmul ctwo (cmul s s))
+            (sym CReal (cmul (cmul s ctwo) s) (cmul s (cmul ctwo s)) (cmul_assoc s ctwo s))
+            (eq-trans CReal
+              (cmul (cmul s ctwo) s)
+              (cmul (cmul ctwo s) s)
+              (cmul ctwo (cmul s s))
+              (cong CReal CReal (λ (z : CReal) → cmul z s)
+                (cmul s ctwo) (cmul ctwo s) (cmul_comm s ctwo))
+              (cmul_assoc ctwo s s)))
+          (ctwo_mul (cmul s s))))
+      (cadd_cancel_sub (cmul s s) (cmul s s) ctwo)
+
+def poly_b_sq : evidence Π (s : CReal) →
+                         EqCReal
+                           (csub
+                             (cmul (cadd (cmul s s) ctwo) (cadd (cmul s s) ctwo))
+                             (cmul ctwo (cmul (cmul ctwo s) (cmul ctwo s))))
+                           (cmul (csub (cmul s s) ctwo) (csub (cmul s s) ctwo)) :=
+  λ (s : CReal) →
+    eq-trans CReal
+      (csub
+        (cmul (cadd (cmul s s) ctwo) (cadd (cmul s s) ctwo))
+        (cmul ctwo (cmul (cmul ctwo s) (cmul ctwo s))))
+      (csub
+        (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+              (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo)))
+        (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+              (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))))
+      (cmul (csub (cmul s s) ctwo) (csub (cmul s s) ctwo))
+      (eq-trans CReal
+        (csub
+          (cmul (cadd (cmul s s) ctwo) (cadd (cmul s s) ctwo))
+          (cmul ctwo (cmul (cmul ctwo s) (cmul ctwo s))))
+        (csub
+          (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo)))
+          (cmul ctwo (cmul (cmul ctwo s) (cmul ctwo s))))
+        (csub
+          (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo)))
+          (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))))
+        (cong CReal CReal
+          (λ (z : CReal) → csub z (cmul ctwo (cmul (cmul ctwo s) (cmul ctwo s))))
+          (cmul (cadd (cmul s s) ctwo) (cadd (cmul s s) ctwo))
+          (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo)))
+          (eq-trans CReal
+            (cmul (cadd (cmul s s) ctwo) (cadd (cmul s s) ctwo))
+            (cadd (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo))
+                  (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))
+            (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                  (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo)))
+            (csq_add (cmul s s) ctwo)
+            (cadd_comm
+              (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo))
+              (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))))
+        (cong CReal CReal
+          (λ (z : CReal) →
+            csub
+              (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                    (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo)))
+              z)
+          (cmul ctwo (cmul (cmul ctwo s) (cmul ctwo s)))
+          (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))
+          (eq-trans CReal
+            (cmul ctwo (cmul (cmul ctwo s) (cmul ctwo s)))
+            (cmul (cmul ctwo ctwo) (cmul (cmul s s) ctwo))
+            (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                  (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))
+            (eq-trans CReal
+              (cmul ctwo (cmul (cmul ctwo s) (cmul ctwo s)))
+              (cmul ctwo (cmul (cmul ctwo ctwo) (cmul s s)))
+              (cmul (cmul ctwo ctwo) (cmul (cmul s s) ctwo))
+              (cong CReal CReal (λ (z : CReal) → cmul ctwo z)
+                (cmul (cmul ctwo s) (cmul ctwo s))
+                (cmul (cmul ctwo ctwo) (cmul s s))
+                (cmul_swap_mid ctwo s ctwo s))
+              (eq-trans CReal
+                (cmul ctwo (cmul (cmul ctwo ctwo) (cmul s s)))
+                (cmul (cmul (cmul ctwo ctwo) (cmul s s)) ctwo)
+                (cmul (cmul ctwo ctwo) (cmul (cmul s s) ctwo))
+                (cmul_comm ctwo (cmul (cmul ctwo ctwo) (cmul s s)))
+                (cmul_assoc (cmul ctwo ctwo) (cmul s s) ctwo)))
+            (eq-trans CReal
+              (cmul (cmul ctwo ctwo) (cmul (cmul s s) ctwo))
+              (cmul (cadd ctwo ctwo) (cmul (cmul s s) ctwo))
+              (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                    (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))
+              (cong CReal CReal (λ (z : CReal) → cmul z (cmul (cmul s s) ctwo))
+                (cmul ctwo ctwo) (cadd ctwo ctwo) (ctwo_mul ctwo))
+              (eq-trans CReal
+                (cmul (cadd ctwo ctwo) (cmul (cmul s s) ctwo))
+                (cadd (cmul ctwo (cmul (cmul s s) ctwo))
+                      (cmul ctwo (cmul (cmul s s) ctwo)))
+                (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                      (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))
+                (cmul_distrib_r ctwo ctwo (cmul (cmul s s) ctwo))
+                (eq-trans CReal
+                  (cadd (cmul ctwo (cmul (cmul s s) ctwo))
+                        (cmul ctwo (cmul (cmul s s) ctwo)))
+                  (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                        (cmul ctwo (cmul (cmul s s) ctwo)))
+                  (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                        (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))
+                  (cong CReal CReal
+                    (λ (z : CReal) → cadd z (cmul ctwo (cmul (cmul s s) ctwo)))
+                    (cmul ctwo (cmul (cmul s s) ctwo))
+                    (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                    (ctwo_mul (cmul (cmul s s) ctwo)))
+                  (cong CReal CReal
+                    (λ (z : CReal) →
+                      cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)) z)
+                    (cmul ctwo (cmul (cmul s s) ctwo))
+                    (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                    (ctwo_mul (cmul (cmul s s) ctwo)))))))))
+      (eq-trans CReal
+        (csub
+          (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo)))
+          (cadd (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+                (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))))
+        (csub
+          (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo))
+          (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))
+        (cmul (csub (cmul s s) ctwo) (csub (cmul s s) ctwo))
+        (cadd_cancel_sub
+          (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo))
+          (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo))
+          (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))
+        (sym CReal
+          (cmul (csub (cmul s s) ctwo) (csub (cmul s s) ctwo))
+          (csub
+            (cadd (cmul (cmul s s) (cmul s s)) (cmul ctwo ctwo))
+            (cadd (cmul (cmul s s) ctwo) (cmul (cmul s s) ctwo)))
+          (csq_sub (cmul s s) ctwo)))
+
+def cone_le_ctwo : evidence cle cone ctwo :=
+  rewrite (sym CReal (cadd cone czero) cone (cadd_zero_r cone))
+    motive (λ z → cle z ctwo)
+  in
+  cle_add_l cone czero cone czero_le_cone
+
+def cone_le_csqrt2 : evidence cle cone csqrt2 :=
+  lub_upper Sqrt2Set sqrt2_inh sqrt2_bnd cone
+    (czero_le_cone,
+     rewrite (cmul_one_l cone)
+       motive (λ z → cle z ctwo)
+     in cone_le_ctwo)
+
+def ctwo_neq_czero : evidence Neq ctwo czero :=
+  cle_add_pos_neq_zero cone cone czero_le_cone czero_le_cone cone_neq_czero
+
+def csqrt2_neq_czero : evidence Neq csqrt2 czero :=
+  λ (eq : EqCReal csqrt2 czero) →
+    cone_neq_czero
+      (cle_antisym cone czero
+        (rewrite (sym CReal csqrt2 czero eq)
+          motive (λ z → cle cone z)
+         in cone_le_csqrt2)
+        czero_le_cone)
+
+def ctwo_s_neq_czero : evidence Neq (cmul ctwo csqrt2) czero :=
+  cmul_neq_zero ctwo csqrt2 ctwo_neq_czero csqrt2_neq_czero
+
+def csqrt2_plus_two_neq_czero : evidence Neq (cadd csqrt2 ctwo) czero :=
+  cle_add_pos_neq_zero csqrt2 ctwo csqrt2_nonneg czero_le_ctwo ctwo_neq_czero
+
+def csqrt2_step_up : evidence CReal :=
+  cmul (cmul ctwo (cadd csqrt2 cone))
+       (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+
+def csqrt2_step_down : evidence CReal :=
+  cmul (cadd (cmul csqrt2 csqrt2) ctwo)
+       (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+
+def csqrt2_sq_le_eq : evidence cle (cmul csqrt2 csqrt2) ctwo →
+                               EqCReal (cmul csqrt2 csqrt2) ctwo :=
+  λ (h : cle (cmul csqrt2 csqrt2) ctwo) →
+    sym CReal ctwo (cmul csqrt2 csqrt2)
+      (csub_eq_zero ctwo (cmul csqrt2 csqrt2)
+        (cmul_cancel_inv
+          (csub ctwo (cmul csqrt2 csqrt2))
+          (cadd csqrt2 ctwo)
+          csqrt2_plus_two_neq_czero
+          (eq-trans CReal
+            (cmul (csub ctwo (cmul csqrt2 csqrt2))
+                  (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero))
+            (csub csqrt2_step_up csqrt2)
+            czero
+            (sym CReal
+              (csub csqrt2_step_up csqrt2)
+              (cmul (csub ctwo (cmul csqrt2 csqrt2))
+                    (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero))
+              (eq-trans CReal
+                (csub csqrt2_step_up csqrt2)
+                (cmul (csub (cmul ctwo (cadd csqrt2 cone)) (cmul csqrt2 (cadd csqrt2 ctwo)))
+                      (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero))
+                (cmul (csub ctwo (cmul csqrt2 csqrt2))
+                      (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero))
+                (csub_div_l (cmul ctwo (cadd csqrt2 cone)) csqrt2
+                  (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                (cong CReal CReal
+                  (λ (z : CReal) → cmul z (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero))
+                  (csub (cmul ctwo (cadd csqrt2 cone)) (cmul csqrt2 (cadd csqrt2 ctwo)))
+                  (csub ctwo (cmul csqrt2 csqrt2))
+                  (poly_a_diff csqrt2))))
+            (eq-trans CReal
+              (csub csqrt2_step_up csqrt2)
+              (csub csqrt2 csqrt2)
+              czero
+              (cong CReal CReal (λ (z : CReal) → csub z csqrt2)
+                csqrt2_step_up
+                csqrt2
+                (cle_antisym csqrt2_step_up csqrt2
+                  (lub_upper Sqrt2Set sqrt2_inh sqrt2_bnd csqrt2_step_up
+                    (cle_mul_nonneg
+                       (cmul ctwo (cadd csqrt2 cone))
+                       (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                       (cle_mul_nonneg ctwo (cadd csqrt2 cone) czero_le_ctwo
+                         (cadd_nonneg csqrt2 cone csqrt2_nonneg czero_le_cone))
+                       (cinv_nonneg (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero
+                         (cadd_nonneg csqrt2 ctwo csqrt2_nonneg czero_le_ctwo)),
+                     cle_from_csub_nonneg (cmul csqrt2_step_up csqrt2_step_up) ctwo
+                       (rewrite
+                         (eq-trans CReal
+                           (csub ctwo (cmul csqrt2_step_up csqrt2_step_up))
+                           (cmul
+                             (csub
+                               (cmul ctwo (cmul (cadd csqrt2 ctwo) (cadd csqrt2 ctwo)))
+                               (cmul (cmul ctwo (cadd csqrt2 cone)) (cmul ctwo (cadd csqrt2 cone))))
+                             (cmul (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                                   (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)))
+                           (cmul
+                             (cmul ctwo (csub ctwo (cmul csqrt2 csqrt2)))
+                             (cmul (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                                   (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)))
+                           (csub_sq_div_r ctwo (cmul ctwo (cadd csqrt2 cone))
+                             (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                           (cong CReal CReal
+                             (λ (z : CReal) →
+                               cmul z
+                                 (cmul (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                                       (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)))
+                             (csub
+                               (cmul ctwo (cmul (cadd csqrt2 ctwo) (cadd csqrt2 ctwo)))
+                               (cmul (cmul ctwo (cadd csqrt2 cone)) (cmul ctwo (cadd csqrt2 cone))))
+                             (cmul ctwo (csub ctwo (cmul csqrt2 csqrt2)))
+                             (poly_a_sq csqrt2)))
+                         motive (λ z → cle czero z)
+                        in
+                        cle_mul_nonneg
+                          (cmul ctwo (csub ctwo (cmul csqrt2 csqrt2)))
+                          (cmul (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                                (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero))
+                          (cle_mul_nonneg ctwo (csub ctwo (cmul csqrt2 csqrt2))
+                            czero_le_ctwo (cle_to_csub_nonneg (cmul csqrt2 csqrt2) ctwo h))
+                          (cle_mul_nonneg
+                            (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                            (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                            (cinv_nonneg (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero
+                              (cadd_nonneg csqrt2 ctwo csqrt2_nonneg czero_le_ctwo))
+                            (cinv_nonneg (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero
+                              (cadd_nonneg csqrt2 ctwo csqrt2_nonneg czero_le_ctwo))))))
+                  (cle_from_csub_nonneg csqrt2 csqrt2_step_up
+                    (rewrite
+                      (eq-trans CReal
+                        (csub csqrt2_step_up csqrt2)
+                        (cmul (csub (cmul ctwo (cadd csqrt2 cone)) (cmul csqrt2 (cadd csqrt2 ctwo)))
+                              (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero))
+                        (cmul (csub ctwo (cmul csqrt2 csqrt2))
+                              (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero))
+                        (csub_div_l (cmul ctwo (cadd csqrt2 cone)) csqrt2
+                          (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                        (cong CReal CReal
+                          (λ (z : CReal) → cmul z (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero))
+                          (csub (cmul ctwo (cadd csqrt2 cone)) (cmul csqrt2 (cadd csqrt2 ctwo)))
+                          (csub ctwo (cmul csqrt2 csqrt2))
+                          (poly_a_diff csqrt2)))
+                      motive (λ z → cle czero z)
+                     in
+                     cle_mul_nonneg
+                       (csub ctwo (cmul csqrt2 csqrt2))
+                       (cinv (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero)
+                       (cle_to_csub_nonneg (cmul csqrt2 csqrt2) ctwo h)
+                       (cinv_nonneg (cadd csqrt2 ctwo) csqrt2_plus_two_neq_czero
+                         (cadd_nonneg csqrt2 ctwo csqrt2_nonneg czero_le_ctwo))))))
+              (cadd_neg_r csqrt2)))))
+
+def csqrt2_sq_ge_eq : evidence cle ctwo (cmul csqrt2 csqrt2) →
+                               EqCReal (cmul csqrt2 csqrt2) ctwo :=
+  λ (h : cle ctwo (cmul csqrt2 csqrt2)) →
+    csub_eq_zero (cmul csqrt2 csqrt2) ctwo
+      (cmul_cancel_inv
+        (csub (cmul csqrt2 csqrt2) ctwo)
+        (cmul ctwo csqrt2)
+        ctwo_s_neq_czero
+        (eq-trans CReal
+          (cmul (csub (cmul csqrt2 csqrt2) ctwo)
+                (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero))
+          (csub csqrt2 csqrt2_step_down)
+          czero
+          (sym CReal
+            (csub csqrt2 csqrt2_step_down)
+            (cmul (csub (cmul csqrt2 csqrt2) ctwo)
+                  (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero))
+            (eq-trans CReal
+              (csub csqrt2 csqrt2_step_down)
+              (cmul (csub (cmul csqrt2 (cmul ctwo csqrt2)) (cadd (cmul csqrt2 csqrt2) ctwo))
+                    (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero))
+              (cmul (csub (cmul csqrt2 csqrt2) ctwo)
+                    (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero))
+              (csub_div_r csqrt2 (cadd (cmul csqrt2 csqrt2) ctwo)
+                (cmul ctwo csqrt2) ctwo_s_neq_czero)
+              (cong CReal CReal
+                (λ (z : CReal) → cmul z (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero))
+                (csub (cmul csqrt2 (cmul ctwo csqrt2)) (cadd (cmul csqrt2 csqrt2) ctwo))
+                (csub (cmul csqrt2 csqrt2) ctwo)
+                (poly_b_diff csqrt2))))
+          (eq-trans CReal
+            (csub csqrt2 csqrt2_step_down)
+            (csub csqrt2_step_down csqrt2_step_down)
+            czero
+            (cong CReal CReal (λ (z : CReal) → csub z csqrt2_step_down)
+              csqrt2
+              csqrt2_step_down
+              (cle_antisym csqrt2 csqrt2_step_down
+                (lub_least Sqrt2Set sqrt2_inh sqrt2_bnd csqrt2_step_down
+                  (λ (x : CReal) → λ (inS : Sqrt2Set x) →
+                    let (nx, sqle) = inS in
+                    cle_sq_cancel x csqrt2_step_down nx
+                      (cle_mul_nonneg
+                        (cadd (cmul csqrt2 csqrt2) ctwo)
+                        (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                        (cadd_nonneg (cmul csqrt2 csqrt2) ctwo
+                          (cle_mul_nonneg csqrt2 csqrt2 csqrt2_nonneg csqrt2_nonneg)
+                          czero_le_ctwo)
+                        (cinv_nonneg (cmul ctwo csqrt2) ctwo_s_neq_czero
+                          (cle_mul_nonneg ctwo csqrt2 czero_le_ctwo csqrt2_nonneg)))
+                      (cmul_neq_zero
+                        (cadd (cmul csqrt2 csqrt2) ctwo)
+                        (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                        (cle_add_pos_neq_zero (cmul csqrt2 csqrt2) ctwo
+                          (cle_mul_nonneg csqrt2 csqrt2 csqrt2_nonneg csqrt2_nonneg)
+                          czero_le_ctwo ctwo_neq_czero)
+                        (cinv_neq_zero (cmul ctwo csqrt2) ctwo_s_neq_czero))
+                      (cle_trans (cmul x x) ctwo (cmul csqrt2_step_down csqrt2_step_down)
+                        sqle
+                        (cle_from_csub_nonneg ctwo (cmul csqrt2_step_down csqrt2_step_down)
+                          (rewrite
+                            (eq-trans CReal
+                              (csub (cmul csqrt2_step_down csqrt2_step_down) ctwo)
+                              (cmul
+                                (csub
+                                  (cmul (cadd (cmul csqrt2 csqrt2) ctwo)
+                                        (cadd (cmul csqrt2 csqrt2) ctwo))
+                                  (cmul ctwo (cmul (cmul ctwo csqrt2) (cmul ctwo csqrt2))))
+                                (cmul (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                                      (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)))
+                              (cmul
+                                (cmul (csub (cmul csqrt2 csqrt2) ctwo)
+                                      (csub (cmul csqrt2 csqrt2) ctwo))
+                                (cmul (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                                      (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)))
+                              (csub_sq_div_l (cadd (cmul csqrt2 csqrt2) ctwo)
+                                (cmul ctwo csqrt2) ctwo ctwo_s_neq_czero)
+                              (cong CReal CReal
+                                (λ (z : CReal) →
+                                  cmul z
+                                    (cmul (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                                          (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)))
+                                (csub
+                                  (cmul (cadd (cmul csqrt2 csqrt2) ctwo)
+                                        (cadd (cmul csqrt2 csqrt2) ctwo))
+                                  (cmul ctwo (cmul (cmul ctwo csqrt2) (cmul ctwo csqrt2))))
+                                (cmul (csub (cmul csqrt2 csqrt2) ctwo)
+                                      (csub (cmul csqrt2 csqrt2) ctwo))
+                                (poly_b_sq csqrt2)))
+                            motive (λ z → cle czero z)
+                           in
+                           cle_mul_nonneg
+                             (cmul (csub (cmul csqrt2 csqrt2) ctwo)
+                                   (csub (cmul csqrt2 csqrt2) ctwo))
+                             (cmul (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                                   (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero))
+                             (cle_mul_nonneg
+                               (csub (cmul csqrt2 csqrt2) ctwo)
+                               (csub (cmul csqrt2 csqrt2) ctwo)
+                               (cle_to_csub_nonneg ctwo (cmul csqrt2 csqrt2) h)
+                               (cle_to_csub_nonneg ctwo (cmul csqrt2 csqrt2) h))
+                             (cle_mul_nonneg
+                               (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                               (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                               (cinv_nonneg (cmul ctwo csqrt2) ctwo_s_neq_czero
+                                 (cle_mul_nonneg ctwo csqrt2 czero_le_ctwo csqrt2_nonneg))
+                               (cinv_nonneg (cmul ctwo csqrt2) ctwo_s_neq_czero
+                                 (cle_mul_nonneg ctwo csqrt2 czero_le_ctwo csqrt2_nonneg))))))))
+                (cle_from_csub_nonneg csqrt2_step_down csqrt2
+                  (rewrite
+                    (eq-trans CReal
+                      (csub csqrt2 csqrt2_step_down)
+                      (cmul (csub (cmul csqrt2 (cmul ctwo csqrt2)) (cadd (cmul csqrt2 csqrt2) ctwo))
+                            (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero))
+                      (cmul (csub (cmul csqrt2 csqrt2) ctwo)
+                            (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero))
+                      (csub_div_r csqrt2 (cadd (cmul csqrt2 csqrt2) ctwo)
+                        (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                      (cong CReal CReal
+                        (λ (z : CReal) → cmul z (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero))
+                        (csub (cmul csqrt2 (cmul ctwo csqrt2)) (cadd (cmul csqrt2 csqrt2) ctwo))
+                        (csub (cmul csqrt2 csqrt2) ctwo)
+                        (poly_b_diff csqrt2)))
+                    motive (λ z → cle czero z)
+                   in
+                   cle_mul_nonneg
+                     (csub (cmul csqrt2 csqrt2) ctwo)
+                     (cinv (cmul ctwo csqrt2) ctwo_s_neq_czero)
+                     (cle_to_csub_nonneg ctwo (cmul csqrt2 csqrt2) h)
+                     (cinv_nonneg (cmul ctwo csqrt2) ctwo_s_neq_czero
+                       (cle_mul_nonneg ctwo csqrt2 czero_le_ctwo csqrt2_nonneg))))))
+            (cadd_neg_r csqrt2_step_down))))
+
+def csqrt2_sq : evidence EqCReal (cmul csqrt2 csqrt2) ctwo :=
+  match cle_total (cmul csqrt2 csqrt2) ctwo
+    motive (λ _ → EqCReal (cmul csqrt2 csqrt2) ctwo)
+    | left le => csqrt2_sq_le_eq le
+    | right ge => csqrt2_sq_ge_eq ge
+
+-- Homomorphism connecting cint^2 with cnat (|p|^2) and 2 * (q + 1)^2 so
+-- csqrt2_irrational reduces directly to no_sqrt2_nat on Nat with zero extra axioms.
+def cint_sq_abs_aux : evidence Π (a : Nat) → Π (b : Nat) →
+                               EqCReal
+                                 (cmul (csub (cnat a) (cnat b)) (csub (cnat a) (cnat b)))
+                                 (cnat (times (plus (minus a b) (minus b a))
+                                              (plus (minus a b) (minus b a)))) :=
+  λ (a : Nat) →
+    match a motive (λ (u : Nat) → Π (b : Nat) →
+                            EqCReal
+                              (cmul (csub (cnat u) (cnat b)) (csub (cnat u) (cnat b)))
+                              (cnat (times (plus (minus u b) (minus b u))
+                                           (plus (minus u b) (minus b u)))))
+      | 0 =>
+          λ (b : Nat) →
+            rewrite (minus-zero-l b)
+              motive (λ z →
+                EqCReal
+                  (cmul (csub czero (cnat b)) (csub czero (cnat b)))
+                  (cnat (times (plus z b) (plus z b))))
+            in
+            eq-trans CReal
+              (cmul (cadd czero (cneg (cnat b))) (cadd czero (cneg (cnat b))))
+              (cmul (cneg (cnat b)) (cneg (cnat b)))
+              (cnat (times b b))
+              (eq-trans CReal
+                (cmul (cadd czero (cneg (cnat b))) (cadd czero (cneg (cnat b))))
+                (cmul (cneg (cnat b)) (cadd czero (cneg (cnat b))))
+                (cmul (cneg (cnat b)) (cneg (cnat b)))
+                (cong CReal CReal (λ (z : CReal) → cmul z (cadd czero (cneg (cnat b))))
+                  (cadd czero (cneg (cnat b))) (cneg (cnat b)) (cadd_zero_l (cneg (cnat b))))
+                (cong CReal CReal (λ (z : CReal) → cmul (cneg (cnat b)) z)
+                  (cadd czero (cneg (cnat b))) (cneg (cnat b)) (cadd_zero_l (cneg (cnat b)))))
+              (eq-trans CReal
+                (cmul (cneg (cnat b)) (cneg (cnat b)))
+                (cmul (cnat b) (cnat b))
+                (cnat (times b b))
+                (cmul_neg_neg (cnat b) (cnat b))
+                (sym CReal (cnat (times b b)) (cmul (cnat b) (cnat b)) (cnat_mul b b)))
+      | suc a1 =>
+          λ (b : Nat) →
+            (match b motive (λ (v : Nat) →
+                              EqCReal
+                                (cmul (csub (cnat (suc a1)) (cnat v))
+                                      (csub (cnat (suc a1)) (cnat v)))
+                                (cnat (times (plus (minus (suc a1) v) (minus v (suc a1)))
+                                             (plus (minus (suc a1) v) (minus v (suc a1))))))
+              | 0 =>
+                  rewrite (plus-right-zero (suc a1))
+                    motive (λ z →
+                      EqCReal
+                        (cmul (csub (cnat (suc a1)) czero) (csub (cnat (suc a1)) czero))
+                        (cnat (times z z)))
+                  in
+                  eq-trans CReal
+                    (cmul (cadd (cnat (suc a1)) (cneg czero)) (cadd (cnat (suc a1)) (cneg czero)))
+                    (cmul (cnat (suc a1)) (cnat (suc a1)))
+                    (cnat (times (suc a1) (suc a1)))
+                    (eq-trans CReal
+                      (cmul (cadd (cnat (suc a1)) (cneg czero)) (cadd (cnat (suc a1)) (cneg czero)))
+                      (cmul (cnat (suc a1)) (cadd (cnat (suc a1)) (cneg czero)))
+                      (cmul (cnat (suc a1)) (cnat (suc a1)))
+                      (cong CReal CReal (λ (z : CReal) → cmul z (cadd (cnat (suc a1)) (cneg czero)))
+                        (cadd (cnat (suc a1)) (cneg czero)) (cnat (suc a1))
+                        (eq-trans CReal
+                          (cadd (cnat (suc a1)) (cneg czero))
+                          (cadd (cnat (suc a1)) czero)
+                          (cnat (suc a1))
+                          (cong CReal CReal (λ (w : CReal) → cadd (cnat (suc a1)) w)
+                            (cneg czero) czero cneg_zero)
+                          (cadd_zero_r (cnat (suc a1)))))
+                      (cong CReal CReal (λ (z : CReal) → cmul (cnat (suc a1)) z)
+                        (cadd (cnat (suc a1)) (cneg czero)) (cnat (suc a1))
+                        (eq-trans CReal
+                          (cadd (cnat (suc a1)) (cneg czero))
+                          (cadd (cnat (suc a1)) czero)
+                          (cnat (suc a1))
+                          (cong CReal CReal (λ (w : CReal) → cadd (cnat (suc a1)) w)
+                            (cneg czero) czero cneg_zero)
+                          (cadd_zero_r (cnat (suc a1))))))
+                    (sym CReal (cnat (times (suc a1) (suc a1)))
+                      (cmul (cnat (suc a1)) (cnat (suc a1)))
+                      (cnat_mul (suc a1) (suc a1)))
+              | suc b1 =>
+                  eq-trans CReal
+                    (cmul (csub (cadd cone (cnat a1)) (cadd cone (cnat b1)))
+                          (csub (cadd cone (cnat a1)) (cadd cone (cnat b1))))
+                    (cmul (csub (cnat a1) (cnat b1)) (csub (cnat a1) (cnat b1)))
+                    (cnat (times (plus (minus a1 b1) (minus b1 a1))
+                                 (plus (minus a1 b1) (minus b1 a1))))
+                    (eq-trans CReal
+                      (cmul (csub (cadd cone (cnat a1)) (cadd cone (cnat b1)))
+                            (csub (cadd cone (cnat a1)) (cadd cone (cnat b1))))
+                      (cmul (csub (cnat a1) (cnat b1))
+                            (csub (cadd cone (cnat a1)) (cadd cone (cnat b1))))
+                      (cmul (csub (cnat a1) (cnat b1)) (csub (cnat a1) (cnat b1)))
+                      (cong CReal CReal
+                        (λ (z : CReal) → cmul z (csub (cadd cone (cnat a1)) (cadd cone (cnat b1))))
+                        (csub (cadd cone (cnat a1)) (cadd cone (cnat b1)))
+                        (csub (cnat a1) (cnat b1))
+                        (csub_suc_cancel (cnat a1) (cnat b1)))
+                      (cong CReal CReal
+                        (λ (z : CReal) → cmul (csub (cnat a1) (cnat b1)) z)
+                        (csub (cadd cone (cnat a1)) (cadd cone (cnat b1)))
+                        (csub (cnat a1) (cnat b1))
+                        (csub_suc_cancel (cnat a1) (cnat b1))))
+                    (cint_sq_abs_aux a1 b1))
+
+def cint_sq_abs : evidence Π (p : Int) →
+                           EqCReal (cmul (cint p) (cint p))
+                                   (cnat (times (iAbs p) (iAbs p))) :=
+  λ (p : Int) →
+    match p motive (λ (z : Int) →
+                      EqCReal (cmul (cint z) (cint z))
+                              (cnat (times (iAbs z) (iAbs z))))
+      | mkInt a b => cint_sq_abs_aux a b
+
+def cnat_times_two_sq : evidence Π (+ q : Nat) →
+                                 EqCReal (cmul ctwo (cmul (cnat (suc q)) (cnat (suc q))))
+                                         (cnat (times 2 (times (suc q) (suc q)))) :=
+  λ (+ q : Nat) →
+    eq-trans CReal
+      (cmul ctwo (cmul (cnat (suc q)) (cnat (suc q))))
+      (cmul (cnat 2) (cnat (times (suc q) (suc q))))
+      (cnat (times 2 (times (suc q) (suc q))))
+      (eq-trans CReal
+        (cmul ctwo (cmul (cnat (suc q)) (cnat (suc q))))
+        (cmul (cnat 2) (cmul (cnat (suc q)) (cnat (suc q))))
+        (cmul (cnat 2) (cnat (times (suc q) (suc q))))
+        (cong CReal CReal
+          (λ (z : CReal) → cmul z (cmul (cnat (suc q)) (cnat (suc q))))
+          ctwo (cnat 2) (sym CReal (cnat 2) ctwo cnat_two_eq_ctwo))
+        (cong CReal CReal
+          (λ (z : CReal) → cmul (cnat 2) z)
+          (cmul (cnat (suc q)) (cnat (suc q)))
+          (cnat (times (suc q) (suc q)))
+          (sym CReal (cnat (times (suc q) (suc q)))
+            (cmul (cnat (suc q)) (cnat (suc q)))
+            (cnat_mul (suc q) (suc q)))))
+      (sym CReal
+        (cnat (times 2 (times (suc q) (suc q))))
+        (cmul (cnat 2) (cnat (times (suc q) (suc q))))
+        (cnat_mul 2 (times (suc q) (suc q))))
+
+def csqrt2_irrational : evidence Irrational csqrt2 :=
+  λ (rat : Rational csqrt2) →
+    rat Empty
+      (λ (+ p : Int) → λ (+ q : Nat) →
+       λ (- nz : Neq (cnat (suc q)) czero) →
+       λ (eq : EqCReal csqrt2 (cmul (cint p) (cinv (cnat (suc q)) nz))) →
+         no_sqrt2_nat (suc q) q (iAbs p) (le-refl (suc q))
+           (cnat_inj
+             (times 2 (times (suc q) (suc q)))
+             (times (iAbs p) (iAbs p))
+             (eq-trans CReal
+               (cnat (times 2 (times (suc q) (suc q))))
+               (cmul ctwo (cmul (cnat (suc q)) (cnat (suc q))))
+               (cnat (times (iAbs p) (iAbs p)))
+               (sym CReal
+                 (cmul ctwo (cmul (cnat (suc q)) (cnat (suc q))))
+                 (cnat (times 2 (times (suc q) (suc q))))
+                 (cnat_times_two_sq q))
+               (eq-trans CReal
+                 (cmul ctwo (cmul (cnat (suc q)) (cnat (suc q))))
+                 (cmul (cmul csqrt2 (cnat (suc q))) (cmul csqrt2 (cnat (suc q))))
+                 (cnat (times (iAbs p) (iAbs p)))
+                 (eq-trans CReal
+                   (cmul ctwo (cmul (cnat (suc q)) (cnat (suc q))))
+                   (cmul (cmul csqrt2 csqrt2) (cmul (cnat (suc q)) (cnat (suc q))))
+                   (cmul (cmul csqrt2 (cnat (suc q))) (cmul csqrt2 (cnat (suc q))))
+                   (cong CReal CReal
+                     (λ (z : CReal) → cmul z (cmul (cnat (suc q)) (cnat (suc q))))
+                     ctwo (cmul csqrt2 csqrt2)
+                     (sym CReal (cmul csqrt2 csqrt2) ctwo csqrt2_sq))
+                   (eq-trans CReal
+                     (cmul (cmul csqrt2 csqrt2) (cmul (cnat (suc q)) (cnat (suc q))))
+                     (cmul csqrt2 (cmul csqrt2 (cmul (cnat (suc q)) (cnat (suc q)))))
+                     (cmul (cmul csqrt2 (cnat (suc q))) (cmul csqrt2 (cnat (suc q))))
+                     (cmul_assoc csqrt2 csqrt2 (cmul (cnat (suc q)) (cnat (suc q))))
+                     (eq-trans CReal
+                       (cmul csqrt2 (cmul csqrt2 (cmul (cnat (suc q)) (cnat (suc q)))))
+                       (cmul csqrt2 (cmul (cnat (suc q)) (cmul csqrt2 (cnat (suc q)))))
+                       (cmul (cmul csqrt2 (cnat (suc q))) (cmul csqrt2 (cnat (suc q))))
+                       (cong CReal CReal (λ (z : CReal) → cmul csqrt2 z)
+                         (cmul csqrt2 (cmul (cnat (suc q)) (cnat (suc q))))
+                         (cmul (cnat (suc q)) (cmul csqrt2 (cnat (suc q))))
+                         (eq-trans CReal
+                           (cmul csqrt2 (cmul (cnat (suc q)) (cnat (suc q))))
+                           (cmul (cmul csqrt2 (cnat (suc q))) (cnat (suc q)))
+                           (cmul (cnat (suc q)) (cmul csqrt2 (cnat (suc q))))
+                           (sym CReal
+                             (cmul (cmul csqrt2 (cnat (suc q))) (cnat (suc q)))
+                             (cmul csqrt2 (cmul (cnat (suc q)) (cnat (suc q))))
+                             (cmul_assoc csqrt2 (cnat (suc q)) (cnat (suc q))))
+                           (cmul_comm (cmul csqrt2 (cnat (suc q))) (cnat (suc q)))))
+                       (sym CReal
+                         (cmul (cmul csqrt2 (cnat (suc q))) (cmul csqrt2 (cnat (suc q))))
+                         (cmul csqrt2 (cmul (cnat (suc q)) (cmul csqrt2 (cnat (suc q)))))
+                         (cmul_assoc csqrt2 (cnat (suc q)) (cmul csqrt2 (cnat (suc q))))))))
+                 (eq-trans CReal
+                   (cmul (cmul csqrt2 (cnat (suc q))) (cmul csqrt2 (cnat (suc q))))
+                   (cmul (cint p) (cint p))
+                   (cnat (times (iAbs p) (iAbs p)))
+                   (eq-trans CReal
+                     (cmul (cmul csqrt2 (cnat (suc q))) (cmul csqrt2 (cnat (suc q))))
+                     (cmul (cint p) (cmul csqrt2 (cnat (suc q))))
+                     (cmul (cint p) (cint p))
+                     (cong CReal CReal
+                       (λ (z : CReal) → cmul z (cmul csqrt2 (cnat (suc q))))
+                       (cmul csqrt2 (cnat (suc q)))
+                       (cint p)
+                       (eq-trans CReal
+                         (cmul csqrt2 (cnat (suc q)))
+                         (cmul (cmul (cint p) (cinv (cnat (suc q)) nz)) (cnat (suc q)))
+                         (cint p)
+                         (cong CReal CReal (λ (z : CReal) → cmul z (cnat (suc q)))
+                           csqrt2 (cmul (cint p) (cinv (cnat (suc q)) nz)) eq)
+                         (eq-trans CReal
+                           (cmul (cmul (cint p) (cinv (cnat (suc q)) nz)) (cnat (suc q)))
+                           (cmul (cint p) (cmul (cinv (cnat (suc q)) nz) (cnat (suc q))))
+                           (cint p)
+                           (cmul_assoc (cint p) (cinv (cnat (suc q)) nz) (cnat (suc q)))
+                           (eq-trans CReal
+                             (cmul (cint p) (cmul (cinv (cnat (suc q)) nz) (cnat (suc q))))
+                             (cmul (cint p) cone)
+                             (cint p)
+                             (cong CReal CReal (λ (z : CReal) → cmul (cint p) z)
+                               (cmul (cinv (cnat (suc q)) nz) (cnat (suc q)))
+                               cone
+                               (cmul_inv_l (cnat (suc q)) nz))
+                             (cmul_one_r (cint p))))))
+                     (cong CReal CReal (λ (z : CReal) → cmul (cint p) z)
+                       (cmul csqrt2 (cnat (suc q)))
+                       (cint p)
+                       (eq-trans CReal
+                         (cmul csqrt2 (cnat (suc q)))
+                         (cmul (cmul (cint p) (cinv (cnat (suc q)) nz)) (cnat (suc q)))
+                         (cint p)
+                         (cong CReal CReal (λ (z : CReal) → cmul z (cnat (suc q)))
+                           csqrt2 (cmul (cint p) (cinv (cnat (suc q)) nz)) eq)
+                         (eq-trans CReal
+                           (cmul (cmul (cint p) (cinv (cnat (suc q)) nz)) (cnat (suc q)))
+                           (cmul (cint p) (cmul (cinv (cnat (suc q)) nz) (cnat (suc q))))
+                           (cint p)
+                           (cmul_assoc (cint p) (cinv (cnat (suc q)) nz) (cnat (suc q)))
+                           (eq-trans CReal
+                             (cmul (cint p) (cmul (cinv (cnat (suc q)) nz) (cnat (suc q))))
+                             (cmul (cint p) cone)
+                             (cint p)
+                             (cong CReal CReal (λ (z : CReal) → cmul (cint p) z)
+                               (cmul (cinv (cnat (suc q)) nz) (cnat (suc q)))
+                               cone
+                               (cmul_inv_l (cnat (suc q)) nz))
+                             (cmul_one_r (cint p)))))))
+                   (cint_sq_abs p))))))
+
+-- Real exponentiation and the classical irrational-power theorem via LEM.
+-- As in examples/drinker.muro, a written Pi quantifier is a spec term and
+-- cannot be passed directly to LEM's non-erased (P : Type) binder; RatProp is
+-- the evidence reflection of Rational.
+
+axiom cpow : evidence Π (a : CReal) → Π (b : CReal) → CReal
+
+axiom cpow_two : evidence Π (a : CReal) →
+  EqCReal (cpow a ctwo) (cmul a a)
+
+axiom cpow_mul : evidence Π (a : CReal) → Π (b : CReal) → Π (c : CReal) →
+  cle czero a → EqCReal (cpow (cpow a b) c) (cpow a (cmul b c))
+
+axiom RatProp : evidence Π (x : CReal) → Type
+
+axiom rat_to : evidence Π (x : CReal) → RatProp x → Rational x
+
+axiom rat_from : evidence Π (x : CReal) → Rational x → RatProp x
+
+def sqrt2_tower_eq_two : evidence EqCReal (cpow (cpow csqrt2 csqrt2) csqrt2) ctwo :=
+  eq-trans CReal
+    (cpow (cpow csqrt2 csqrt2) csqrt2)
+    (cpow csqrt2 (cmul csqrt2 csqrt2))
+    ctwo
+    (cpow_mul csqrt2 csqrt2 csqrt2 csqrt2_nonneg)
+    (eq-trans CReal
+      (cpow csqrt2 (cmul csqrt2 csqrt2))
+      (cpow csqrt2 ctwo)
+      ctwo
+      (cong CReal CReal (λ (z : CReal) → cpow csqrt2 z)
+        (cmul csqrt2 csqrt2) ctwo csqrt2_sq)
+      (eq-trans CReal
+        (cpow csqrt2 ctwo)
+        (cmul csqrt2 csqrt2)
+        ctwo
+        (cpow_two csqrt2)
+        csqrt2_sq))
+
+def sqrt2_tower_rational : evidence Rational (cpow (cpow csqrt2 csqrt2) csqrt2) :=
+  rewrite sqrt2_tower_eq_two motive (λ z → Rational z) in
+  ctwo_rational
+
+def IrrationalPower : spec Type :=
+  Π (Q : Type) →
+  (Π (a : CReal) → Π (b : CReal) →
+    Irrational a → Irrational b → Rational (cpow a b) → Q) →
+  Q
+
+def irrational_power : evidence IrrationalPower :=
+  λ (Q : Type) →
+  λ (k : Π (a : CReal) → Π (b : CReal) →
+         Irrational a → Irrational b → Rational (cpow a b) → Q) →
+    match LEM (RatProp (cpow csqrt2 csqrt2)) motive (λ _ → Q)
+      | left rp =>
+          k csqrt2 csqrt2 csqrt2_irrational csqrt2_irrational
+            (rat_to (cpow csqrt2 csqrt2) rp)
+      | right nrp =>
+          k (cpow csqrt2 csqrt2) csqrt2
+            (λ (rw : Rational (cpow csqrt2 csqrt2)) →
+              nrp (rat_from (cpow csqrt2 csqrt2) rw))
+            csqrt2_irrational
+            sqrt2_tower_rational
+
+-- Erased bridge from computable Real and walled QReal into classical CReal.
+
+axiom embed : evidence Π (x : Real) → CReal
+
+axiom embed_ofDyadic_zero : evidence EqCReal (embed zeroR) czero
+
+axiom embed_ofDyadic_one : evidence EqCReal (embed oneR) cone
+
+axiom add-agree : evidence
+  Π (+ x : Real) → Π (+ y : Real) →
+  Cauchy x → Cauchy y →
+  EqCReal (embed (add x y)) (cadd (embed x) (embed y))
+
+axiom mul-agree : evidence
+  Π (+ x : Real) → Π (+ y : Real) →
+  Cauchy x → Cauchy y →
+  EqCReal (embed (mul x y)) (cmul (embed x) (embed y))
+
+axiom neg-agree : evidence
+  Π (x : Real) →
+  EqCReal (embed (neg x)) (cneg (embed x))
+
+axiom embed_eqReal : evidence
+  Π (x : Real) → Π (y : Real) →
+  EqReal x y → EqCReal (embed x) (embed y)
+
+axiom cRealHasPropPaths : evidence hasPropPaths CReal
+
+def cRealIsSet : evidence isSet CReal :=
+  propPathsIsSet CReal cRealHasPropPaths
+
+def sub-agree : evidence
+    Π (+ x : Real) → Π (+ y : Real) →
+    Cauchy x → Cauchy y →
+    EqCReal (embed (sub x y)) (csub (embed x) (embed y)) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (cx : Cauchy x) → λ (cy : Cauchy y) →
+    eq-trans CReal
+      (embed (add x (neg y)))
+      (cadd (embed x) (embed (neg y)))
+      (cadd (embed x) (cneg (embed y)))
+      (add-agree x (neg y) cx (neg-cauchy y cy))
+      (cong CReal CReal (λ (z : CReal) → cadd (embed x) z)
+        (embed (neg y)) (cneg (embed y)) (neg-agree y))
+
+def double-agree : evidence
+    Π (+ x : Real) →
+    Cauchy x →
+    EqCReal (embed (doubleReal x)) (cadd (embed x) (embed x)) :=
+  λ (+ x : Real) → λ (cx : Cauchy x) →
+    add-agree x x cx cx
+
+-- Lifting embed across the walled set-quotient QReal := Quot Real EqReal.
+def embedQReal : evidence Π (u : QReal) → CReal :=
+  qrec Real EqReal CReal cRealIsSet embed
+    (λ (a : Real) → λ (b : Real) → λ (rel : EqReal a b) →
+      idToPath CReal (embed a) (embed b) (embed_eqReal a b rel))
+
+def embedQReal-beta : evidence Π (x : Real) →
+                               EqCReal (embedQReal (qcls x)) (embed x) :=
+  λ (_ : Real) → refl
+
+def embedQReal-neg : evidence Π (u : QReal) →
+                              {embedQReal (qrNeg u) ≡ cneg (embedQReal u) :
+                                (_ : I) → CReal} :=
+  λ (u : QReal) →
+    quotIndPath Real EqReal CReal cRealHasPropPaths
+      (λ (z : QReal) → embedQReal (qrNeg z))
+      (λ (z : QReal) → cneg (embedQReal z))
+      (λ (x : Real) →
+        match x motive (λ (w : Real) →
+                          {embed (negAffine w) ≡ cneg (embed w) : (_ : I) → CReal})
+          | mk sx mx =>
+              idToPath CReal (embed (neg (mk sx mx))) (cneg (embed (mk sx mx)))
+                (neg-agree (mk sx mx)))
+      u

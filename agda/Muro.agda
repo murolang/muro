@@ -22,6 +22,7 @@ import Muro.DescentWF
 import Muro.String
 import Muro.Bytes
 import Muro.Reals
+import Muro.RealBridge
 import Muro.Exact
 import Muro.Gpu
 import Muro.WordElim
@@ -131,6 +132,7 @@ import Muro.Tower.Migrate
 import Muro.Tower.Migrate.VM
 import Muro.Tower.Control
 import Muro.Tower.Skew
+import Muro.Tower.Quot
 open import Muro.Example public
 open import Muro.ExampleStream public
 import Muro.ExampleEither

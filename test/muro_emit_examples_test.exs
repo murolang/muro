@@ -3,23 +3,64 @@ defmodule Muro.EmitExamplesTest do
 
   Code.require_file("emit_examples.exs", __DIR__)
 
-  # A previous test in this process can leave checker state behind.
-  # The picture is the one a fresh process emits. The walk is the
-  # whole examples tree, so the cap sits above the module default.
-  @tag timeout: 180_000
-  test "every example that existed before the family emits the same image" do
-    got =
-      fn -> Muro.EmitExamples.lines() end
-      |> Task.async()
-      |> Task.await(:infinity)
+  @shards 4
 
-    expected =
+  # A previous test in this process can leave checker state behind.
+  # The picture is the one a fresh process emits. Examples are partitioned
+  # into deterministic shards so every example stays covered while each
+  # test remains well under the 180 s timeout even on 2-core runners.
+  test "every example that existed before the family is listed in emit-examples.digest" do
+    actual_rels =
+      Muro.EmitExamples.paths()
+      |> Enum.map(&Path.relative_to(&1, "examples"))
+
+    expected_rels =
       "test/fixtures/emit-examples.digest"
       |> File.read!()
       |> String.trim_trailing()
       |> String.split("\n")
+      |> Enum.map(fn line ->
+        [_hash, rel] = String.split(line, "  ", parts: 2)
+        rel
+      end)
 
-    assert got == expected
+    assert actual_rels == expected_rels
+  end
+
+  for shard <- 0..(@shards - 1) do
+    @tag timeout: 180_000
+    test "every example in shard #{shard + 1}/#{@shards} emits the same image" do
+      shard_idx = unquote(shard)
+
+      shard_paths =
+        Muro.EmitExamples.paths()
+        |> Enum.with_index()
+        |> Enum.filter(fn {_path, idx} -> rem(idx, @shards) == shard_idx end)
+        |> Enum.map(&elem(&1, 0))
+
+      expected_by_rel =
+        "test/fixtures/emit-examples.digest"
+        |> File.read!()
+        |> String.trim_trailing()
+        |> String.split("\n")
+        |> Map.new(fn line ->
+          [_hash, rel] = String.split(line, "  ", parts: 2)
+          {rel, line}
+        end)
+
+      expected =
+        Enum.map(shard_paths, fn path ->
+          rel = Path.relative_to(path, "examples")
+          Map.fetch!(expected_by_rel, rel)
+        end)
+
+      got =
+        fn -> Muro.EmitExamples.lines_for(shard_paths) end
+        |> Task.async()
+        |> Task.await(:infinity)
+
+      assert got == expected
+    end
   end
 
   test "emitted inspect prints a whole term on Elixir 1.18 and 1.20" do

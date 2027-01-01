@@ -1,0 +1,314 @@
+-- Walled quotient tower example: two concrete run implementations
+-- (unsorted work queue with adjacent-swap reordering vs compacted Nat
+-- load accumulator) factored through one shared walled set-quotient
+-- specification LoadQuot := Quot (List Nat) SameLoad.
+--
+-- Everything in LoadQuot, SameLoad, qLoad, qStep, and the cross-
+-- implementation agreement proofs lives in spec/evidence and erases
+-- completely before runtime code emission.
+
+import "std:list.muro"
+import "std:path.muro"
+
+-- Concrete run implementation 1 (Hypo 1): unsorted pending work queue.
+def sumList : run Π (xs : List Nat) → Nat :=
+  λ (xs : List Nat) →
+    match xs motive (λ _ → Nat)
+      | nil => 0
+      | cons x rest => plus x (sumList rest)
+
+def reorderStep : run Π (xs : List Nat) → List Nat :=
+  λ (xs : List Nat) →
+    match xs motive (λ _ → List Nat)
+      | nil => cons 1 nil
+      | cons a tl =>
+          match tl motive (λ _ → List Nat)
+            | nil => cons 1 (cons a nil)
+            | cons b rest => cons 1 (cons b (cons a rest))
+
+def runWorkQueue : run Π (n : Nat) → Π (xs : List Nat) → List Nat :=
+  λ (n : Nat) → λ (xs : List Nat) →
+    match n motive (λ _ → List Nat)
+      | 0 => xs
+      | suc k => runWorkQueue k (reorderStep xs)
+
+-- Concrete run implementation 2 (Hypo 2): compacted Nat load accumulator.
+def accStep : run Π (n : Nat) → Nat :=
+  λ (n : Nat) → suc n
+
+def runAcc : run Π (n : Nat) → Π (acc : Nat) → Nat :=
+  λ (n : Nat) → λ (acc : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => acc
+      | suc k => runAcc k (accStep acc)
+
+-- Arithmetic helper lemmas in evidence (erased).
+def plus-zero-r : evidence Π (n : Nat) → {plus n 0 ≡ n : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (k : Nat) → {plus k 0 ≡ k : Nat})
+      | 0 => refl
+      | suc m => cong Nat Nat (λ (x : Nat) → suc x) (plus m 0) m (plus-zero-r m)
+
+def plus-assoc : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                          {plus (plus a b) c ≡ plus a (plus b c) : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (c : Nat) →
+      {plus (plus x b) c ≡ plus x (plus b c) : Nat})
+      | 0 => λ (b : Nat) → λ (c : Nat) → refl
+      | suc m =>
+          λ (b : Nat) → λ (c : Nat) →
+            cong Nat Nat (λ (z : Nat) → suc z)
+              (plus (plus m b) c) (plus m (plus b c))
+              (plus-assoc m b c)
+
+def plus-comm : evidence Π (a : Nat) → Π (b : Nat) →
+                         {plus a b ≡ plus b a : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → {plus x b ≡ plus b x : Nat})
+      | 0 => λ (b : Nat) → sym Nat (plus b 0) b (plus-zero-r b)
+      | suc m =>
+          λ (b : Nat) →
+            rewrite (plus_suc b m) motive (λ z → {suc (plus m b) ≡ z : Nat}) in
+              cong Nat Nat (λ (z : Nat) → suc z) (plus m b) (plus b m) (plus-comm m b)
+
+def plus-swap-left : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                              {plus b (plus a c) ≡ plus a (plus b c) : (_ : I) → Nat} :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+    transP Nat
+      (plus b (plus a c))
+      (plus (plus b a) c)
+      (plus a (plus b c))
+      (symP Nat (plus (plus b a) c) (plus b (plus a c))
+        (idToPath Nat (plus (plus b a) c) (plus b (plus a c)) (plus-assoc b a c)))
+      (transP Nat
+        (plus (plus b a) c)
+        (plus (plus a b) c)
+        (plus a (plus b c))
+        (congP Nat Nat (λ (x : Nat) → plus x c) (plus b a) (plus a b)
+          (idToPath Nat (plus b a) (plus a b) (plus-comm b a)))
+        (idToPath Nat (plus (plus a b) c) (plus a (plus b c)) (plus-assoc a b c)))
+
+-- Walled quotient specification (Ante stage): lists modulo equal total load.
+def SameLoad : spec List Nat → List Nat → Type :=
+  λ (xs : List Nat) → λ (ys : List Nat) →
+    {sumList xs ≡ sumList ys : (_ : I) → Nat}
+
+def LoadQuot : spec Type := Quot (List Nat) SameLoad
+
+-- Untruncated Nat observable on LoadQuot via natIsSet (beta holds by refl).
+def qLoad : evidence LoadQuot → Nat :=
+  qrec (List Nat) SameLoad Nat natIsSet sumList
+    (λ (xs : List Nat) → λ (ys : List Nat) → λ (r : SameLoad xs ys) → r)
+
+def qLoad-beta : evidence Π (xs : List Nat) → {qLoad (qcls xs) ≡ sumList xs : Nat} :=
+  λ (xs : List Nat) → refl
+
+-- One-step load invariant for reorderStep, lifting it to qStep on LoadQuot.
+def reorderStep-sum : evidence Π (xs : List Nat) →
+                               {sumList (reorderStep xs) ≡ suc (sumList xs) : (_ : I) → Nat} :=
+  λ (xs : List Nat) →
+    match xs motive (λ (u : List Nat) →
+      {sumList (reorderStep u) ≡ suc (sumList u) : (_ : I) → Nat})
+      | nil => reflP Nat 1
+      | cons a tl =>
+          match tl motive (λ (v : List Nat) →
+            {sumList (reorderStep (cons a v)) ≡ suc (sumList (cons a v)) : (_ : I) → Nat})
+            | nil => reflP Nat (suc (plus a 0))
+            | cons b rest =>
+                congP Nat Nat (λ (z : Nat) → suc z)
+                  (plus b (plus a (sumList rest)))
+                  (plus a (plus b (sumList rest)))
+                  (plus-swap-left a b (sumList rest))
+
+def reorderStep-cong : evidence Π (xs : List Nat) → Π (ys : List Nat) →
+                                Π (_ : SameLoad xs ys) →
+                                SameLoad (reorderStep xs) (reorderStep ys) :=
+  λ (xs : List Nat) → λ (ys : List Nat) → λ (r : SameLoad xs ys) →
+    transP Nat
+      (sumList (reorderStep xs))
+      (suc (sumList xs))
+      (sumList (reorderStep ys))
+      (reorderStep-sum xs)
+      (transP Nat
+        (suc (sumList xs))
+        (suc (sumList ys))
+        (sumList (reorderStep ys))
+        (congP Nat Nat (λ (z : Nat) → suc z) (sumList xs) (sumList ys) r)
+        (symP Nat (sumList (reorderStep ys)) (suc (sumList ys)) (reorderStep-sum ys)))
+
+def qStep : evidence LoadQuot → LoadQuot :=
+  quotMap (List Nat) SameLoad (List Nat) SameLoad reorderStep reorderStep-cong
+
+-- Functoriality witnesses on LoadQuot via quotIdMap and quotComposeMap.
+def qStep-id-law : evidence Π (q : LoadQuot) →
+                            {quotMap (List Nat) SameLoad (List Nat) SameLoad
+                               (λ (xs : List Nat) → xs)
+                               (λ (xs : List Nat) → λ (ys : List Nat) → λ (r : SameLoad xs ys) → r)
+                               q ≡ q : (_ : I) → LoadQuot} :=
+  λ (q : LoadQuot) → quotIdMap (List Nat) SameLoad q
+
+def reorderStep2-cong : evidence Π (xs : List Nat) → Π (ys : List Nat) →
+                                 Π (_ : SameLoad xs ys) →
+                                 SameLoad (reorderStep (reorderStep xs))
+                                   (reorderStep (reorderStep ys)) :=
+  λ (xs : List Nat) → λ (ys : List Nat) → λ (r : SameLoad xs ys) →
+    reorderStep-cong (reorderStep xs) (reorderStep ys)
+      (reorderStep-cong xs ys r)
+
+def qStep-comp-law : evidence Π (q : LoadQuot) →
+                              {qStep (qStep q) ≡
+                               quotMap (List Nat) SameLoad (List Nat) SameLoad
+                                 (λ (xs : List Nat) → reorderStep (reorderStep xs))
+                                 reorderStep2-cong q : (_ : I) → LoadQuot} :=
+  λ (q : LoadQuot) →
+    quotComposeMap
+      (List Nat) SameLoad
+      (List Nat) SameLoad
+      (List Nat) SameLoad
+      reorderStep reorderStep-cong
+      reorderStep reorderStep-cong
+      reorderStep2-cong
+      q
+
+-- Action-indexed lifting and iterated commutation witnesses via quotActionMap
+-- and quotIterComm.
+def qActionStep : evidence Π (_ : Unit) → Π (q : LoadQuot) → LoadQuot :=
+  quotActionMap Unit (List Nat) SameLoad
+    (λ (_ : Unit) → reorderStep)
+    (λ (_ : Unit) → reorderStep-cong)
+
+def qActionStep-beta : evidence Π (xs : List Nat) →
+                                {qActionStep tt (qcls xs) ≡ qStep (qcls xs) : (_ : I) → LoadQuot} :=
+  λ (xs : List Nat) → reflP LoadQuot (qcls (reorderStep xs))
+
+def qStep-iter-comm : evidence Π (n : Nat) → Π (xs : List Nat) →
+                               {qcls (iterStep (List Nat) reorderStep n xs) ≡
+                                iterStep LoadQuot qStep n (qcls xs) : (_ : I) → LoadQuot} :=
+  quotIterComm (List Nat) SameLoad reorderStep reorderStep-cong
+
+-- Quotient tower projections for Hypo 1 (List Nat) and Hypo 2 (Nat).
+def toLoadQuot : evidence List Nat → LoadQuot :=
+  λ (xs : List Nat) → qcls xs
+
+def accToLoadQuot : evidence Nat → LoadQuot :=
+  λ (n : Nat) → qcls (cons n nil)
+
+def accToLoadQuot-obs : evidence Π (n : Nat) →
+                                 {n ≡ qLoad (accToLoadQuot n) : (_ : I) → Nat} :=
+  λ (n : Nat) → symP Nat (plus n 0) n (idToPath Nat (plus n 0) n (plus-zero-r n))
+
+def accToLoadQuot-comm : evidence Π (n : Nat) →
+                                  {accToLoadQuot (accStep n) ≡ qStep (accToLoadQuot n) :
+                                    (_ : I) → LoadQuot} :=
+  λ (n : Nat) →
+    quotEqPath (List Nat) SameLoad
+      (cons (suc n) nil)
+      (reorderStep (cons n nil))
+      (reflP Nat (suc (plus n 0)))
+
+def runWorkQueue-iter : evidence Π (n : Nat) → Π (xs : List Nat) →
+                                 {runWorkQueue n xs ≡ iterStep (List Nat) reorderStep n xs :
+                                   (_ : I) → List Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (m : Nat) →
+      Π (xs : List Nat) →
+      {runWorkQueue m xs ≡ iterStep (List Nat) reorderStep m xs : (_ : I) → List Nat})
+      | 0 => λ (xs : List Nat) → reflP (List Nat) xs
+      | suc k => λ (xs : List Nat) → runWorkQueue-iter k (reorderStep xs)
+
+def runAcc-iter : evidence Π (n : Nat) → Π (acc : Nat) →
+                           {runAcc n acc ≡ iterStep Nat accStep n acc : (_ : I) → Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (m : Nat) →
+      Π (acc : Nat) →
+      {runAcc m acc ≡ iterStep Nat accStep m acc : (_ : I) → Nat})
+      | 0 => λ (acc : Nat) → reflP Nat acc
+      | suc k => λ (acc : Nat) → runAcc-iter k (accStep acc)
+
+def initLoadAligned : evidence Π (xs : List Nat) →
+                               {toLoadQuot xs ≡ accToLoadQuot (sumList xs) :
+                                 (_ : I) → LoadQuot} :=
+  λ (xs : List Nat) →
+    quotEqPath (List Nat) SameLoad xs (cons (sumList xs) nil)
+      (symP Nat (plus (sumList xs) 0) (sumList xs)
+        (idToPath Nat (plus (sumList xs) 0) (sumList xs) (plus-zero-r (sumList xs))))
+
+-- Cross-implementation agreement through LoadQuot (n-step quotient and observable).
+def workQueue-acc-quot-agree : evidence Π (n : Nat) → Π (xs : List Nat) →
+                                        {toLoadQuot (runWorkQueue n xs) ≡
+                                         accToLoadQuot (runAcc n (sumList xs)) :
+                                           (_ : I) → LoadQuot} :=
+  λ (n : Nat) → λ (xs : List Nat) →
+    transP LoadQuot
+      (toLoadQuot (runWorkQueue n xs))
+      (toLoadQuot (iterStep (List Nat) reorderStep n xs))
+      (accToLoadQuot (runAcc n (sumList xs)))
+      (congP (List Nat) LoadQuot toLoadQuot
+        (runWorkQueue n xs)
+        (iterStep (List Nat) reorderStep n xs)
+        (runWorkQueue-iter n xs))
+      (transP LoadQuot
+        (toLoadQuot (iterStep (List Nat) reorderStep n xs))
+        (accToLoadQuot (iterStep Nat accStep n (sumList xs)))
+        (accToLoadQuot (runAcc n (sumList xs)))
+        (quotSpanIterAgree (List Nat) Nat (List Nat) SameLoad
+          reorderStep accStep qStep toLoadQuot accToLoadQuot
+          (λ (u : List Nat) → reflP LoadQuot (qcls (reorderStep u)))
+          accToLoadQuot-comm
+          n xs (sumList xs) (initLoadAligned xs))
+        (symP LoadQuot
+          (accToLoadQuot (runAcc n (sumList xs)))
+          (accToLoadQuot (iterStep Nat accStep n (sumList xs)))
+          (congP Nat LoadQuot accToLoadQuot
+            (runAcc n (sumList xs))
+            (iterStep Nat accStep n (sumList xs))
+            (runAcc-iter n (sumList xs)))))
+
+def workQueue-acc-load-agree : evidence Π (n : Nat) → Π (xs : List Nat) →
+                                        {sumList (runWorkQueue n xs) ≡
+                                         runAcc n (sumList xs) :
+                                           (_ : I) → Nat} :=
+  λ (n : Nat) → λ (xs : List Nat) →
+    transP Nat
+      (sumList (runWorkQueue n xs))
+      (sumList (iterStep (List Nat) reorderStep n xs))
+      (runAcc n (sumList xs))
+      (congP (List Nat) Nat sumList
+        (runWorkQueue n xs)
+        (iterStep (List Nat) reorderStep n xs)
+        (runWorkQueue-iter n xs))
+      (transP Nat
+        (sumList (iterStep (List Nat) reorderStep n xs))
+        (iterStep Nat accStep n (sumList xs))
+        (runAcc n (sumList xs))
+        (quotSpanObsAgree (List Nat) Nat (List Nat) SameLoad Nat
+          reorderStep accStep qStep toLoadQuot accToLoadQuot
+          (λ (u : List Nat) → reflP LoadQuot (qcls (reorderStep u)))
+          accToLoadQuot-comm
+          sumList (λ (k : Nat) → k) qLoad
+          (λ (u : List Nat) → reflP Nat (sumList u))
+          accToLoadQuot-obs
+          n xs (sumList xs) (initLoadAligned xs))
+        (symP Nat
+          (runAcc n (sumList xs))
+          (iterStep Nat accStep n (sumList xs))
+          (runAcc-iter n (sumList xs))))
+
+-- Erased quotient-tower proof passed across the wall into a live run entry point:
+-- switches runtime execution from Hypo 1 (List Nat) to compacted Hypo 2 (Nat).
+def migratedTotalLoad : run Π (n : Nat) → Π (xs : List Nat) →
+                            Π (-eq : {sumList (runWorkQueue n xs) ≡
+                                      runAcc n (sumList xs) : (_ : I) → Nat}) →
+                            Nat :=
+  λ (n : Nat) → λ (xs : List Nat) →
+  λ (-eq : {sumList (runWorkQueue n xs) ≡ runAcc n (sumList xs) : (_ : I) → Nat}) →
+    runAcc n (sumList xs)
+
+def sampleWorkQueue : run List Nat :=
+  cons 1 (cons 2 nil)
+
+def sampleTowerLoad : run Nat :=
+  migratedTotalLoad 3 sampleWorkQueue (workQueue-acc-load-agree 3 sampleWorkQueue)
+
+def sampleTowerLoad-ok : evidence {sampleTowerLoad ≡ 6 : Nat} := refl
+def sampleWorkQueue-agrees : evidence {sumList (runWorkQueue 3 sampleWorkQueue) ≡ sampleTowerLoad : Nat} := refl

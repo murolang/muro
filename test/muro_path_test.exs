@@ -146,7 +146,8 @@ defmodule Muro.PathTest do
                  paths: [
                    "lib/muro/std/path.muro",
                    "examples/path_funext.muro",
-                   "examples/path_quot_bag.muro"
+                   "examples/path_quot_bag.muro",
+                   "examples/path_quot_tower.muro"
                  ],
                  allow: "scripts/agda-agree/allow.txt"
                )
@@ -154,7 +155,8 @@ defmodule Muro.PathTest do
       assert text =~ "accept lib/muro/std/path.muro\n"
       assert text =~ "accept examples/path_funext.muro\n"
       assert text =~ "accept examples/path_quot_bag.muro\n"
-      assert text =~ "3 books: 3 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+      assert text =~ "accept examples/path_quot_tower.muro\n"
+      assert text =~ "4 books: 4 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
 
       refuse_dir = System.tmp_dir!()
       uid = System.unique_integer([:positive])
@@ -4249,6 +4251,71 @@ defmodule Muro.PathTest do
                  m.def == "pickId" and m.operator == "replace_var" and m.before == "idFn" and
                    m.after == "f"
                end)
+      after
+        File.rm_rf!(dir)
+      end
+    end
+
+    test "examples/path_quot_tower.muro checks with no axioms, erases quotient-tower evidence, runs, and emits across backends" do
+      assert Muro.check_file("examples/path_quot_tower.muro") == :ok
+      assert {:ok, book} = Load.file("examples/path_quot_tower.muro")
+      assert Enum.all?(book, &(Map.get(&1, :kind, :def) != :axiom))
+
+      assert {:ok, emitted} =
+               Muro.emit_file("examples/path_quot_tower.muro", Muro.PathQuotTowerTestOut)
+
+      assert emitted =~ "def sampleTowerLoad do"
+      assert emitted =~ "def migratedTotalLoad("
+
+      for erased <- [
+            "LoadQuot",
+            "SameLoad",
+            "qLoad",
+            "qStep",
+            "qActionStep",
+            "quotIdMap",
+            "quotComposeMap",
+            "quotActionMap",
+            "quotIterComm",
+            "quotSpanIterAgree",
+            "quotSpanObsAgree",
+            "workQueue_acc",
+            "natIsSet"
+          ] do
+        refute emitted =~ erased
+      end
+
+      [{mod, _}] = Code.compile_string(emitted)
+      assert apply(mod, :sampleTowerLoad, []) == 6
+      q0 = apply(mod, :sampleWorkQueue, [])
+      assert apply(mod, :sumList, [apply(mod, :runWorkQueue, [3, q0])]) == 6
+
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "muro-quot-tower-emit-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(dir)
+
+      try do
+        tmp = Path.join(dir, "path_quot_tower.muro")
+        File.cp!("examples/path_quot_tower.muro", tmp)
+
+        for {backend, res} <- [
+              {:c, elem(ExUnit.CaptureIO.with_io(fn -> Muro.emit_c(tmp) end), 0)},
+              {:rust, Muro.emit_rust(tmp)},
+              {:zig, Muro.emit_zig(tmp)},
+              {:go, Muro.emit_go(tmp)},
+              {:js, Muro.emit_js(tmp)},
+              {:python, Muro.emit_python(tmp)},
+              {:haskell, Muro.emit_haskell(tmp)},
+              {:v, Muro.emit_v(tmp)},
+              {:bend, Muro.emit_bend(tmp)}
+            ] do
+          assert {:ok, [_ | _]} = res,
+                 "#{backend} failed on path_quot_tower.muro: #{inspect(res)}"
+        end
       after
         File.rm_rf!(dir)
       end
