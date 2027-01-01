@@ -91,7 +91,7 @@ data TOp : Type where
   t_enum_at3 : TOp
 
 data SExpr : Type where
-  s_int : Π (+ n : I64) → SExpr
+  s_int : Π (+ n : BInt) → SExpr
   s_atom : Π (+ s : String) → SExpr
   s_nil : SExpr
   s_var : Π (+ i : Nat) → SExpr
@@ -108,7 +108,7 @@ data SExpr : Type where
   s_top : Π (+ op : TOp) → Π (+ a : SExpr) → Π (+ b : SExpr) → Π (+ c : SExpr) → SExpr
 
 data LTerm : Type where
-  l_int : Π (+ n : I64) → LTerm
+  l_int : Π (+ n : BInt) → LTerm
   l_atom : Π (+ s : String) → LTerm
   l_nil : LTerm
   l_var : Π (+ i : Nat) → LTerm
@@ -382,23 +382,23 @@ def lower_agrees : evidence Π (e : SExpr) → Π (+ env : Env) →
         in
         refl
 
-def frag_one : run SExpr := s_int (toI64 1)
+def frag_one : run SExpr := s_int (bi_pos 1)
 
-def frag_two : run SExpr := s_int (toI64 2)
+def frag_two : run SExpr := s_int (bi_pos 2)
 
 def frag_sum : run SExpr := s_bop o_add frag_one frag_two
 
 def frag_sum_val : run BVal := seval frag_sum env_nil
 
-def frag_sum_ok : evidence {frag_sum_val ≡ b_int (toI64 3) : BVal} := refl
+def frag_sum_ok : evidence {frag_sum_val ≡ b_int (bi_pos 3) : BVal} := refl
 
 def frag_let : run SExpr :=
   s_let frag_one (s_bop o_add (s_var 0) frag_two)
 
-def frag_let_ok : evidence {seval frag_let env_nil ≡ b_int (toI64 3) : BVal} := refl
+def frag_let_ok : evidence {seval frag_let env_nil ≡ b_int (bi_pos 3) : BVal} := refl
 
 def frag_try_bad : run SExpr :=
-  s_try (s_bop o_div frag_one (s_int (toI64 0)))
+  s_try (s_bop o_div frag_one (s_int (bi_pos 0)))
 
 def frag_try_ok : evidence {seval frag_try_bad env_nil ≡ b_atom "false" : BVal} := refl
 
@@ -409,37 +409,40 @@ def frag_ref_ok : evidence {seval (s_uop u_is_ref (s_var 0)) (env_cons (b_ref (t
 def frag_pid_not_tuple_ok : evidence {seval (s_uop u_is_tuple (s_var 0)) (env_cons (b_pid "client" "c1") env_nil) ≡ b_atom "false" : BVal} := refl
 
 def frag_list12 : run SExpr :=
-  s_cons (s_int (toI64 1)) (s_cons (s_int (toI64 2)) s_nil)
+  s_cons (s_int (bi_pos 1)) (s_cons (s_int (bi_pos 2)) s_nil)
 
 def frag_lists_rev_ok : evidence
-  {seval (s_uop u_lists_rev frag_list12) env_nil ≡ b_cons (b_int (toI64 2)) (b_cons (b_int (toI64 1)) b_nil) : BVal} := refl
+  {seval (s_uop u_lists_rev frag_list12) env_nil ≡ b_cons (b_int (bi_pos 2)) (b_cons (b_int (bi_pos 1)) b_nil) : BVal} := refl
 
 def frag_lists_mem_ok : evidence
-  {seval (s_bop o_lists_member (s_int (toI64 2)) frag_list12) env_nil ≡ b_atom "true" : BVal} := refl
+  {seval (s_bop o_lists_member (s_int (bi_pos 2)) frag_list12) env_nil ≡ b_atom "true" : BVal} := refl
 
 def frag_enum_sum_ok : evidence
-  {seval (s_uop u_enum_sum frag_list12) env_nil ≡ b_int (toI64 3) : BVal} := refl
+  {seval (s_uop u_enum_sum frag_list12) env_nil ≡ b_int (bi_pos 3) : BVal} := refl
 
-def frag_enum_sum_overflow_ok : evidence
-  {seval (s_uop u_enum_sum (s_cons (s_int (toI64 9223372036854775807)) (s_cons (s_int (toI64 1)) s_nil))) env_nil ≡ b_err "overflow" : BVal} := refl
+def frag_enum_sum_bigint_ok : evidence
+  {seval (s_uop u_enum_sum (s_cons (s_int (bi_pos 9223372036854775807)) (s_cons (s_int (bi_pos 1)) s_nil))) env_nil ≡ b_int (bi_pos 9223372036854775808) : BVal} := refl
+
+def frag_bigint_div_ok : evidence
+  {seval (s_bop o_div (s_int (bi_neg 9223372036854775808)) (s_int (bi_neg 1))) env_nil ≡ b_int (bi_pos 9223372036854775808) : BVal} := refl
 
 def frag_enum_in_ok : evidence
-  {seval (s_bop o_enum_in (s_int (toI64 2)) frag_list12) env_nil ≡ b_atom "true" : BVal} := refl
+  {seval (s_bop o_enum_in (s_int (bi_pos 2)) frag_list12) env_nil ≡ b_atom "true" : BVal} := refl
 
 def frag_enum_at3_neg_ok : evidence
-  {seval (s_top t_enum_at3 frag_list12 (s_int (subi (toI64 0) (toI64 1))) (s_atom "missing")) env_nil ≡ b_int (toI64 2) : BVal} := refl
+  {seval (s_top t_enum_at3 frag_list12 (s_int (bi_neg 1)) (s_atom "missing")) env_nil ≡ b_int (bi_pos 2) : BVal} := refl
 
 def frag_enum_at3_default_ok : evidence
-  {seval (s_top t_enum_at3 frag_list12 (s_int (subi (toI64 0) (toI64 5))) (s_atom "missing")) env_nil ≡ b_atom "missing" : BVal} := refl
+  {seval (s_top t_enum_at3 frag_list12 (s_int (bi_neg 5)) (s_atom "missing")) env_nil ≡ b_atom "missing" : BVal} := refl
 
 def frag_lists_rev_imp2_ok : evidence
-  {seval (s_uop u_lists_rev (s_cons (s_int (toI64 1)) (s_cons (s_int (toI64 2)) (s_int (toI64 3))))) env_nil ≡ b_err "badarg" : BVal} := refl
+  {seval (s_uop u_lists_rev (s_cons (s_int (bi_pos 1)) (s_cons (s_int (bi_pos 2)) (s_int (bi_pos 3))))) env_nil ≡ b_err "badarg" : BVal} := refl
 
 def frag_enum_concat_map_imp_ok : evidence
-  {seval (s_bop o_enum_concat2 s_map (s_cons (s_int (toI64 1)) (s_int (toI64 2)))) env_nil ≡ b_err "function_clause" : BVal} := refl
+  {seval (s_bop o_enum_concat2 s_map (s_cons (s_int (bi_pos 1)) (s_int (bi_pos 2)))) env_nil ≡ b_err "function_clause" : BVal} := refl
 
 def frag_enum_count_struct_ok : evidence
   {seval (s_uop u_enum_count (s_top t_map_put (s_atom "__struct__") (s_atom "Elixir.S") s_map)) env_nil ≡ b_err "unsupported_enumerable" : BVal} := refl
 
 def frag_enum_count_non_atom_struct_ok : evidence
-  {seval (s_uop u_enum_count (s_top t_map_put (s_atom "__struct__") (s_int (toI64 1)) s_map)) env_nil ≡ b_int (toI64 1) : BVal} := refl
+  {seval (s_uop u_enum_count (s_top t_map_put (s_atom "__struct__") (s_int (bi_pos 1)) s_map)) env_nil ≡ b_int (bi_pos 1) : BVal} := refl

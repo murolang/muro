@@ -17,7 +17,7 @@
 import "fragment.muro"
 
 data CTerm : Type where
-  c_int : Π (+ n : I64) → CTerm
+  c_int : Π (+ n : BInt) → CTerm
   c_atom : Π (+ s : String) → CTerm
   c_nil : CTerm
   c_var : Π (+ i : Nat) → CTerm
@@ -45,7 +45,7 @@ data CTerm : Type where
   c_pwild : CTerm
   c_pvar : CTerm
   c_palias : Π (+ p : CTerm) → CTerm
-  c_pint : Π (+ n : I64) → CTerm
+  c_pint : Π (+ n : BInt) → CTerm
   c_patom : Π (+ s : String) → CTerm
   c_pnil : CTerm
   c_pcons : Π (+ h : CTerm) → Π (+ t : CTerm) → CTerm
@@ -169,7 +169,7 @@ def is_end : run Π (e : CTerm) → WBool :=
       | c_pkend => wfalse
       | c_pempty => wfalse
 
--- A guard error fails the clause, except signed overflow and the fuel bound.
+-- A guard error fails the clause, except the fuel bound.
 def guard_of : run Π (+ v : BVal) → BGuard :=
   λ (+ v : BVal) →
     match v motive (λ _ → BGuard)
@@ -185,12 +185,9 @@ def guard_of : run Π (+ v : BVal) → BGuard :=
       | b_err e =>
         (match strEq e "out of fuel" motive (λ _ → BGuard)
           | wtrue => b_abort e
-          | wfalse =>
-            (match strEq e "overflow" motive (λ _ → BGuard)
-              | wtrue => b_abort e
-              | wfalse => b_is_true v))
+          | wfalse => b_is_true v)
 
--- Guard try catches exceptions as false, except signed overflow and the fuel bound.
+-- Guard try catches exceptions as false, except the fuel bound.
 def catch_guard : run Π (+ v : BVal) → BVal :=
   λ (+ v : BVal) →
     match v motive (λ _ → BVal)
@@ -292,7 +289,7 @@ def pmatch : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (pat : CTerm) →
           | c_palias p => pmatch f mod p val (env_cons val env)
           | c_pint n => (match val motive (λ _ → PAns)
               | b_int m =>
-                (match eqi m n motive (λ _ → PAns)
+                (match bi_eq m n motive (λ _ → PAns)
                   | wtrue => p_yes env
                   | wfalse => p_no)
               | b_atom x0 => p_no
@@ -964,72 +961,72 @@ def ex_fuel : run Nat := 32
 
 def ex_case : run CTerm :=
   c_case (c_atom "b")
-    (c_clauses (c_patom "a") (c_atom "true") (c_int (toI64 1))
-      (c_clauses (c_patom "b") (c_atom "true") (c_int (toI64 2))
+    (c_clauses (c_patom "a") (c_atom "true") (c_int (bi_pos 1))
+      (c_clauses (c_patom "b") (c_atom "true") (c_int (bi_pos 2))
         (c_noclause "case_clause")))
 
-def ex_case_ok : evidence {ceval ex_fuel m_end ex_case env_nil ≡ b_int (toI64 2) : BVal} := refl
+def ex_case_ok : evidence {ceval ex_fuel m_end ex_case env_nil ≡ b_int (bi_pos 2) : BVal} := refl
 
 def ex_guard : run CTerm :=
-  c_case (c_int (toI64 1))
-    (c_clauses c_pvar (c_atom "false") (c_int (toI64 1))
-      (c_clauses c_pwild (c_atom "true") (c_int (toI64 9))
+  c_case (c_int (bi_pos 1))
+    (c_clauses c_pvar (c_atom "false") (c_int (bi_pos 1))
+      (c_clauses c_pwild (c_atom "true") (c_int (bi_pos 9))
         (c_noclause "case_clause")))
 
-def ex_guard_ok : evidence {ceval ex_fuel m_end ex_guard env_nil ≡ b_int (toI64 9) : BVal} := refl
+def ex_guard_ok : evidence {ceval ex_fuel m_end ex_guard env_nil ≡ b_int (bi_pos 9) : BVal} := refl
 
 def ex_guard_div : run CTerm :=
-  c_case (c_int (toI64 0))
-    (c_clauses c_pwild (c_try (c_bop o_div (c_int (toI64 1)) (c_int (toI64 0))))
-      (c_int (toI64 1))
-      (c_clauses c_pwild (c_atom "true") (c_int (toI64 2))
+  c_case (c_int (bi_pos 0))
+    (c_clauses c_pwild (c_try (c_bop o_div (c_int (bi_pos 1)) (c_int (bi_pos 0))))
+      (c_int (bi_pos 1))
+      (c_clauses c_pwild (c_atom "true") (c_int (bi_pos 2))
         (c_noclause "case_clause")))
 
-def ex_guard_div_ok : evidence {ceval ex_fuel m_end ex_guard_div env_nil ≡ b_int (toI64 2) : BVal} := refl
+def ex_guard_div_ok : evidence {ceval ex_fuel m_end ex_guard_div env_nil ≡ b_int (bi_pos 2) : BVal} := refl
 
-def ex_overflow : run CTerm :=
-  c_case (c_int (toI64 0))
-    (c_clauses c_pwild
-      (c_bop o_add (c_int (toI64 9223372036854775807)) (c_int (toI64 1)))
-      (c_int (toI64 1))
-      (c_clauses c_pwild (c_atom "true") (c_int (toI64 2))
+def ex_bigint_guard : run CTerm :=
+  c_case (c_int (bi_pos 9223372036854775807))
+    (c_clauses c_pvar
+      (c_bop o_gt (c_bop o_add (c_var 0) (c_int (bi_pos 1))) (c_var 0))
+      (c_bop o_add (c_var 0) (c_int (bi_pos 1)))
+      (c_clauses c_pwild (c_atom "true") (c_int (bi_pos 2))
         (c_noclause "case_clause")))
 
-def ex_overflow_ok : evidence {ceval ex_fuel m_end ex_overflow env_nil ≡ b_err "overflow" : BVal} := refl
+def ex_bigint_guard_ok : evidence {ceval ex_fuel m_end ex_bigint_guard env_nil ≡ b_int (bi_pos 9223372036854775808) : BVal} := refl
 
 def ex_alias : run CTerm :=
-  c_case (c_int (toI64 7))
+  c_case (c_int (bi_pos 7))
     (c_clauses (c_palias c_pvar) (c_atom "true") (c_var (suc 0))
       (c_noclause "case_clause"))
 
-def ex_alias_ok : evidence {ceval ex_fuel m_end ex_alias env_nil ≡ b_int (toI64 7) : BVal} := refl
+def ex_alias_ok : evidence {ceval ex_fuel m_end ex_alias env_nil ≡ b_int (bi_pos 7) : BVal} := refl
 
 def ex_improper : run CTerm :=
-  c_case (c_cons (c_int (toI64 1)) (c_int (toI64 2)))
+  c_case (c_cons (c_int (bi_pos 1)) (c_int (bi_pos 2)))
     (c_clauses (c_pcons c_pvar c_pvar) (c_atom "true") (c_var 0)
       (c_noclause "case_clause"))
 
-def ex_improper_ok : evidence {ceval ex_fuel m_end ex_improper env_nil ≡ b_int (toI64 2) : BVal} := refl
+def ex_improper_ok : evidence {ceval ex_fuel m_end ex_improper env_nil ≡ b_int (bi_pos 2) : BVal} := refl
 
 def ex_letn : run CTerm :=
-  c_letn (c_values (c_spine (c_int (toI64 1)) (c_spine (c_int (toI64 2)) c_end)))
+  c_letn (c_values (c_spine (c_int (bi_pos 1)) (c_spine (c_int (bi_pos 2)) c_end)))
     (c_bop o_add (c_var 0) (c_var (suc 0)))
 
-def ex_letn_ok : evidence {ceval ex_fuel m_end ex_letn env_nil ≡ b_int (toI64 3) : BVal} := refl
+def ex_letn_ok : evidence {ceval ex_fuel m_end ex_letn env_nil ≡ b_int (bi_pos 3) : BVal} := refl
 
 def ex_mcase : run CTerm :=
-  c_mcase (c_spine (c_int (toI64 1)) (c_spine (c_atom "a") c_end))
-    (c_clauses (c_pspine (c_pint (toI64 1)) (c_pspine (c_patom "a") c_pend))
-      (c_atom "true") (c_int (toI64 8))
+  c_mcase (c_spine (c_int (bi_pos 1)) (c_spine (c_atom "a") c_end))
+    (c_clauses (c_pspine (c_pint (bi_pos 1)) (c_pspine (c_patom "a") c_pend))
+      (c_atom "true") (c_int (bi_pos 8))
       (c_noclause "case_clause"))
 
-def ex_mcase_ok : evidence {ceval ex_fuel m_end ex_mcase env_nil ≡ b_int (toI64 8) : BVal} := refl
+def ex_mcase_ok : evidence {ceval ex_fuel m_end ex_mcase env_nil ≡ b_int (bi_pos 8) : BVal} := refl
 
 def ex_if : run CTerm :=
-  c_if (c_clauses c_pempty (c_atom "true") (c_int (toI64 4))
+  c_if (c_clauses c_pempty (c_atom "true") (c_int (bi_pos 4))
     (c_noclause "if_clause"))
 
-def ex_if_ok : evidence {ceval ex_fuel m_end ex_if env_nil ≡ b_int (toI64 4) : BVal} := refl
+def ex_if_ok : evidence {ceval ex_fuel m_end ex_if env_nil ≡ b_int (bi_pos 4) : BVal} := refl
 
 def ex_fail : run CTerm := c_fail "badmatch"
 
@@ -1037,7 +1034,7 @@ def ex_fail_ok : evidence {ceval ex_fuel m_end ex_fail env_nil ≡ b_err "badmat
 
 def ex_struct_map : run CTerm :=
   c_top t_map_put (c_atom "__struct__") (c_atom "Counter")
-    (c_top t_map_put (c_atom "n") (c_int (toI64 4)) c_map)
+    (c_top t_map_put (c_atom "n") (c_int (bi_pos 4)) c_map)
 
 def ex_struct : run CTerm :=
   c_case ex_struct_map
@@ -1048,43 +1045,43 @@ def ex_struct : run CTerm :=
       (c_var 0)
       (c_noclause "case_clause"))
 
-def ex_struct_ok : evidence {ceval ex_fuel m_end ex_struct env_nil ≡ b_int (toI64 4) : BVal} := refl
+def ex_struct_ok : evidence {ceval ex_fuel m_end ex_struct env_nil ≡ b_int (bi_pos 4) : BVal} := refl
 
 def ex_list : run CTerm :=
-  c_uop u_is_list (c_cons (c_int (toI64 1)) (c_int (toI64 2)))
+  c_uop u_is_list (c_cons (c_int (bi_pos 1)) (c_int (bi_pos 2)))
 
 def ex_list_ok : evidence {ceval ex_fuel m_end ex_list env_nil ≡ b_atom "true" : BVal} := refl
 
 def ex_len : run CTerm :=
-  c_uop u_length (c_cons (c_int (toI64 1)) (c_int (toI64 2)))
+  c_uop u_length (c_cons (c_int (bi_pos 1)) (c_int (bi_pos 2)))
 
 def ex_len_ok : evidence {ceval ex_fuel m_end ex_len env_nil ≡ b_err "badarg" : BVal} := refl
 
 def ex_map : run CTerm :=
   c_bop o_map_get (c_atom "k")
-    (c_top t_map_put (c_atom "k") (c_int (toI64 7)) c_map)
+    (c_top t_map_put (c_atom "k") (c_int (bi_pos 7)) c_map)
 
-def ex_map_ok : evidence {ceval ex_fuel m_end ex_map env_nil ≡ b_int (toI64 7) : BVal} := refl
+def ex_map_ok : evidence {ceval ex_fuel m_end ex_map env_nil ≡ b_int (bi_pos 7) : BVal} := refl
 
 def ex_field : run CTerm :=
-  c_field "stock" (c_top t_map_put (c_atom "stock") (c_int (toI64 3)) c_map)
+  c_field "stock" (c_top t_map_put (c_atom "stock") (c_int (bi_pos 3)) c_map)
 
-def ex_field_ok : evidence {ceval ex_fuel m_end ex_field env_nil ≡ b_int (toI64 3) : BVal} := refl
+def ex_field_ok : evidence {ceval ex_fuel m_end ex_field env_nil ≡ b_int (bi_pos 3) : BVal} := refl
 
 def ex_seq : run CTerm :=
-  c_seq (c_bop o_div (c_int (toI64 1)) (c_int (toI64 0))) (c_int (toI64 9))
+  c_seq (c_bop o_div (c_int (bi_pos 1)) (c_int (bi_pos 0))) (c_int (bi_pos 9))
 
 def ex_seq_ok : evidence {ceval ex_fuel m_end ex_seq env_nil ≡ b_err "badarith" : BVal} := refl
 
 def ex_try : run CTerm :=
-  c_try (c_bop o_div (c_int (toI64 1)) (c_int (toI64 0)))
+  c_try (c_bop o_div (c_int (bi_pos 1)) (c_int (bi_pos 0)))
 
 def ex_try_ok : evidence {ceval ex_fuel m_end ex_try env_nil ≡ b_atom "false" : BVal} := refl
 
 def ex_and : run CTerm :=
   c_case (c_atom "false")
     (c_clauses (c_patom "true") (c_atom "true")
-      (c_bop o_div (c_int (toI64 1)) (c_int (toI64 0)))
+      (c_bop o_div (c_int (bi_pos 1)) (c_int (bi_pos 0)))
       (c_clauses (c_patom "false") (c_atom "true") (c_atom "false")
         (c_noclause "badarg")))
 
@@ -1092,13 +1089,13 @@ def ex_and_ok : evidence {ceval ex_fuel m_end ex_and env_nil ≡ b_atom "false" 
 
 def ex_plus_mod : run Mod :=
   m_fun "plus1" (suc 0)
-    (c_bop o_add (c_var 0) (c_int (toI64 1)))
+    (c_bop o_add (c_var 0) (c_int (bi_pos 1)))
     m_end
 
 def ex_call : run CTerm :=
-  c_apply "plus1" (suc 0) (c_spine (c_int (toI64 4)) c_end)
+  c_apply "plus1" (suc 0) (c_spine (c_int (bi_pos 4)) c_end)
 
-def ex_call_ok : evidence {ceval ex_fuel ex_plus_mod ex_call env_nil ≡ b_int (toI64 5) : BVal} := refl
+def ex_call_ok : evidence {ceval ex_fuel ex_plus_mod ex_call env_nil ≡ b_int (bi_pos 5) : BVal} := refl
 
 def demo_init : run CTerm :=
   c_tuple (c_spine (c_atom "ok") (c_spine (c_var 0) c_end))
@@ -1111,7 +1108,7 @@ def demo_cast : run CTerm :=
   c_case (c_var (suc 0))
     (c_clauses (c_patom "inc") (c_atom "true")
       (c_tuple (c_spine (c_atom "noreply")
-        (c_spine (c_bop o_add (c_var 0) (c_int (toI64 1))) c_end)))
+        (c_spine (c_bop o_add (c_var 0) (c_int (bi_pos 1))) c_end)))
       (c_noclause "function_clause"))
 
 def demo_mod : run Mod :=
@@ -1121,53 +1118,53 @@ def demo_mod : run Mod :=
         m_end))
 
 def demo_inited : run GStep :=
-  gs_init ex_fuel demo_mod (b_int (toI64 1))
+  gs_init ex_fuel demo_mod (b_int (bi_pos 1))
 
 def demo_init_ok : evidence
-  {demo_inited ≡ g_noreply (b_int (toI64 1)) box_empty : GStep} := refl
+  {demo_inited ≡ g_noreply (b_int (bi_pos 1)) box_empty : GStep} := refl
 
 def demo_cast_step : run GStep :=
-  gs_step ex_fuel demo_mod (b_int (toI64 1))
+  gs_step ex_fuel demo_mod (b_int (bi_pos 1))
     (box_msg (msg_cast "c1" (b_atom "inc")) box_empty)
 
 def demo_cast_ok : evidence
-  {demo_cast_step ≡ g_noreply (b_int (toI64 2)) box_empty : GStep} := refl
+  {demo_cast_step ≡ g_noreply (b_int (bi_pos 2)) box_empty : GStep} := refl
 
 def demo_call_step : run GStep :=
-  gs_step ex_fuel demo_mod (b_int (toI64 2))
+  gs_step ex_fuel demo_mod (b_int (bi_pos 2))
     (box_msg (msg_call "c2" (b_atom "get")) box_empty)
 
 def demo_call_ok : evidence
-  {demo_call_step ≡ g_reply (b_int (toI64 2)) (b_int (toI64 2)) box_empty : GStep} := refl
+  {demo_call_step ≡ g_reply (b_int (bi_pos 2)) (b_int (bi_pos 2)) box_empty : GStep} := refl
 
 def demo_box : run Mail :=
   post (post box_empty (msg_cast "c1" (b_atom "inc")))
     (msg_call "c2" (b_atom "get"))
 
 def demo_two : run GStep :=
-  gs_cont ex_fuel demo_mod (gs_step ex_fuel demo_mod (b_int (toI64 0)) demo_box)
+  gs_cont ex_fuel demo_mod (gs_step ex_fuel demo_mod (b_int (bi_pos 0)) demo_box)
 
 def demo_two_ok : evidence
-  {demo_two ≡ g_reply (b_int (toI64 1)) (b_int (toI64 1)) box_empty : GStep} := refl
+  {demo_two ≡ g_reply (b_int (bi_pos 1)) (b_int (bi_pos 1)) box_empty : GStep} := refl
 
 def ex_try_fuel : run CTerm :=
-  c_case (c_int (toI64 0))
+  c_case (c_int (bi_pos 0))
     (c_clauses c_pwild
-      (c_try (c_bop o_add (c_int (toI64 1)) (c_int (toI64 2))))
-      (c_int (toI64 1))
-      (c_clauses c_pwild (c_atom "true") (c_int (toI64 2))
+      (c_try (c_bop o_add (c_int (bi_pos 1)) (c_int (bi_pos 2))))
+      (c_int (bi_pos 1))
+      (c_clauses c_pwild (c_atom "true") (c_int (bi_pos 2))
         (c_noclause "case_clause")))
 
 def ex_try_fuel_ok : evidence {ceval 5 m_end ex_try_fuel env_nil ≡ b_err "out of fuel" : BVal} := refl
 
 def ex_rec_val : run CTerm :=
-  c_tuple (c_spine (c_atom "st") (c_spine (c_int (toI64 7)) c_end))
+  c_tuple (c_spine (c_atom "st") (c_spine (c_int (bi_pos 7)) c_end))
 
 def ex_rec_is2_ok : evidence
   {ceval ex_fuel m_end (c_bop o_is_record2 ex_rec_val (c_atom "st")) env_nil ≡ b_atom "true" : BVal} := refl
 
 def ex_rec_is3_ok : evidence
-  {ceval ex_fuel m_end (c_top t_is_record3 ex_rec_val (c_atom "st") (c_int (toI64 2))) env_nil ≡ b_atom "true" : BVal} := refl
+  {ceval ex_fuel m_end (c_top t_is_record3 ex_rec_val (c_atom "st") (c_int (bi_pos 2))) env_nil ≡ b_atom "true" : BVal} := refl
 
 def ex_rec_read : run CTerm :=
   c_case ex_rec_val
@@ -1176,7 +1173,7 @@ def ex_rec_read : run CTerm :=
       (c_clauses c_pwild (c_atom "true") (c_fail "badrecord")
         (c_noclause "case_clause")))
 
-def ex_rec_read_ok : evidence {ceval ex_fuel m_end ex_rec_read env_nil ≡ b_int (toI64 7) : BVal} := refl
+def ex_rec_read_ok : evidence {ceval ex_fuel m_end ex_rec_read env_nil ≡ b_int (bi_pos 7) : BVal} := refl
 
 def ex_rec_bad : run CTerm :=
   c_case (c_atom "nope")
@@ -1189,27 +1186,27 @@ def ex_rec_bad_ok : evidence {ceval ex_fuel m_end ex_rec_bad env_nil ≡ b_err "
 
 def ex_pid_case : run CTerm :=
   c_case (c_var 0)
-    (c_clauses (c_ptuple (c_pspine c_pwild (c_pspine c_pwild c_pend))) (c_atom "true") (c_int (toI64 1))
-      (c_clauses c_pvar (c_uop u_is_pid (c_var 0)) (c_int (toI64 2))
+    (c_clauses (c_ptuple (c_pspine c_pwild (c_pspine c_pwild c_pend))) (c_atom "true") (c_int (bi_pos 1))
+      (c_clauses c_pvar (c_uop u_is_pid (c_var 0)) (c_int (bi_pos 2))
         (c_noclause "case_clause")))
 
 def ex_pid_case_ok : evidence
-  {ceval ex_fuel m_end ex_pid_case (env_cons (b_pid "client" "c1") env_nil) ≡ b_int (toI64 2) : BVal} := refl
+  {ceval ex_fuel m_end ex_pid_case (env_cons (b_pid "client" "c1") env_nil) ≡ b_int (bi_pos 2) : BVal} := refl
 
 def ex_ref_case : run CTerm :=
   c_case (c_var 0)
-    (c_clauses (c_pint (toI64 1)) (c_atom "true") (c_int (toI64 1))
-      (c_clauses c_pvar (c_uop u_is_ref (c_var 0)) (c_int (toI64 3))
+    (c_clauses (c_pint (bi_pos 1)) (c_atom "true") (c_int (bi_pos 1))
+      (c_clauses c_pvar (c_uop u_is_ref (c_var 0)) (c_int (bi_pos 3))
         (c_noclause "case_clause")))
 
 def ex_ref_case_ok : evidence
-  {ceval ex_fuel m_end ex_ref_case (env_cons (b_ref (toI64 1)) env_nil) ≡ b_int (toI64 3) : BVal} := refl
+  {ceval ex_fuel m_end ex_ref_case (env_cons (b_ref (toI64 1)) env_nil) ≡ b_int (bi_pos 3) : BVal} := refl
 
 def ex_lists_rev_improper_ok : evidence
-  {ceval ex_fuel m_end (c_uop u_lists_rev (c_cons (c_int (toI64 1)) (c_int (toI64 2)))) env_nil ≡ b_err "function_clause" : BVal} := refl
+  {ceval ex_fuel m_end (c_uop u_lists_rev (c_cons (c_int (bi_pos 1)) (c_int (bi_pos 2)))) env_nil ≡ b_err "function_clause" : BVal} := refl
 
 def ex_enum_sum_ok : evidence
-  {ceval ex_fuel m_end (c_uop u_enum_sum (c_cons (c_int (toI64 4)) (c_cons (c_int (toI64 5)) c_nil))) env_nil ≡ b_int (toI64 9) : BVal} := refl
+  {ceval ex_fuel m_end (c_uop u_enum_sum (c_cons (c_int (bi_pos 4)) (c_cons (c_int (bi_pos 5)) c_nil))) env_nil ≡ b_int (bi_pos 9) : BVal} := refl
 
 def ex_badstruct_ok : evidence
   {ceval ex_fuel m_end (c_fail "badstruct") env_nil ≡ b_err "badstruct" : BVal} := refl

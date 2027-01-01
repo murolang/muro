@@ -85,7 +85,7 @@ A term that is a pattern constructor in expression position is `b_err "bad_expr"
 - One-variable `let` and `seq` are `b_bind`. An error skips the continuation.
 - Multi-variable `let` evaluates the right-hand side, requires a tuple, and binds the elements left to right. The last element is index 0. A non-tuple is `b_err "badmatch"`. An error is that error.
 - A values expression of no elements is `b_nil`. One element is that element. Two or more elements are one tuple. That is how the lowering compiles a values expression.
-- `c_try` uses `catch_guard` (`b_catch_false` in the fuel-free fragment). A guard exception other than signed overflow and the fuel bound becomes the atom `false`. `b_err "overflow"` and `b_err "out of fuel"` stay as errors so a later clause cannot run after overflow or fuel exhaustion.
+- `c_try` uses `catch_guard` (`b_catch_false` in the fuel-free fragment). A guard exception other than the fuel bound becomes the atom `false`. `b_err "out of fuel"` stays as an error so a later clause cannot run after fuel exhaustion.
 - `c_fail` is `b_err` of the tag. The tags used for compiler-generated fallbacks are `case_clause`, `badmatch`, `if_clause`, `function_clause`, `badmap`, `badkey`, `badrecord`, `badstruct`, `cond_clause`, and `badbool`. `badbool` and `badstruct` are those tags. The semantics does not rebuild the `{badbool, Op, V}` or `{badstruct, Mod, V}` tuples.
 - `c_field` is `b_map_get2` of the field atom and the target. That is the Elixir field read, including a plain struct, across Elixir 1.18 (two-clause `no_parens_remote` ending in `badkey`, or direct `badkey`) and Elixir 1.20 (three-clause `no_parens_remote`). A non-map is `b_err "badmap"`. A missing field is `b_err "badkey"`. (On Elixir 1.18, a non-map dot access raises `badkey` rather than `badmap`; both compiler shapes lower to `b_map_get2` here.)
 - A local call evaluates the argument spine, binds it from an empty environment left to right so the last argument is index 0, and evaluates the body of the matching name and arity. A missing function is `b_err "undef"`. A non-list spine is `b_err "bad_args"`. The call spends fuel. A helper that does not finish inside the fuel is `b_err "out of fuel"`. The lowering's structural recursion check on the emitted Muro is a separate check.
@@ -109,7 +109,7 @@ Patterns:
 - A map pattern key is a literal `BVal` in the term. The lowering refuses a key that is not a source literal. A key expression is not evaluated here.
 - A non-map scrutinee fails a map pattern and the next clause runs. `badmap` is a later `c_fail`, when the compiler emitted that fallback.
 
-A guard is an expression in the environment the pattern built. The atom `true` passes. Any other `BVal` that `b_is_true` rejects fails the clause, and the next clause runs. `b_err "overflow"` aborts the case as `b_err "overflow"`, and a later clause does not run. `b_err "out of fuel"` aborts the same way, so a later clause cannot succeed after the fuel bound. A guard may be a `let`, a `c_try`, or a boolean `case`. Short-circuit `and` / `or` / `andalso` / `orelse` is that `case`: the branch that is not selected is not evaluated.
+A guard is an expression in the environment the pattern built. The atom `true` passes. Any other `BVal` that `b_is_true` rejects fails the clause, and the next clause runs. `b_err "out of fuel"` aborts the case as `b_err "out of fuel"`, so a later clause cannot succeed after the fuel bound. A guard may be a `let`, a `c_try`, or a boolean `case`. Short-circuit `and` / `or` / `andalso` / `orelse` is that `case`: the branch that is not selected is not evaluated.
 
 Clauses are tried in order. The end of the list is `c_noclause`, which is `b_err` of its tag. A multi-clause function head is one function whose body is a `case` on its arguments, ending in `function_clause`.
 
@@ -131,7 +131,7 @@ Clause indices, source locations, `expect`, `invariant`, and `ensures` stay with
 
 ## Differences from ELTE and from the lowering
 
-- Integers are checked `I64`. Overflow is `b_err "overflow"`. ELTE's integers are `Z`. The lowering has the same `I64` rule.
+- Integers are arbitrary-precision signed integers (`BInt`, built on `Nat` with pinned `NatPrim` operations), matching BEAM and ELTE's `Z`. Division and remainder by zero yield `b_err "badarith"`.
 - Map patterns are subset lookup. ELTE matches the entry list pairwise.
 - Map update with a base map is in this semantics and in the lowering. ELTE's `EMap` is a fresh map.
 - Pattern aliases are in this semantics and in the lowering. ELTE's `Pattern` has no alias.

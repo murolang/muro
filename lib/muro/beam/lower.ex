@@ -274,12 +274,12 @@ defmodule Muro.Beam.Lower do
   Encode a BEAM/Elixir data value in the supported subset into a de Bruijn
   `BVal` term for `Muro.Check.normalize/3`.
   """
-  def encode_val(n) when is_integer(n) do
-    if n >= -@i64_half and n < @i64_half do
-      {:ok, {:app, {:def, "b_int"}, {:word, {:lit, :i64, Word.residue(:i64, n)}, []}}}
-    else
-      {:error, "integer #{n} is outside signed 64-bit range"}
-    end
+  def encode_val(n) when is_integer(n) and n >= 0 do
+    {:ok, {:app, {:def, "b_int"}, {:app, {:def, "bi_pos"}, encode_nat(n)}}}
+  end
+
+  def encode_val(n) when is_integer(n) and n < 0 do
+    {:ok, {:app, {:def, "b_int"}, {:app, {:def, "bi_neg"}, encode_nat(-n)}}}
   end
 
   def encode_val(a) when is_atom(a) do
@@ -340,8 +340,12 @@ defmodule Muro.Beam.Lower do
   Decode a normalized de Bruijn `BVal` term back into an Elixir/BEAM value
   (or `{:beam_error, reason}` when the term reduced to `b_err`).
   """
-  def decode_val({:app, {:def, "b_int"}, {:word, {:lit, :i64, r}, []}}) do
-    {:ok, decode_i64(r)}
+  def decode_val({:app, {:def, "b_int"}, {:app, {:def, "bi_pos"}, nat_tm}}) do
+    decode_nat(nat_tm)
+  end
+
+  def decode_val({:app, {:def, "b_int"}, {:app, {:def, "bi_neg"}, nat_tm}}) do
+    with {:ok, n} <- decode_nat(nat_tm), do: {:ok, -n}
   end
 
   def decode_val({:app, {:def, "b_atom"}, {:slit, s}}) when is_binary(s) do
@@ -533,6 +537,9 @@ defmodule Muro.Beam.Lower do
   defp self_param?(lowered, callback) do
     lowered |> Map.get(:self_params, %{}) |> Map.get(callback, false)
   end
+
+  defp encode_nat(0), do: :ze
+  defp encode_nat(n) when is_integer(n) and n > 0, do: {:nat, n}
 
   defp decode_nat(:ze), do: {:ok, 0}
   defp decode_nat({:nat, n}) when is_integer(n) and n >= 0, do: {:ok, n}
@@ -982,7 +989,8 @@ defmodule Muro.Beam.Lower do
     on_ok.(ctr)
   end
 
-  # `b_is_true` yields `b_pass`, `b_fail`, or `b_abort` of an overflow message.
+  # `b_is_true` returns `BGuard` (`b_pass` or `b_fail`; `b_abort` is matched for
+  # exhaustiveness even though `BInt` has no integer overflow).
   # The match result has `ret_ty` (BVal or BStep). It is not wrapped in `b_bind`,
   # which can only return BVal.
   defp compile_guard(guard, env, next_var, ret_ty, ctr, on_ok, on_err) do
@@ -1481,9 +1489,12 @@ defmodule Muro.Beam.Lower do
 
   # -- Private: Muro AST builders ---------------------------------------------
 
-  defp int_term(n) do
-    res = Word.residue(:i64, n)
-    app1({:def, "b_int"}, {:word, {:of, :i64}, [{:nat, res}]})
+  defp int_term(n) when is_integer(n) and n >= 0 do
+    app1({:def, "b_int"}, app1({:def, "bi_pos"}, encode_nat(n)))
+  end
+
+  defp int_term(n) when is_integer(n) and n < 0 do
+    app1({:def, "b_int"}, app1({:def, "bi_neg"}, encode_nat(-n)))
   end
 
   defp atom_term(a), do: app1({:def, "b_atom"}, {:slit, Atom.to_string(a)})

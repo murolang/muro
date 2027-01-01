@@ -402,7 +402,8 @@ defmodule Muro.LowerRustTest do
             {"--check", ["--check"]},
             {"--print-muro", ["--print-muro"]},
             {"--fuel", ["--fuel", "100"]},
-            {"--max-states", ["--max-states", "10"]}
+            {"--max-states", ["--max-states", "10"]},
+            {"--reduction", ["--reduction", "none"]}
           ] do
         {sf, ef, cf} = cli(["lower", "--from", "rust", bad_rs | extra])
         assert cf == 1 and sf == "" and ef =~ "#{flag} is only valid with --from beam"
