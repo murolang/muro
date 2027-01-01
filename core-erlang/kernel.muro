@@ -2,8 +2,9 @@
 -- Separate syntax categories for arbitrary-precision integers (CInt),
 -- expressions (CExpr, CExprs, CMapExprs), patterns (CPat, CPats, CPatKVs),
 -- clauses (CClause, CClauses), functions (CFun, CFuns), and modules (CMod).
--- Core runtime values (CVal) carry no error constructor; evaluation outcomes
--- are COut (co_val, co_err, co_fuel), separating normal values, runtime
+-- Core runtime values (CVal) carry no error constructor and no value-sequence
+-- constructor; evaluation outcomes are COut (co_val, co_vals, co_err, co_fuel),
+-- canonically separating single values, non-unary value sequences, runtime
 -- exceptions, and fuel exhaustion.
 -- Includes fuel monotonicity (ceval_mono) and determinism (ceval_agree),
 -- formally proved with zero axioms and zero holes.
@@ -384,8 +385,28 @@ data CEnv : Type where
   cenv_nil  : CEnv
   cenv_cons : Π (+ v : CVal) → Π (+ rest : CEnv) → CEnv
 
+-- Ordered sequences of first-class Core Erlang values (<v_1, ..., v_n>).
+data CVals : Type where
+  cvs_nil  : CVals
+  cvs_cons : Π (+ h : CVal) → Π (+ t : CVals) → CVals
+
+data CValsOpt : Type where
+  cvso_none : CValsOpt
+  cvso_some : Π (+ vs : CVals) → CValsOpt
+
+-- Canonical non-unary value sequences:
+--   cmv_zero           denotes <>              (degree 0)
+--   cmv_two v1 v2 rest denotes <v1, v2, ...>   (degree >= 2)
+-- Degree 1 (<v>) is canonically co_val v in COut, so every Core Erlang value
+-- sequence <v_1, ..., v_n> (n >= 0) has a unique inhabitant in COut and is
+-- disjoint from tuple values co_val (cv_tuple ...).
+data CMultiVals : Type where
+  cmv_zero : CMultiVals
+  cmv_two  : Π (+ v1 : CVal) → Π (+ v2 : CVal) → Π (+ rest : CVals) → CMultiVals
+
 data COut : Type where
   co_val  : Π (+ v : CVal) → COut
+  co_vals : Π (+ mv : CMultiVals) → COut
   co_err  : Π (+ reason : String) → COut
   co_fuel : COut
 
@@ -465,6 +486,60 @@ def cenv_bind_list : run Π (+ env : CEnv) → Π (vs : CVal) → CEnv :=
       | cv_tuple _ => env
       | cv_map _ => env
       | cv_kv _ _ _ => env
+
+def cvals_len : run Π (vs : CVals) → Nat :=
+  λ (vs : CVals) →
+    match vs motive (λ _ → Nat)
+      | cvs_nil => 0
+      | cvs_cons _ t => suc (cvals_len t)
+
+def cenv_bind_cvals : run Π (+ env : CEnv) → Π (vs : CVals) → CEnv :=
+  λ (+ env : CEnv) → λ (vs : CVals) →
+    match vs motive (λ _ → CEnv)
+      | cvs_nil => env
+      | cvs_cons h t => cenv_bind_cvals (cenv_cons h env) t
+
+def cvals_to_spine : run Π (vs : CVals) → CVal :=
+  λ (vs : CVals) →
+    match vs motive (λ _ → CVal)
+      | cvs_nil => cv_nil
+      | cvs_cons h t => cv_cons h (cvals_to_spine t)
+
+def spine_to_cvals : run Π (vs : CVal) → CVals :=
+  λ (vs : CVal) →
+    match vs motive (λ _ → CVals)
+      | cv_int _ => cvs_nil
+      | cv_atom _ => cvs_nil
+      | cv_ref _ => cvs_nil
+      | cv_pid _ _ => cvs_nil
+      | cv_nil => cvs_nil
+      | cv_cons h t => cvs_cons h (spine_to_cvals t)
+      | cv_tuple _ => cvs_nil
+      | cv_map _ => cvs_nil
+      | cv_kv _ _ _ => cvs_nil
+
+def out_of_cvals : run Π (+ vs : CVals) → COut :=
+  λ (+ vs : CVals) →
+    match vs motive (λ _ → COut)
+      | cvs_nil => co_vals cmv_zero
+      | cvs_cons v1 rest =>
+        (match rest motive (λ _ → COut)
+          | cvs_nil => co_val v1
+          | cvs_cons v2 rest2 => co_vals (cmv_two v1 v2 rest2))
+
+def cvals_of_multi : run Π (+ mv : CMultiVals) → CVals :=
+  λ (+ mv : CMultiVals) →
+    match mv motive (λ _ → CVals)
+      | cmv_zero => cvs_nil
+      | cmv_two v1 v2 rest => cvs_cons v1 (cvs_cons v2 rest)
+
+def cvals_of_out : run Π (+ r : COut) → CValsOpt :=
+  λ (+ r : COut) →
+    match r motive (λ _ → CValsOpt)
+      | co_val v => cvso_some (cvs_cons v cvs_nil)
+      | co_vals mv => cvso_some (cvals_of_multi mv)
+      | co_err _ => cvso_none
+      | co_fuel => cvso_none
 
 -- ============================================================================
 -- 3. Structural equality and Erlang term ordering on CVal
@@ -1332,14 +1407,14 @@ def kbif_erlang_1 : run Π (+ fname : String) → Π (+ a : CVal) → CKernelBif
         kb_handled
           (match a motive (λ _ → CBifRes)
             | cv_int n => cbr_val (cv_int (ci_abs n))
-            | cv_atom _ => cbr_err "badarith"
-            | cv_ref _ => cbr_err "badarith"
-            | cv_pid _ _ => cbr_err "badarith"
-            | cv_nil => cbr_err "badarith"
-            | cv_cons _ _ => cbr_err "badarith"
-            | cv_tuple _ => cbr_err "badarith"
-            | cv_map _ => cbr_err "badarith"
-            | cv_kv _ _ _ => cbr_err "badarith")
+            | cv_atom _ => cbr_err "badarg"
+            | cv_ref _ => cbr_err "badarg"
+            | cv_pid _ _ => cbr_err "badarg"
+            | cv_nil => cbr_err "badarg"
+            | cv_cons _ _ => cbr_err "badarg"
+            | cv_tuple _ => cbr_err "badarg"
+            | cv_map _ => cbr_err "badarg"
+            | cv_kv _ _ _ => cbr_err "badarg")
       | wfalse =>
     (match strEq fname "not" motive (λ _ → CKernelBif)
       | wtrue => kb_handled (kbif_bool_not a)
@@ -1716,7 +1791,7 @@ def kbif_erlang_2 : run Π (+ fname : String) → Π (+ a : CVal) → Π (+ b : 
     (match strEq fname "element" motive (λ _ → CKernelBif)
       | wtrue => kb_handled (kbif_element a b)
       | wfalse =>
-    (match strEq fname "is_key" motive (λ _ → CKernelBif)
+    (match strEq fname "is_map_key" motive (λ _ → CKernelBif)
       | wtrue => kb_handled (kbif_map_is_key a b)
       | wfalse =>
     (match strEq fname "map_get" motive (λ _ → CKernelBif)
@@ -1976,10 +2051,23 @@ def lookup_fun : run Π (+ mod : CMod) → Π (+ name : String) → Π (+ arity 
 -- 7. Fuel-bounded sequential Core Erlang evaluator
 -- ============================================================================
 
+-- Single-value monadic bind: requires degree 1 (co_val v). A 0-value or
+-- multi-value sequence in a single-value position fails with "badmatch".
 def co_bind : run Π (+ r : COut) → Π (k : Π (+ v : CVal) → COut) → COut :=
   λ (+ r : COut) → λ (k : Π (+ v : CVal) → COut) →
     match r motive (λ _ → COut)
       | co_val v => k v
+      | co_vals _ => co_err "badmatch"
+      | co_err msg => co_err msg
+      | co_fuel => co_fuel
+
+-- Value-sequence monadic bind: passes the full value sequence <v_1, ..., v_n>
+-- (for any n >= 0) to k, propagating runtime exceptions and fuel exhaustion.
+def co_bind_vals : run Π (+ r : COut) → Π (k : Π (+ vs : CVals) → COut) → COut :=
+  λ (+ r : COut) → λ (k : Π (+ vs : CVals) → COut) →
+    match r motive (λ _ → COut)
+      | co_val v => k (cvs_cons v cvs_nil)
+      | co_vals mv => k (cvals_of_multi mv)
       | co_err msg => co_err msg
       | co_fuel => co_fuel
 
@@ -1989,6 +2077,18 @@ def cos_bind : run Π (+ rs : COuts) → Π (k : Π (+ vs : CVal) → COut) → 
       | cos_vals vs => k vs
       | cos_err msg => co_err msg
       | cos_fuel => co_fuel
+
+def exprs_cons_step : run Π (+ r : COut) → Π (+ t : COuts) → COuts :=
+  λ (+ r : COut) → λ (+ t : COuts) →
+    match r motive (λ _ → COuts)
+      | co_val vh =>
+        (match t motive (λ _ → COuts)
+          | cos_vals vt => cos_vals (cv_cons vh vt)
+          | cos_err msg => cos_err msg
+          | cos_fuel => cos_fuel)
+      | co_vals _ => cos_err "badmatch"
+      | co_err msg => cos_err msg
+      | co_fuel => cos_fuel
 
 def is_true_atom : run Π (+ v : CVal) → WBool :=
   λ (+ v : CVal) →
@@ -2003,8 +2103,9 @@ def is_true_atom : run Π (+ v : CVal) → WBool :=
       | cv_map _ => wfalse
       | cv_kv _ _ _ => wfalse
 
--- A guard evaluates to cg_pass only on the atom 'true'. Any other value or
--- runtime exception fails the clause (cg_fail). Fuel exhaustion stays cg_fuel.
+-- A guard evaluates to cg_pass only on the single atom 'true'. Any other value,
+-- non-unary value sequence, or runtime exception fails the clause (cg_fail).
+-- Fuel exhaustion stays cg_fuel.
 def guard_of : run Π (+ r : COut) → CGuard :=
   λ (+ r : COut) →
     match r motive (λ _ → CGuard)
@@ -2012,55 +2113,21 @@ def guard_of : run Π (+ r : COut) → CGuard :=
         (match is_true_atom v motive (λ _ → CGuard)
           | wtrue => cg_pass
           | wfalse => cg_fail)
+      | co_vals _ => cg_fail
       | co_err _ => cg_fail
       | co_fuel => cg_fuel
 
--- Guard try catches runtime exceptions as 'false', while preserving co_fuel.
+-- Guard try (try G of <_Try> -> _Try catch <_T, _R> -> 'false') catches runtime
+-- exceptions as 'false', fails with "badmatch" on non-unary value sequences
+-- (the 1-binder 'of <_Try>' match sits outside the try handler), and preserves
+-- co_fuel.
 def catch_guard : run Π (+ r : COut) → COut :=
   λ (+ r : COut) →
     match r motive (λ _ → COut)
       | co_val v => co_val v
+      | co_vals _ => co_err "badmatch"
       | co_err _ => co_val (cv_atom "false")
       | co_fuel => co_fuel
-
-def values_of_spine : run Π (+ vs : CVal) → CVal :=
-  λ (+ vs : CVal) →
-    match vs motive (λ _ → CVal)
-      | cv_int _ => cv_nil
-      | cv_atom _ => cv_nil
-      | cv_ref _ => cv_nil
-      | cv_pid _ _ => cv_nil
-      | cv_nil => cv_nil
-      | cv_cons v1 rest =>
-        (match rest motive (λ _ → CVal)
-          | cv_int _ => v1
-          | cv_atom _ => v1
-          | cv_ref _ => v1
-          | cv_pid _ _ => v1
-          | cv_nil => v1
-          | cv_cons v2 rest2 => cv_tuple (cv_cons v1 (cv_cons v2 rest2))
-          | cv_tuple _ => v1
-          | cv_map _ => v1
-          | cv_kv _ _ _ => v1)
-      | cv_tuple _ => cv_nil
-      | cv_map _ => cv_nil
-      | cv_kv _ _ _ => cv_nil
-
-def unpack_tuple_arity : run Π (+ arity : Nat) → Π (+ v : CVal) → CValOpt :=
-  λ (+ arity : Nat) → λ (+ v : CVal) →
-    match v motive (λ _ → CValOpt)
-      | cv_int _ => cvo_none
-      | cv_atom _ => cvo_none
-      | cv_ref _ => cvo_none
-      | cv_pid _ _ => cvo_none
-      | cv_nil => cvo_none
-      | cv_cons _ _ => cvo_none
-      | cv_tuple xs =>
-        (match nat_eq (cval_seq_len xs) arity motive (λ _ → CValOpt)
-          | wtrue => cvo_some xs
-          | wfalse => cvo_none)
-      | cv_map _ => cvo_none
-      | cv_kv _ _ _ => cvo_none
 
 def map_apply_op : run Π (+ op : CMapOp) → Π (+ es : CVal) → Π (+ k : CVal) → Π (+ v : CVal) → CValOpt :=
   λ (+ op : CMapOp) → λ (+ es : CVal) → λ (+ k : CVal) → λ (+ v : CVal) →
@@ -2237,22 +2304,22 @@ def ceval : run Π (+ fuel : Nat) → Π (+ ext : ExtBif) → Π (+ mod : CMod) 
                   | cv_kv _ _ _ => co_err "badmap")
           | ce_values es =>
             cos_bind (ceval_exprs f ext mod es env)
-              (λ (+ vs : CVal) → co_val (values_of_spine vs))
+              (λ (+ vs : CVal) → out_of_cvals (spine_to_cvals vs))
           | ce_let rhs body =>
             co_bind (ceval f ext mod rhs env)
               (λ (+ v : CVal) → ceval f ext mod body (cenv_cons v env))
           | ce_letn arity rhs body =>
-            co_bind (ceval f ext mod rhs env)
-              (λ (+ v : CVal) →
-                match unpack_tuple_arity arity v motive (λ _ → COut)
-                  | cvo_none => co_err "badmatch"
-                  | cvo_some vs => ceval f ext mod body (cenv_bind_list env vs))
+            co_bind_vals (ceval f ext mod rhs env)
+              (λ (+ vs : CVals) →
+                match nat_eq (cvals_len vs) arity motive (λ _ → COut)
+                  | wtrue => ceval f ext mod body (cenv_bind_cvals env vs)
+                  | wfalse => co_err "badmatch")
           | ce_seq a b =>
-            co_bind (ceval f ext mod a env)
-              (λ (+ _ : CVal) → ceval f ext mod b env)
+            co_bind_vals (ceval f ext mod a env)
+              (λ (+ _ : CVals) → ceval f ext mod b env)
           | ce_case scrut clauses =>
-            co_bind (ceval f ext mod scrut env)
-              (λ (+ v : CVal) → try_clauses f ext mod clauses (cv_cons v cv_nil) env "case_clause")
+            co_bind_vals (ceval f ext mod scrut env)
+              (λ (+ vs : CVals) → try_clauses f ext mod clauses (cvals_to_spine vs) env "case_clause")
           | ce_mcase scruts clauses =>
             cos_bind (ceval_exprs f ext mod scruts env)
               (λ (+ vs : CVal) → try_clauses f ext mod clauses vs env "case_clause")
@@ -2280,14 +2347,7 @@ def ceval_exprs : run Π (+ fuel : Nat) → Π (+ ext : ExtBif) → Π (+ mod : 
         (match es motive (λ _ → COuts)
           | ces_nil => cos_vals cv_nil
           | ces_cons h t =>
-            (match ceval f ext mod h env motive (λ _ → COuts)
-              | co_val vh =>
-                (match ceval_exprs f ext mod t env motive (λ _ → COuts)
-                  | cos_vals vt => cos_vals (cv_cons vh vt)
-                  | cos_err msg => cos_err msg
-                  | cos_fuel => cos_fuel)
-              | co_err msg => cos_err msg
-              | co_fuel => cos_fuel))
+            exprs_cons_step (ceval f ext mod h env) (ceval_exprs f ext mod t env))
 
 def ceval_map_entries : run Π (+ fuel : Nat) → Π (+ ext : ExtBif) → Π (+ mod : CMod) → Π (entries : CMapExprs) → Π (+ es : CVal) → Π (+ env : CEnv) → COut :=
   λ (+ fuel : Nat) → λ (+ ext : ExtBif) → λ (+ mod : CMod) → λ (entries : CMapExprs) → λ (+ es : CVal) → λ (+ env : CEnv) →
@@ -2342,6 +2402,7 @@ def NotFuel : spec Π (r : COut) → Type :=
   λ (r : COut) →
     match r motive (λ _ → Type)
       | co_val _ => Unit
+      | co_vals _ => Unit
       | co_err _ => Unit
       | co_fuel => Empty
 
@@ -2381,6 +2442,12 @@ def co_bind_mono : evidence
         λ (hfin : NotFuel (k1 v)) →
           rewrite ih_r tt motive (λ w → {co_bind w k2 ≡ k1 v : COut}) in
           ih_k v hfin
+      | co_vals mv =>
+        λ (ih_r : Π (hr : Unit) → {r2 ≡ co_vals mv : COut}) →
+        λ (_ih_k : Π (+ v1 : CVal) → Π (hk : NotFuel (k1 v1)) → {k2 v1 ≡ k1 v1 : COut}) →
+        λ (_hfin : Unit) →
+          rewrite ih_r tt motive (λ w → {co_bind w k2 ≡ co_err "badmatch" : COut}) in
+          refl
       | co_err msg =>
         λ (ih_r : Π (hr : Unit) → {r2 ≡ co_err msg : COut}) →
         λ (_ih_k : Π (+ v1 : CVal) → Π (hk : NotFuel (k1 v1)) → {k2 v1 ≡ k1 v1 : COut}) →
@@ -2392,6 +2459,46 @@ def co_bind_mono : evidence
         λ (_ih_k : Π (+ v1 : CVal) → Π (hk : NotFuel (k1 v1)) → {k2 v1 ≡ k1 v1 : COut}) →
         λ (hfin : Empty) →
           matchEmpty hfin motive (λ _ → {co_bind r2 k2 ≡ co_fuel : COut})
+
+def co_bind_vals_mono : evidence
+  Π (+ r1 : COut) →
+  Π (+ r2 : COut) →
+  Π (k1 : Π (+ vs : CVals) → COut) →
+  Π (k2 : Π (+ vs : CVals) → COut) →
+  Π (ih_r : Π (hr : NotFuel r1) → {r2 ≡ r1 : COut}) →
+  Π (ih_k : Π (+ vs : CVals) → Π (hk : NotFuel (k1 vs)) → {k2 vs ≡ k1 vs : COut}) →
+  Π (hfin : NotFuel (co_bind_vals r1 k1)) →
+  {co_bind_vals r2 k2 ≡ co_bind_vals r1 k1 : COut} :=
+  λ (+ r1 : COut) → λ (+ r2 : COut) →
+  λ (k1 : Π (+ vs : CVals) → COut) → λ (k2 : Π (+ vs : CVals) → COut) →
+    match r1 motive (λ z →
+      Π (ih_r : Π (hr : NotFuel z) → {r2 ≡ z : COut}) →
+      Π (ih_k : Π (+ vs : CVals) → Π (hk : NotFuel (k1 vs)) → {k2 vs ≡ k1 vs : COut}) →
+      Π (hfin : NotFuel (co_bind_vals z k1)) →
+      {co_bind_vals r2 k2 ≡ co_bind_vals z k1 : COut})
+      | co_val v =>
+        λ (ih_r : Π (hr : Unit) → {r2 ≡ co_val v : COut}) →
+        λ (ih_k : Π (+ vs1 : CVals) → Π (hk : NotFuel (k1 vs1)) → {k2 vs1 ≡ k1 vs1 : COut}) →
+        λ (hfin : NotFuel (k1 (cvs_cons v cvs_nil))) →
+          rewrite ih_r tt motive (λ w → {co_bind_vals w k2 ≡ k1 (cvs_cons v cvs_nil) : COut}) in
+          ih_k (cvs_cons v cvs_nil) hfin
+      | co_vals mv =>
+        λ (ih_r : Π (hr : Unit) → {r2 ≡ co_vals mv : COut}) →
+        λ (ih_k : Π (+ vs1 : CVals) → Π (hk : NotFuel (k1 vs1)) → {k2 vs1 ≡ k1 vs1 : COut}) →
+        λ (hfin : NotFuel (k1 (cvals_of_multi mv))) →
+          rewrite ih_r tt motive (λ w → {co_bind_vals w k2 ≡ k1 (cvals_of_multi mv) : COut}) in
+          ih_k (cvals_of_multi mv) hfin
+      | co_err msg =>
+        λ (ih_r : Π (hr : Unit) → {r2 ≡ co_err msg : COut}) →
+        λ (_ih_k : Π (+ vs1 : CVals) → Π (hk : NotFuel (k1 vs1)) → {k2 vs1 ≡ k1 vs1 : COut}) →
+        λ (_hfin : Unit) →
+          rewrite ih_r tt motive (λ w → {co_bind_vals w k2 ≡ co_err msg : COut}) in
+          refl
+      | co_fuel =>
+        λ (_ih_r : Π (hr : Empty) → {r2 ≡ co_fuel : COut}) →
+        λ (_ih_k : Π (+ vs1 : CVals) → Π (hk : NotFuel (k1 vs1)) → {k2 vs1 ≡ k1 vs1 : COut}) →
+        λ (hfin : Empty) →
+          matchEmpty hfin motive (λ _ → {co_bind_vals r2 k2 ≡ co_fuel : COut})
 
 def cos_bind_mono : evidence
   Π (+ rs1 : COuts) →
@@ -2442,6 +2549,11 @@ def catch_guard_mono : evidence
         λ (ih_r : Π (hr : Unit) → {r2 ≡ co_val v : COut}) →
         λ (_hfin : Unit) →
           rewrite ih_r tt motive (λ w → {catch_guard w ≡ co_val v : COut}) in
+          refl
+      | co_vals mv =>
+        λ (ih_r : Π (hr : Unit) → {r2 ≡ co_vals mv : COut}) →
+        λ (_hfin : Unit) →
+          rewrite ih_r tt motive (λ w → {catch_guard w ≡ co_err "badmatch" : COut}) in
           refl
       | co_err msg =>
         λ (ih_r : Π (hr : Unit) → {r2 ≡ co_err msg : COut}) →
@@ -2530,159 +2642,53 @@ def exprs_step_mono : evidence
   Π (+ t2 : COuts) →
   Π (ih_r : Π (hr : NotFuel r1) → {r2 ≡ r1 : COut}) →
   Π (ih_t : Π (ht : NotOutsFuel t1) → {t2 ≡ t1 : COuts}) →
-  Π (hfin : NotOutsFuel
-              (match r1 motive (λ _ → COuts)
-                | co_val vh =>
-                  (match t1 motive (λ _ → COuts)
-                    | cos_vals vt => cos_vals (cv_cons vh vt)
-                    | cos_err msg => cos_err msg
-                    | cos_fuel => cos_fuel)
-                | co_err msg => cos_err msg
-                | co_fuel => cos_fuel)) →
-  {(match r2 motive (λ _ → COuts)
-      | co_val vh =>
-        (match t2 motive (λ _ → COuts)
-          | cos_vals vt => cos_vals (cv_cons vh vt)
-          | cos_err msg => cos_err msg
-          | cos_fuel => cos_fuel)
-      | co_err msg => cos_err msg
-      | co_fuel => cos_fuel)
-   ≡
-   (match r1 motive (λ _ → COuts)
-      | co_val vh =>
-        (match t1 motive (λ _ → COuts)
-          | cos_vals vt => cos_vals (cv_cons vh vt)
-          | cos_err msg => cos_err msg
-          | cos_fuel => cos_fuel)
-      | co_err msg => cos_err msg
-      | co_fuel => cos_fuel) : COuts} :=
+  Π (hfin : NotOutsFuel (exprs_cons_step r1 t1)) →
+  {exprs_cons_step r2 t2 ≡ exprs_cons_step r1 t1 : COuts} :=
   λ (+ r1 : COut) → λ (+ r2 : COut) → λ (+ t1 : COuts) → λ (+ t2 : COuts) →
     match r1 motive (λ z →
       Π (ih_r : Π (hr : NotFuel z) → {r2 ≡ z : COut}) →
       Π (ih_t : Π (ht : NotOutsFuel t1) → {t2 ≡ t1 : COuts}) →
-      Π (hfin : NotOutsFuel
-                  (match z motive (λ _ → COuts)
-                    | co_val vh =>
-                      (match t1 motive (λ _ → COuts)
-                        | cos_vals vt => cos_vals (cv_cons vh vt)
-                        | cos_err msg => cos_err msg
-                        | cos_fuel => cos_fuel)
-                    | co_err msg => cos_err msg
-                    | co_fuel => cos_fuel)) →
-      {(match r2 motive (λ _ → COuts)
-          | co_val vh =>
-            (match t2 motive (λ _ → COuts)
-              | cos_vals vt => cos_vals (cv_cons vh vt)
-              | cos_err msg => cos_err msg
-              | cos_fuel => cos_fuel)
-          | co_err msg => cos_err msg
-          | co_fuel => cos_fuel)
-       ≡
-       (match z motive (λ _ → COuts)
-          | co_val vh =>
-            (match t1 motive (λ _ → COuts)
-              | cos_vals vt => cos_vals (cv_cons vh vt)
-              | cos_err msg => cos_err msg
-              | cos_fuel => cos_fuel)
-          | co_err msg => cos_err msg
-          | co_fuel => cos_fuel) : COuts})
+      Π (hfin : NotOutsFuel (exprs_cons_step z t1)) →
+      {exprs_cons_step r2 t2 ≡ exprs_cons_step z t1 : COuts})
       | co_val vh =>
         λ (ih_r : Π (hr : Unit) → {r2 ≡ co_val vh : COut}) →
           (match t1 motive (λ tz →
             Π (ih_t : Π (ht : NotOutsFuel tz) → {t2 ≡ tz : COuts}) →
-            Π (hfin : NotOutsFuel
-                        (match tz motive (λ _ → COuts)
-                          | cos_vals vt => cos_vals (cv_cons vh vt)
-                          | cos_err msg => cos_err msg
-                          | cos_fuel => cos_fuel)) →
-            {(match r2 motive (λ _ → COuts)
-                | co_val vh2 =>
-                  (match t2 motive (λ _ → COuts)
-                    | cos_vals vt => cos_vals (cv_cons vh2 vt)
-                    | cos_err msg => cos_err msg
-                    | cos_fuel => cos_fuel)
-                | co_err msg => cos_err msg
-                | co_fuel => cos_fuel)
-             ≡
-             (match tz motive (λ _ → COuts)
-                | cos_vals vt => cos_vals (cv_cons vh vt)
-                | cos_err msg => cos_err msg
-                | cos_fuel => cos_fuel) : COuts})
+            Π (hfin : NotOutsFuel (exprs_cons_step (co_val vh) tz)) →
+            {exprs_cons_step r2 t2 ≡ exprs_cons_step (co_val vh) tz : COuts})
             | cos_vals vt =>
               λ (ih_t : Π (ht : Unit) → {t2 ≡ cos_vals vt : COuts}) →
               λ (_hfin : Unit) →
-                rewrite ih_r tt motive (λ w →
-                  {(match w motive (λ _ → COuts)
-                      | co_val vh2 =>
-                        (match t2 motive (λ _ → COuts)
-                          | cos_vals vt2 => cos_vals (cv_cons vh2 vt2)
-                          | cos_err msg => cos_err msg
-                          | cos_fuel => cos_fuel)
-                      | co_err msg => cos_err msg
-                      | co_fuel => cos_fuel) ≡ cos_vals (cv_cons vh vt) : COuts}) in
-                rewrite ih_t tt motive (λ tw →
-                  {(match tw motive (λ _ → COuts)
-                      | cos_vals vt2 => cos_vals (cv_cons vh vt2)
-                      | cos_err msg => cos_err msg
-                      | cos_fuel => cos_fuel) ≡ cos_vals (cv_cons vh vt) : COuts}) in
+                rewrite ih_r tt motive (λ w → {exprs_cons_step w t2 ≡ cos_vals (cv_cons vh vt) : COuts}) in
+                rewrite ih_t tt motive (λ tw → {exprs_cons_step (co_val vh) tw ≡ cos_vals (cv_cons vh vt) : COuts}) in
                 refl
             | cos_err msg =>
               λ (ih_t : Π (ht : Unit) → {t2 ≡ cos_err msg : COuts}) →
               λ (_hfin : Unit) →
-                rewrite ih_r tt motive (λ w →
-                  {(match w motive (λ _ → COuts)
-                      | co_val vh2 =>
-                        (match t2 motive (λ _ → COuts)
-                          | cos_vals vt2 => cos_vals (cv_cons vh2 vt2)
-                          | cos_err msg2 => cos_err msg2
-                          | cos_fuel => cos_fuel)
-                      | co_err msg2 => cos_err msg2
-                      | co_fuel => cos_fuel) ≡ cos_err msg : COuts}) in
-                rewrite ih_t tt motive (λ tw →
-                  {(match tw motive (λ _ → COuts)
-                      | cos_vals vt2 => cos_vals (cv_cons vh vt2)
-                      | cos_err msg2 => cos_err msg2
-                      | cos_fuel => cos_fuel) ≡ cos_err msg : COuts}) in
+                rewrite ih_r tt motive (λ w → {exprs_cons_step w t2 ≡ cos_err msg : COuts}) in
+                rewrite ih_t tt motive (λ tw → {exprs_cons_step (co_val vh) tw ≡ cos_err msg : COuts}) in
                 refl
             | cos_fuel =>
               λ (_ih_t : Π (ht : Empty) → {t2 ≡ cos_fuel : COuts}) →
               λ (hfin : Empty) →
-                matchEmpty hfin motive (λ _ →
-                  {(match r2 motive (λ _ → COuts)
-                      | co_val vh2 =>
-                        (match t2 motive (λ _ → COuts)
-                          | cos_vals vt2 => cos_vals (cv_cons vh2 vt2)
-                          | cos_err msg2 => cos_err msg2
-                          | cos_fuel => cos_fuel)
-                      | co_err msg2 => cos_err msg2
-                      | co_fuel => cos_fuel) ≡ cos_fuel : COuts}))
+                matchEmpty hfin motive (λ _ → {exprs_cons_step r2 t2 ≡ cos_fuel : COuts}))
+      | co_vals mv =>
+        λ (ih_r : Π (hr : Unit) → {r2 ≡ co_vals mv : COut}) →
+        λ (_ih_t : Π (ht : NotOutsFuel t1) → {t2 ≡ t1 : COuts}) →
+        λ (_hfin : Unit) →
+          rewrite ih_r tt motive (λ w → {exprs_cons_step w t2 ≡ cos_err "badmatch" : COuts}) in
+          refl
       | co_err msg =>
         λ (ih_r : Π (hr : Unit) → {r2 ≡ co_err msg : COut}) →
         λ (_ih_t : Π (ht : NotOutsFuel t1) → {t2 ≡ t1 : COuts}) →
         λ (_hfin : Unit) →
-          rewrite ih_r tt motive (λ w →
-            {(match w motive (λ _ → COuts)
-                | co_val vh2 =>
-                  (match t2 motive (λ _ → COuts)
-                    | cos_vals vt2 => cos_vals (cv_cons vh2 vt2)
-                    | cos_err msg2 => cos_err msg2
-                    | cos_fuel => cos_fuel)
-                | co_err msg2 => cos_err msg2
-                | co_fuel => cos_fuel) ≡ cos_err msg : COuts}) in
+          rewrite ih_r tt motive (λ w → {exprs_cons_step w t2 ≡ cos_err msg : COuts}) in
           refl
       | co_fuel =>
         λ (_ih_r : Π (hr : Empty) → {r2 ≡ co_fuel : COut}) →
         λ (_ih_t : Π (ht : NotOutsFuel t1) → {t2 ≡ t1 : COuts}) →
         λ (hfin : Empty) →
-          matchEmpty hfin motive (λ _ →
-            {(match r2 motive (λ _ → COuts)
-                | co_val vh2 =>
-                  (match t2 motive (λ _ → COuts)
-                    | cos_vals vt2 => cos_vals (cv_cons vh2 vt2)
-                    | cos_err msg2 => cos_err msg2
-                    | cos_fuel => cos_fuel)
-                | co_err msg2 => cos_err msg2
-                | co_fuel => cos_fuel) ≡ cos_fuel : COuts})
+          matchEmpty hfin motive (λ _ → {exprs_cons_step r2 t2 ≡ cos_fuel : COuts})
 
 def clause_step_mono : evidence
   Π (+ m1 : CMatch) →
@@ -2839,6 +2845,24 @@ def clause_step_mono : evidence
                   | cg_fuel =>
                     λ (hfin : Empty) →
                       matchEmpty hfin motive (λ _ → {co_fuel ≡ co_fuel : COut}))
+            | co_vals mv =>
+              λ (ih_g1 : Π (hg : Unit) → {g2 env1 ≡ co_vals mv : COut}) →
+              λ (hfin : NotFuel rest1) →
+                rewrite ih_m tt motive (λ mw →
+                  {(match mw motive (λ _ → COut)
+                      | cm_yes e1 =>
+                        (match guard_of (g2 e1) motive (λ _ → COut)
+                          | cg_pass => b2 e1
+                          | cg_fail => rest2
+                          | cg_fuel => co_fuel)
+                      | cm_no => rest2
+                      | cm_fuel => co_fuel) ≡ rest1 : COut}) in
+                rewrite ih_g1 tt motive (λ gw →
+                  {(match guard_of gw motive (λ _ → COut)
+                      | cg_pass => b2 env1
+                      | cg_fail => rest2
+                      | cg_fuel => co_fuel) ≡ rest1 : COut}) in
+                ih_rest hfin
             | co_err msg =>
               λ (ih_g1 : Π (hg : Unit) → {g2 env1 ≡ co_err msg : COut}) →
               λ (hfin : NotFuel rest1) →
@@ -3221,10 +3245,10 @@ def ceval_add_fuel : evidence
               cos_bind_mono
                 (ceval_exprs f ext mod es env)
                 (ceval_exprs (plus f k) ext mod es env)
-                (λ (+ vs : CVal) → co_val (values_of_spine vs))
-                (λ (+ vs : CVal) → co_val (values_of_spine vs))
+                (λ (+ vs : CVal) → out_of_cvals (spine_to_cvals vs))
+                (λ (+ vs : CVal) → out_of_cvals (spine_to_cvals vs))
                 (λ (hrs : NotOutsFuel (ceval_exprs f ext mod es env)) → ceval_exprs_add_fuel f k ext mod es env hrs)
-                (λ (+ _vs : CVal) → λ (_hk : Unit) → refl)
+                (λ (+ vs : CVal) → λ (_hk : NotFuel (out_of_cvals (spine_to_cvals vs))) → refl)
                 hfin
           | ce_let rhs body =>
             λ (hfin : NotFuel (ceval (suc f) ext mod (ce_let rhs body) env)) →
@@ -3240,59 +3264,59 @@ def ceval_add_fuel : evidence
                 hfin
           | ce_letn arity rhs body =>
             λ (hfin : NotFuel (ceval (suc f) ext mod (ce_letn arity rhs body) env)) →
-              co_bind_mono
+              co_bind_vals_mono
                 (ceval f ext mod rhs env)
                 (ceval (plus f k) ext mod rhs env)
-                (λ (+ v : CVal) →
-                  match unpack_tuple_arity arity v motive (λ _ → COut)
-                    | cvo_none => co_err "badmatch"
-                    | cvo_some vs => ceval f ext mod body (cenv_bind_list env vs))
-                (λ (+ v : CVal) →
-                  match unpack_tuple_arity arity v motive (λ _ → COut)
-                    | cvo_none => co_err "badmatch"
-                    | cvo_some vs => ceval (plus f k) ext mod body (cenv_bind_list env vs))
+                (λ (+ vs : CVals) →
+                  match nat_eq (cvals_len vs) arity motive (λ _ → COut)
+                    | wtrue => ceval f ext mod body (cenv_bind_cvals env vs)
+                    | wfalse => co_err "badmatch")
+                (λ (+ vs : CVals) →
+                  match nat_eq (cvals_len vs) arity motive (λ _ → COut)
+                    | wtrue => ceval (plus f k) ext mod body (cenv_bind_cvals env vs)
+                    | wfalse => co_err "badmatch")
                 (λ (hr : NotFuel (ceval f ext mod rhs env)) → ceval_add_fuel f k ext mod rhs env hr)
-                (λ (+ v : CVal) →
-                  match unpack_tuple_arity arity v motive (λ uz →
+                (λ (+ vs : CVals) →
+                  match nat_eq (cvals_len vs) arity motive (λ az →
                     Π (hk : NotFuel
-                              (match uz motive (λ _ → COut)
-                                | cvo_none => co_err "badmatch"
-                                | cvo_some vs => ceval f ext mod body (cenv_bind_list env vs))) →
-                    {(match uz motive (λ _ → COut)
-                        | cvo_none => co_err "badmatch"
-                        | cvo_some vs => ceval (plus f k) ext mod body (cenv_bind_list env vs))
+                              (match az motive (λ _ → COut)
+                                | wtrue => ceval f ext mod body (cenv_bind_cvals env vs)
+                                | wfalse => co_err "badmatch")) →
+                    {(match az motive (λ _ → COut)
+                        | wtrue => ceval (plus f k) ext mod body (cenv_bind_cvals env vs)
+                        | wfalse => co_err "badmatch")
                      ≡
-                     (match uz motive (λ _ → COut)
-                        | cvo_none => co_err "badmatch"
-                        | cvo_some vs => ceval f ext mod body (cenv_bind_list env vs)) : COut})
-                    | cvo_none => λ (_hk : Unit) → refl
-                    | cvo_some vs =>
-                      λ (hk : NotFuel (ceval f ext mod body (cenv_bind_list env vs))) →
-                        ceval_add_fuel f k ext mod body (cenv_bind_list env vs) hk)
+                     (match az motive (λ _ → COut)
+                        | wtrue => ceval f ext mod body (cenv_bind_cvals env vs)
+                        | wfalse => co_err "badmatch") : COut})
+                    | wtrue =>
+                      λ (hk : NotFuel (ceval f ext mod body (cenv_bind_cvals env vs))) →
+                        ceval_add_fuel f k ext mod body (cenv_bind_cvals env vs) hk
+                    | wfalse => λ (_hk : Unit) → refl)
                 hfin
           | ce_seq a b =>
             λ (hfin : NotFuel (ceval (suc f) ext mod (ce_seq a b) env)) →
-              co_bind_mono
+              co_bind_vals_mono
                 (ceval f ext mod a env)
                 (ceval (plus f k) ext mod a env)
-                (λ (+ _ : CVal) → ceval f ext mod b env)
-                (λ (+ _ : CVal) → ceval (plus f k) ext mod b env)
+                (λ (+ _ : CVals) → ceval f ext mod b env)
+                (λ (+ _ : CVals) → ceval (plus f k) ext mod b env)
                 (λ (hr : NotFuel (ceval f ext mod a env)) → ceval_add_fuel f k ext mod a env hr)
-                (λ (+ _ : CVal) →
+                (λ (+ _ : CVals) →
                   λ (hk : NotFuel (ceval f ext mod b env)) →
                     ceval_add_fuel f k ext mod b env hk)
                 hfin
           | ce_case scrut clauses =>
             λ (hfin : NotFuel (ceval (suc f) ext mod (ce_case scrut clauses) env)) →
-              co_bind_mono
+              co_bind_vals_mono
                 (ceval f ext mod scrut env)
                 (ceval (plus f k) ext mod scrut env)
-                (λ (+ v : CVal) → try_clauses f ext mod clauses (cv_cons v cv_nil) env "case_clause")
-                (λ (+ v : CVal) → try_clauses (plus f k) ext mod clauses (cv_cons v cv_nil) env "case_clause")
+                (λ (+ vs : CVals) → try_clauses f ext mod clauses (cvals_to_spine vs) env "case_clause")
+                (λ (+ vs : CVals) → try_clauses (plus f k) ext mod clauses (cvals_to_spine vs) env "case_clause")
                 (λ (hr : NotFuel (ceval f ext mod scrut env)) → ceval_add_fuel f k ext mod scrut env hr)
-                (λ (+ v : CVal) →
-                  λ (hk : NotFuel (try_clauses f ext mod clauses (cv_cons v cv_nil) env "case_clause")) →
-                    try_clauses_add_fuel f k ext mod clauses (cv_cons v cv_nil) env "case_clause" hk)
+                (λ (+ vs : CVals) →
+                  λ (hk : NotFuel (try_clauses f ext mod clauses (cvals_to_spine vs) env "case_clause")) →
+                    try_clauses_add_fuel f k ext mod clauses (cvals_to_spine vs) env "case_clause" hk)
                 hfin
           | ce_mcase scruts clauses =>
             λ (hfin : NotFuel (ceval (suc f) ext mod (ce_mcase scruts clauses) env)) →
@@ -3606,6 +3630,26 @@ def ceval_exprs_mono : evidence
     in
     ceval_exprs_add_fuel f1 (minus f2 f1) ext mod es env hfin
 
+def ceval_map_entries_mono : evidence
+  Π (+ f1 : Nat) →
+  Π (+ f2 : Nat) →
+  Π (hle : Le f1 f2) →
+  Π (+ ext : ExtBif) →
+  Π (+ mod : CMod) →
+  Π (+ entries : CMapExprs) →
+  Π (+ es : CVal) →
+  Π (+ env : CEnv) →
+  Π (hfin : NotFuel (ceval_map_entries f1 ext mod entries es env)) →
+  {ceval_map_entries f2 ext mod entries es env ≡ ceval_map_entries f1 ext mod entries es env : COut} :=
+  λ (+ f1 : Nat) → λ (+ f2 : Nat) → λ (hle : Le f1 f2) →
+  λ (+ ext : ExtBif) → λ (+ mod : CMod) → λ (+ entries : CMapExprs) →
+  λ (+ es : CVal) → λ (+ env : CEnv) →
+  λ (hfin : NotFuel (ceval_map_entries f1 ext mod entries es env)) →
+    rewrite sym Nat (plus f1 (minus f2 f1)) f2 (plus_minus_le f1 f2 hle)
+      motive (λ z → {ceval_map_entries z ext mod entries es env ≡ ceval_map_entries f1 ext mod entries es env : COut})
+    in
+    ceval_map_entries_add_fuel f1 (minus f2 f1) ext mod entries es env hfin
+
 def try_clauses_mono : evidence
   Π (+ f1 : Nat) →
   Π (+ f2 : Nat) →
@@ -3661,6 +3705,23 @@ def pmatch_pats_mono : evidence
     in
     pmatch_pats_add_fuel f1 (minus f2 f1) ps vs env hfin
 
+def pmatch_kvs_mono : evidence
+  Π (+ f1 : Nat) →
+  Π (+ f2 : Nat) →
+  Π (hle : Le f1 f2) →
+  Π (+ kvs : CPatKVs) →
+  Π (+ es : CVal) →
+  Π (+ env : CEnv) →
+  Π (hfin : NotMatchFuel (pmatch_kvs f1 kvs es env)) →
+  {pmatch_kvs f2 kvs es env ≡ pmatch_kvs f1 kvs es env : CMatch} :=
+  λ (+ f1 : Nat) → λ (+ f2 : Nat) → λ (hle : Le f1 f2) →
+  λ (+ kvs : CPatKVs) → λ (+ es : CVal) → λ (+ env : CEnv) →
+  λ (hfin : NotMatchFuel (pmatch_kvs f1 kvs es env)) →
+    rewrite sym Nat (plus f1 (minus f2 f1)) f2 (plus_minus_le f1 f2 hle)
+      motive (λ z → {pmatch_kvs z kvs es env ≡ pmatch_kvs f1 kvs es env : CMatch})
+    in
+    pmatch_kvs_add_fuel f1 (minus f2 f1) kvs es env hfin
+
 -- Stacked specifications and implication lemmas for fuel monotonicity and determinism.
 
 def OutMono : spec Π (run_at : Π (+ f : Nat) → COut) → Type :=
@@ -3684,6 +3745,22 @@ def mono_implies_val : evidence
       motive (λ z → {run_at f2 ≡ z : COut})
     in
     hmono f1 f2 hle (rewrite hv motive (λ z → NotFuel z) in tt)
+
+def mono_implies_vals : evidence
+  Π (+ run_at : Π (+ f : Nat) → COut) →
+  Π (hmono : OutMono run_at) →
+  Π (+ f1 : Nat) → Π (+ f2 : Nat) → Π (hle : Le f1 f2) →
+  Π (+ mv : CMultiVals) →
+  Π (hmv : {run_at f1 ≡ co_vals mv : COut}) →
+  {run_at f2 ≡ co_vals mv : COut} :=
+  λ (+ run_at : Π (+ f : Nat) → COut) →
+  λ (hmono : OutMono run_at) →
+  λ (+ f1 : Nat) → λ (+ f2 : Nat) → λ (hle : Le f1 f2) →
+  λ (+ mv : CMultiVals) → λ (hmv : {run_at f1 ≡ co_vals mv : COut}) →
+    rewrite sym COut (run_at f1) (co_vals mv) hmv
+      motive (λ z → {run_at f2 ≡ z : COut})
+    in
+    hmono f1 f2 hle (rewrite hmv motive (λ z → NotFuel z) in tt)
 
 def mono_implies_err : evidence
   Π (+ run_at : Π (+ f : Nat) → COut) →
@@ -3739,6 +3816,13 @@ def mono_implies_fuel_down : evidence
              rewrite step tt motive (λ w → NotFuel w) in
              tt)
             motive (λ _ → {co_val v ≡ co_fuel : COut})
+      | co_vals mv =>
+        λ (step : Π (hfin : Unit) → {run_at f2 ≡ co_vals mv : COut}) →
+          matchEmpty
+            (rewrite sym COut (run_at f2) co_fuel hf2 motive (λ w → NotFuel w) in
+             rewrite step tt motive (λ w → NotFuel w) in
+             tt)
+            motive (λ _ → {co_vals mv ≡ co_fuel : COut})
       | co_err msg =>
         λ (step : Π (hfin : Unit) → {run_at f2 ≡ co_err msg : COut}) →
           matchEmpty
@@ -3760,14 +3844,39 @@ def co_val_inj : evidence
       (λ (r : COut) →
         match r motive (λ _ → CVal)
           | co_val v => v
+          | co_vals _ => v1
           | co_err _ => v1
           | co_fuel => v1)
       (co_val v1) (co_val v2) h
+
+def co_vals_inj : evidence
+  Π (+ mv1 : CMultiVals) → Π (- mv2 : CMultiVals) →
+  Π (h : {co_vals mv1 ≡ co_vals mv2 : COut}) →
+  {mv1 ≡ mv2 : CMultiVals} :=
+  λ (+ mv1 : CMultiVals) → λ (- mv2 : CMultiVals) →
+  λ (h : {co_vals mv1 ≡ co_vals mv2 : COut}) →
+    cong COut CMultiVals
+      (λ (r : COut) →
+        match r motive (λ _ → CMultiVals)
+          | co_val _ => mv1
+          | co_vals mv => mv
+          | co_err _ => mv1
+          | co_fuel => mv1)
+      (co_vals mv1) (co_vals mv2) h
 
 def OutIsVal : spec Π (r : COut) → Type :=
   λ (r : COut) →
     match r motive (λ _ → Type)
       | co_val _ => Unit
+      | co_vals _ => Empty
+      | co_err _ => Empty
+      | co_fuel => Empty
+
+def OutIsVals : spec Π (r : COut) → Type :=
+  λ (r : COut) →
+    match r motive (λ _ → Type)
+      | co_val _ => Empty
+      | co_vals _ => Unit
       | co_err _ => Empty
       | co_fuel => Empty
 
@@ -3780,6 +3889,231 @@ def co_val_ne_err : evidence
     rewrite sym COut (co_val v) (co_err reason) h
       motive (λ z → OutIsVal z)
     in tt
+
+def co_val_ne_vals : evidence
+  Π (- v : CVal) → Π (- mv : CMultiVals) →
+  Π (h : {co_val v ≡ co_vals mv : COut}) →
+  Empty :=
+  λ (- v : CVal) → λ (- mv : CMultiVals) →
+  λ (h : {co_val v ≡ co_vals mv : COut}) →
+    rewrite sym COut (co_val v) (co_vals mv) h
+      motive (λ z → OutIsVal z)
+    in tt
+
+def co_vals_ne_err : evidence
+  Π (- mv : CMultiVals) → Π (- reason : String) →
+  Π (h : {co_vals mv ≡ co_err reason : COut}) →
+  Empty :=
+  λ (- mv : CMultiVals) → λ (- reason : String) →
+  λ (h : {co_vals mv ≡ co_err reason : COut}) →
+    rewrite sym COut (co_vals mv) (co_err reason) h
+      motive (λ z → OutIsVals z)
+    in tt
+
+def val_ne_vals_implies_tuple_ne_values : evidence
+  Π (hdisj : Π (- v : CVal) → Π (- mv : CMultiVals) → Π (h : {co_val v ≡ co_vals mv : COut}) → Empty) →
+  Π (- xs : CVal) → Π (- mv : CMultiVals) →
+  Π (h : {co_val (cv_tuple xs) ≡ co_vals mv : COut}) →
+  Empty :=
+  λ (hdisj : Π (- v : CVal) → Π (- mv : CMultiVals) → Π (h : {co_val v ≡ co_vals mv : COut}) → Empty) →
+  λ (- xs : CVal) → λ (- mv : CMultiVals) →
+  λ (h : {co_val (cv_tuple xs) ≡ co_vals mv : COut}) →
+    hdisj (cv_tuple xs) mv h
+
+def tuple_ne_values : evidence
+  Π (- xs : CVal) → Π (- mv : CMultiVals) →
+  Π (h : {co_val (cv_tuple xs) ≡ co_vals mv : COut}) →
+  Empty :=
+  λ (- xs : CVal) → λ (- mv : CMultiVals) →
+  λ (h : {co_val (cv_tuple xs) ≡ co_vals mv : COut}) →
+    val_ne_vals_implies_tuple_ne_values co_val_ne_vals xs mv h
+
+-- Canonical bijection between value sequences (CVals) and value outcomes in COut,
+-- plus universal agreement between 1-variable ce_letn and ce_let.
+
+def cvals_out_roundtrip : evidence
+  Π (vs : CVals) →
+  {cvals_of_out (out_of_cvals vs) ≡ cvso_some vs : CValsOpt} :=
+  λ (vs : CVals) →
+    match vs motive (λ z → {cvals_of_out (out_of_cvals z) ≡ cvso_some z : CValsOpt})
+      | cvs_nil => refl
+      | cvs_cons v1 rest =>
+        (match rest motive (λ rz → {cvals_of_out (out_of_cvals (cvs_cons v1 rz)) ≡ cvso_some (cvs_cons v1 rz) : CValsOpt})
+          | cvs_nil => refl
+          | cvs_cons _ _ => refl)
+
+def cvso_some_inj : evidence
+  Π (+ vs1 : CVals) → Π (- vs2 : CVals) →
+  Π (h : {cvso_some vs1 ≡ cvso_some vs2 : CValsOpt}) →
+  {vs1 ≡ vs2 : CVals} :=
+  λ (+ vs1 : CVals) → λ (- vs2 : CVals) →
+  λ (h : {cvso_some vs1 ≡ cvso_some vs2 : CValsOpt}) →
+    cong CValsOpt CVals
+      (λ (o : CValsOpt) →
+        match o motive (λ _ → CVals)
+          | cvso_none => vs1
+          | cvso_some vs => vs)
+      (cvso_some vs1) (cvso_some vs2) h
+
+def roundtrip_implies_out_of_cvals_inj : evidence
+  Π (hrt : Π (vs : CVals) → {cvals_of_out (out_of_cvals vs) ≡ cvso_some vs : CValsOpt}) →
+  Π (+ vs1 : CVals) → Π (+ vs2 : CVals) →
+  Π (h : {out_of_cvals vs1 ≡ out_of_cvals vs2 : COut}) →
+  {vs1 ≡ vs2 : CVals} :=
+  λ (hrt : Π (vs : CVals) → {cvals_of_out (out_of_cvals vs) ≡ cvso_some vs : CValsOpt}) →
+  λ (+ vs1 : CVals) → λ (+ vs2 : CVals) →
+  λ (h : {out_of_cvals vs1 ≡ out_of_cvals vs2 : COut}) →
+    cvso_some_inj vs1 vs2
+      (rewrite sym CValsOpt (cvals_of_out (out_of_cvals vs1)) (cvso_some vs1) (hrt vs1)
+        motive (λ z → {z ≡ cvso_some vs2 : CValsOpt})
+       in
+       rewrite sym CValsOpt (cvals_of_out (out_of_cvals vs2)) (cvso_some vs2) (hrt vs2)
+        motive (λ z → {cvals_of_out (out_of_cvals vs1) ≡ z : CValsOpt})
+       in
+       cong COut CValsOpt (λ (r : COut) → cvals_of_out r) (out_of_cvals vs1) (out_of_cvals vs2) h)
+
+def out_of_cvals_inj : evidence
+  Π (+ vs1 : CVals) → Π (+ vs2 : CVals) →
+  Π (h : {out_of_cvals vs1 ≡ out_of_cvals vs2 : COut}) →
+  {vs1 ≡ vs2 : CVals} :=
+  λ (+ vs1 : CVals) → λ (+ vs2 : CVals) →
+  λ (h : {out_of_cvals vs1 ≡ out_of_cvals vs2 : COut}) →
+    roundtrip_implies_out_of_cvals_inj cvals_out_roundtrip vs1 vs2 h
+
+def CValsOptIsSome : spec Π (o : CValsOpt) → Type :=
+  λ (o : CValsOpt) →
+    match o motive (λ _ → Type)
+      | cvso_none => Empty
+      | cvso_some _ => Unit
+
+def cvso_none_ne_some : evidence
+  Π (- vs : CVals) →
+  Π (h : {cvso_none ≡ cvso_some vs : CValsOpt}) →
+  Empty :=
+  λ (- vs : CVals) →
+  λ (h : {cvso_none ≡ cvso_some vs : CValsOpt}) →
+    rewrite h motive (λ z → CValsOptIsSome z) in tt
+
+def out_cvals_roundtrip : evidence
+  Π (+ r : COut) → Π (+ vs : CVals) →
+  Π (h : {cvals_of_out r ≡ cvso_some vs : CValsOpt}) →
+  {out_of_cvals vs ≡ r : COut} :=
+  λ (+ r : COut) → λ (+ vs : CVals) →
+    match r motive (λ rz →
+      Π (h : {cvals_of_out rz ≡ cvso_some vs : CValsOpt}) →
+      {out_of_cvals vs ≡ rz : COut})
+      | co_val v =>
+        λ (h : {cvso_some (cvs_cons v cvs_nil) ≡ cvso_some vs : CValsOpt}) →
+          rewrite sym CVals (cvs_cons v cvs_nil) vs (cvso_some_inj (cvs_cons v cvs_nil) vs h)
+            motive (λ z → {out_of_cvals z ≡ co_val v : COut})
+          in refl
+      | co_vals mv =>
+        (match mv motive (λ mvz →
+          Π (h : {cvso_some (cvals_of_multi mvz) ≡ cvso_some vs : CValsOpt}) →
+          {out_of_cvals vs ≡ co_vals mvz : COut})
+          | cmv_zero =>
+            λ (h : {cvso_some cvs_nil ≡ cvso_some vs : CValsOpt}) →
+              rewrite sym CVals cvs_nil vs (cvso_some_inj cvs_nil vs h)
+                motive (λ z → {out_of_cvals z ≡ co_vals cmv_zero : COut})
+              in refl
+          | cmv_two v1 v2 rest =>
+            λ (h : {cvso_some (cvs_cons v1 (cvs_cons v2 rest)) ≡ cvso_some vs : CValsOpt}) →
+              rewrite sym CVals (cvs_cons v1 (cvs_cons v2 rest)) vs
+                        (cvso_some_inj (cvs_cons v1 (cvs_cons v2 rest)) vs h)
+                motive (λ z → {out_of_cvals z ≡ co_vals (cmv_two v1 v2 rest) : COut})
+              in refl)
+      | co_err msg =>
+        λ (h : {cvso_none ≡ cvso_some vs : CValsOpt}) →
+          matchEmpty (cvso_none_ne_some vs h)
+            motive (λ _ → {out_of_cvals vs ≡ co_err msg : COut})
+      | co_fuel =>
+        λ (h : {cvso_none ≡ cvso_some vs : CValsOpt}) →
+          matchEmpty (cvso_none_ne_some vs h)
+            motive (λ _ → {out_of_cvals vs ≡ co_fuel : COut})
+
+def cvals_multi_nonunary : evidence
+  Π (+ mv : CMultiVals) →
+  {nat_eq (cvals_len (cvals_of_multi mv)) 1 ≡ wfalse : WBool} :=
+  λ (+ mv : CMultiVals) →
+    match mv motive (λ mvz → {nat_eq (cvals_len (cvals_of_multi mvz)) 1 ≡ wfalse : WBool})
+      | cmv_zero => refl
+      | cmv_two _ _ _ => refl
+
+def ceval_letn_1_eq_let : evidence
+  Π (+ fuel : Nat) → Π (+ ext : ExtBif) → Π (+ mod : CMod) →
+  Π (+ rhs : CExpr) → Π (+ body : CExpr) → Π (+ env : CEnv) →
+  {ceval fuel ext mod (ce_letn 1 rhs body) env ≡ ceval fuel ext mod (ce_let rhs body) env : COut} :=
+  λ (+ fuel : Nat) → λ (+ ext : ExtBif) → λ (+ mod : CMod) →
+  λ (+ rhs : CExpr) → λ (+ body : CExpr) → λ (+ env : CEnv) →
+    match fuel motive (λ fz →
+      {ceval fz ext mod (ce_letn 1 rhs body) env ≡ ceval fz ext mod (ce_let rhs body) env : COut})
+      | 0 => refl
+      | suc f =>
+        (match ceval f ext mod rhs env motive (λ rz →
+          {co_bind_vals rz
+             (λ (+ vs : CVals) →
+               match nat_eq (cvals_len vs) 1 motive (λ _ → COut)
+                 | wtrue => ceval f ext mod body (cenv_bind_cvals env vs)
+                 | wfalse => co_err "badmatch")
+           ≡
+           co_bind rz (λ (+ v : CVal) → ceval f ext mod body (cenv_cons v env)) : COut})
+          | co_val _ => refl
+          | co_vals mv =>
+            (match mv motive (λ mvz →
+              {(match nat_eq (cvals_len (cvals_of_multi mvz)) 1 motive (λ _ → COut)
+                  | wtrue => ceval f ext mod body (cenv_bind_cvals env (cvals_of_multi mvz))
+                  | wfalse => co_err "badmatch")
+               ≡ co_err "badmatch" : COut})
+              | cmv_zero => refl
+              | cmv_two _ _ _ => refl)
+          | co_err _ => refl
+          | co_fuel => refl)
+
+def ceval_letn_0_empty : evidence
+  Π (+ f0 : Nat) → Π (+ ext : ExtBif) → Π (+ mod : CMod) →
+  Π (+ body : CExpr) → Π (+ env : CEnv) →
+  {ceval (suc (suc (suc f0))) ext mod (ce_letn 0 (ce_values ces_nil) body) env
+   ≡ ceval (suc (suc f0)) ext mod body env : COut} :=
+  λ (+ _f0 : Nat) → λ (+ _ext : ExtBif) → λ (+ _mod : CMod) →
+  λ (+ _body : CExpr) → λ (+ _env : CEnv) → refl
+
+def ceval_letn_0_tuple_err : evidence
+  Π (+ f : Nat) → Π (+ ext : ExtBif) → Π (+ mod : CMod) →
+  Π (+ rhs : CExpr) → Π (+ body : CExpr) → Π (+ env : CEnv) →
+  Π (+ xs : CVal) →
+  Π (hr : {ceval f ext mod rhs env ≡ co_val (cv_tuple xs) : COut}) →
+  {ceval (suc f) ext mod (ce_letn 0 rhs body) env ≡ co_err "badmatch" : COut} :=
+  λ (+ f : Nat) → λ (+ ext : ExtBif) → λ (+ mod : CMod) →
+  λ (+ rhs : CExpr) → λ (+ body : CExpr) → λ (+ env : CEnv) →
+  λ (+ xs : CVal) →
+  λ (hr : {ceval f ext mod rhs env ≡ co_val (cv_tuple xs) : COut}) →
+    rewrite hr motive (λ z →
+      {co_bind_vals z
+         (λ (+ vs : CVals) →
+           match nat_eq (cvals_len vs) 0 motive (λ _ → COut)
+             | wtrue => ceval f ext mod body (cenv_bind_cvals env vs)
+             | wfalse => co_err "badmatch")
+       ≡ co_err "badmatch" : COut})
+    in refl
+
+def ceval_letn_2plus_tuple_err : evidence
+  Π (+ f : Nat) → Π (+ k : Nat) → Π (+ ext : ExtBif) → Π (+ mod : CMod) →
+  Π (+ rhs : CExpr) → Π (+ body : CExpr) → Π (+ env : CEnv) →
+  Π (+ xs : CVal) →
+  Π (hr : {ceval f ext mod rhs env ≡ co_val (cv_tuple xs) : COut}) →
+  {ceval (suc f) ext mod (ce_letn (suc (suc k)) rhs body) env ≡ co_err "badmatch" : COut} :=
+  λ (+ f : Nat) → λ (+ k : Nat) → λ (+ ext : ExtBif) → λ (+ mod : CMod) →
+  λ (+ rhs : CExpr) → λ (+ body : CExpr) → λ (+ env : CEnv) →
+  λ (+ xs : CVal) →
+  λ (hr : {ceval f ext mod rhs env ≡ co_val (cv_tuple xs) : COut}) →
+    rewrite hr motive (λ z →
+      {co_bind_vals z
+         (λ (+ vs : CVals) →
+           match nat_eq (cvals_len vs) (suc (suc k)) motive (λ _ → COut)
+             | wtrue => ceval f ext mod body (cenv_bind_cvals env vs)
+             | wfalse => co_err "badmatch")
+       ≡ co_err "badmatch" : COut})
+    in refl
 
 def ceval_mono_val : evidence
   Π (+ f1 : Nat) → Π (+ f2 : Nat) → Π (hle : Le f1 f2) →
@@ -3795,6 +4129,21 @@ def ceval_mono_val : evidence
       (λ (+ a : Nat) → λ (+ b : Nat) → λ (hab : Le a b) → λ (ha : NotFuel (ceval a ext mod e env)) →
         ceval_mono a b hab ext mod e env ha)
       f1 f2 hle v hv
+
+def ceval_mono_vals : evidence
+  Π (+ f1 : Nat) → Π (+ f2 : Nat) → Π (hle : Le f1 f2) →
+  Π (+ ext : ExtBif) → Π (+ mod : CMod) → Π (+ e : CExpr) → Π (+ env : CEnv) →
+  Π (+ mv : CMultiVals) →
+  Π (hmv : {ceval f1 ext mod e env ≡ co_vals mv : COut}) →
+  {ceval f2 ext mod e env ≡ co_vals mv : COut} :=
+  λ (+ f1 : Nat) → λ (+ f2 : Nat) → λ (hle : Le f1 f2) →
+  λ (+ ext : ExtBif) → λ (+ mod : CMod) → λ (+ e : CExpr) → λ (+ env : CEnv) →
+  λ (+ mv : CMultiVals) → λ (hmv : {ceval f1 ext mod e env ≡ co_vals mv : COut}) →
+    mono_implies_vals
+      (λ (+ f : Nat) → ceval f ext mod e env)
+      (λ (+ a : Nat) → λ (+ b : Nat) → λ (hab : Le a b) → λ (ha : NotFuel (ceval a ext mod e env)) →
+        ceval_mono a b hab ext mod e env ha)
+      f1 f2 hle mv hmv
 
 def ceval_mono_err : evidence
   Π (+ f1 : Nat) → Π (+ f2 : Nat) → Π (hle : Le f1 f2) →
@@ -3886,6 +4235,75 @@ def ceval_no_spurious_err : evidence
        ceval_agree f1 f2 ext mod e env
          (rewrite hv motive (λ z → NotFuel z) in tt)
          (rewrite he motive (λ z → NotFuel z) in tt))
+
+def ceval_agree_vals : evidence
+  Π (+ f1 : Nat) → Π (+ f2 : Nat) →
+  Π (+ ext : ExtBif) → Π (+ mod : CMod) → Π (+ e : CExpr) → Π (+ env : CEnv) →
+  Π (+ mv1 : CMultiVals) → Π (- mv2 : CMultiVals) →
+  Π (hmv1 : {ceval f1 ext mod e env ≡ co_vals mv1 : COut}) →
+  Π (hmv2 : {ceval f2 ext mod e env ≡ co_vals mv2 : COut}) →
+  {mv1 ≡ mv2 : CMultiVals} :=
+  λ (+ f1 : Nat) → λ (+ f2 : Nat) →
+  λ (+ ext : ExtBif) → λ (+ mod : CMod) → λ (+ e : CExpr) → λ (+ env : CEnv) →
+  λ (+ mv1 : CMultiVals) → λ (- mv2 : CMultiVals) →
+  λ (hmv1 : {ceval f1 ext mod e env ≡ co_vals mv1 : COut}) →
+  λ (hmv2 : {ceval f2 ext mod e env ≡ co_vals mv2 : COut}) →
+    co_vals_inj mv1 mv2
+      (rewrite sym COut (ceval f1 ext mod e env) (co_vals mv1) hmv1
+        motive (λ z → {z ≡ co_vals mv2 : COut})
+       in
+       rewrite sym COut (ceval f2 ext mod e env) (co_vals mv2) hmv2
+        motive (λ z → {ceval f1 ext mod e env ≡ z : COut})
+       in
+       ceval_agree f1 f2 ext mod e env
+         (rewrite hmv1 motive (λ z → NotFuel z) in tt)
+         (rewrite hmv2 motive (λ z → NotFuel z) in tt))
+
+def ceval_no_spurious_vals_err : evidence
+  Π (+ f1 : Nat) → Π (+ f2 : Nat) →
+  Π (+ ext : ExtBif) → Π (+ mod : CMod) → Π (+ e : CExpr) → Π (+ env : CEnv) →
+  Π (- mv : CMultiVals) → Π (- reason : String) →
+  Π (hmv : {ceval f1 ext mod e env ≡ co_vals mv : COut}) →
+  Π (he : {ceval f2 ext mod e env ≡ co_err reason : COut}) →
+  Empty :=
+  λ (+ f1 : Nat) → λ (+ f2 : Nat) →
+  λ (+ ext : ExtBif) → λ (+ mod : CMod) → λ (+ e : CExpr) → λ (+ env : CEnv) →
+  λ (- mv : CMultiVals) → λ (- reason : String) →
+  λ (hmv : {ceval f1 ext mod e env ≡ co_vals mv : COut}) →
+  λ (he : {ceval f2 ext mod e env ≡ co_err reason : COut}) →
+    co_vals_ne_err mv reason
+      (rewrite sym COut (ceval f1 ext mod e env) (co_vals mv) hmv
+        motive (λ z → {z ≡ co_err reason : COut})
+       in
+       rewrite sym COut (ceval f2 ext mod e env) (co_err reason) he
+        motive (λ z → {ceval f1 ext mod e env ≡ z : COut})
+       in
+       ceval_agree f1 f2 ext mod e env
+         (rewrite hmv motive (λ z → NotFuel z) in tt)
+         (rewrite he motive (λ z → NotFuel z) in tt))
+
+def ceval_no_spurious_val_vals : evidence
+  Π (+ f1 : Nat) → Π (+ f2 : Nat) →
+  Π (+ ext : ExtBif) → Π (+ mod : CMod) → Π (+ e : CExpr) → Π (+ env : CEnv) →
+  Π (- v : CVal) → Π (- mv : CMultiVals) →
+  Π (hv : {ceval f1 ext mod e env ≡ co_val v : COut}) →
+  Π (hmv : {ceval f2 ext mod e env ≡ co_vals mv : COut}) →
+  Empty :=
+  λ (+ f1 : Nat) → λ (+ f2 : Nat) →
+  λ (+ ext : ExtBif) → λ (+ mod : CMod) → λ (+ e : CExpr) → λ (+ env : CEnv) →
+  λ (- v : CVal) → λ (- mv : CMultiVals) →
+  λ (hv : {ceval f1 ext mod e env ≡ co_val v : COut}) →
+  λ (hmv : {ceval f2 ext mod e env ≡ co_vals mv : COut}) →
+    co_val_ne_vals v mv
+      (rewrite sym COut (ceval f1 ext mod e env) (co_val v) hv
+        motive (λ z → {z ≡ co_vals mv : COut})
+       in
+       rewrite sym COut (ceval f2 ext mod e env) (co_vals mv) hmv
+        motive (λ z → {ceval f1 ext mod e env ≡ z : COut})
+       in
+       ceval_agree f1 f2 ext mod e env
+         (rewrite hv motive (λ z → NotFuel z) in tt)
+         (rewrite hmv motive (λ z → NotFuel z) in tt))
 
 def ceval_call_mono : evidence
   Π (+ f1 : Nat) → Π (+ f2 : Nat) → Π (hle : Le f1 f2) →
@@ -4057,5 +4475,113 @@ def k_env_second_ok : evidence
 def k_env_unbound_ok : evidence
   {ceval 16 no_ext_bif k_empty_mod (ce_var 1) (cenv_cons (cv_int (ci_pos 5)) cenv_nil)
    ≡ co_err "unbound" : COut} := refl
+
+def k_sample_map : run CExpr :=
+  ce_map ce_map_empty
+    (cmes_cons cm_assoc (ce_atom "a") (ce_int (ci_pos 1)) cmes_nil)
+
+def k_is_map_key_true_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_call "erlang" "is_map_key"
+       (ces_cons (ce_atom "a") (ces_cons k_sample_map ces_nil)))
+     cenv_nil
+   ≡ co_val (cv_atom "true") : COut} := refl
+
+def k_is_map_key_false_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_call "erlang" "is_map_key"
+       (ces_cons (ce_atom "b") (ces_cons k_sample_map ces_nil)))
+     cenv_nil
+   ≡ co_val (cv_atom "false") : COut} := refl
+
+def k_is_map_key_badmap_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_call "erlang" "is_map_key"
+       (ces_cons (ce_atom "a") (ces_cons (ce_int (ci_pos 0)) ces_nil)))
+     cenv_nil
+   ≡ co_err "badmap" : COut} := refl
+
+def k_erlang_is_key_undef_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_call "erlang" "is_key"
+       (ces_cons (ce_atom "a") (ces_cons k_sample_map ces_nil)))
+     cenv_nil
+   ≡ co_err "undef" : COut} := refl
+
+def k_abs_neg_bigint_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_call "erlang" "abs"
+       (ces_cons (ce_int (ci_neg k_two200)) ces_nil))
+     cenv_nil
+   ≡ co_val (cv_int (ci_pos k_two200)) : COut} := refl
+
+def k_abs_badarg_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_call "erlang" "abs"
+       (ces_cons (ce_atom "foo") ces_nil))
+     cenv_nil
+   ≡ co_err "badarg" : COut} := refl
+
+def k_letn_0_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_letn 0 (ce_values ces_nil) (ce_atom "ok"))
+     cenv_nil
+   ≡ co_val (cv_atom "ok") : COut} := refl
+
+def k_letn_0_nil_err_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_letn 0 ce_nil (ce_atom "ok"))
+     cenv_nil
+   ≡ co_err "badmatch" : COut} := refl
+
+def k_letn_1_values_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_letn 1 (ce_values (ces_cons (ce_int (ci_pos 7)) ces_nil)) (ce_var 0))
+     cenv_nil
+   ≡ co_val (cv_int (ci_pos 7)) : COut} := refl
+
+def k_letn_1_tuple_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_letn 1
+       (ce_tuple (ces_cons (ce_int (ci_pos 1)) (ces_cons (ce_int (ci_pos 2)) ces_nil)))
+       (ce_var 0))
+     cenv_nil
+   ≡ co_val (cv_tuple (cv_cons (cv_int (ci_pos 1)) (cv_cons (cv_int (ci_pos 2)) cv_nil))) : COut} := refl
+
+def k_letn_2_values_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_letn 2
+       (ce_values (ces_cons (ce_int (ci_pos 10)) (ces_cons (ce_int (ci_pos 20)) ces_nil)))
+       (ce_tuple (ces_cons (ce_var 1) (ces_cons (ce_var 0) ces_nil))))
+     cenv_nil
+   ≡ co_val (cv_tuple (cv_cons (cv_int (ci_pos 10)) (cv_cons (cv_int (ci_pos 20)) cv_nil))) : COut} := refl
+
+def k_letn_2_tuple_err_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_letn 2
+       (ce_tuple (ces_cons (ce_int (ci_pos 1)) (ces_cons (ce_int (ci_pos 2)) ces_nil)))
+       (ce_var 0))
+     cenv_nil
+   ≡ co_err "badmatch" : COut} := refl
+
+def k_case_values_0_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_case (ce_values ces_nil)
+       (ccs_cons (c_clause cps_nil (ce_atom "true") (ce_atom "zero")) ccs_nil))
+     cenv_nil
+   ≡ co_val (cv_atom "zero") : COut} := refl
+
+def k_case_values_2_ok : evidence
+  {ceval 16 no_ext_bif k_empty_mod
+     (ce_case
+       (ce_let (ce_int (ci_pos 5))
+         (ce_values (ces_cons (ce_var 0) (ces_cons (ce_int (ci_pos 9)) ces_nil))))
+       (ccs_cons
+         (c_clause (cps_cons cp_var (cps_cons cp_var cps_nil))
+           (ce_atom "true")
+           (ce_call "erlang" "+" (ces_cons (ce_var 1) (ces_cons (ce_var 0) ces_nil))))
+         ccs_nil))
+     cenv_nil
+   ≡ co_val (cv_int (ci_pos 14)) : COut} := refl
 
 

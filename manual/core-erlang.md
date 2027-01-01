@@ -28,9 +28,10 @@ The intended reference for a wider semantics is the ELTE Core Erlang Formalizati
 
 `ci_neg n` maps `0` to `ci_pos 0` and `suc m` to `ci_neg1 m`. Closed arithmetic (`ci_add`, `ci_sub`, `ci_mul`, `ci_div`, `ci_rem`, `ci_cmp`, `ci_eq`) reduces through the pinned `NatPrim` definitions from the prelude, `std:le.muro`, `std:ord.muro`, and `std:word.muro`, so values beyond 64 bits (such as `2^200`) evaluate directly in host arbitrary-precision integer arithmetic without unary Peano expansion. Division and remainder truncate toward zero (`ci_div`, `ci_rem`) and return `cio_none` on a zero divisor (`badarith`).
 
-`CVal` holds Core Erlang runtime values (`cv_int`, `cv_atom`, `cv_ref`, `cv_pid`, `cv_nil`, `cv_cons`, `cv_tuple`, `cv_map`, and sorted map-entry spines `cv_kv`) with no error constructor inside `CVal`. Evaluation returns `COut`:
+`CVal` holds first-class Core Erlang basic values (`cv_int`, `cv_atom`, `cv_ref`, `cv_pid`, `cv_nil`, `cv_cons`, `cv_tuple`, `cv_map`, and sorted map-entry spines `cv_kv`) with no error constructor and no value-sequence constructor inside `CVal`. Ordered value sequences `<v_1, ..., v_n>` are `CVals` (`cvs_nil`, `cvs_cons`), and non-unary value sequences (`n = 0` or `n >= 2`) are represented canonically by `CMultiVals` (`cmv_zero` for `<>`, `cmv_two v1 v2 rest` for `<v1, v2, ...>`). Evaluation returns `COut`:
 
-- `co_val v` for a normal value `v : CVal`
+- `co_val v` for a single basic value `v : CVal` (degree 1, `<v>` = `v`, including tuple values `cv_tuple xs`)
+- `co_vals mv` for a canonical non-unary value sequence `mv : CMultiVals` (`<>` at degree 0 or `<v_1, v_2, ...>` at degree `>= 2`, distinct from `cv_nil` and `cv_tuple`)
 - `co_err reason` for a Core Erlang runtime exception (`badarith`, `case_clause`, `badmatch`, `if_clause`, `function_clause`, `badarg`, `badmap`, `badkey`, `undef`, `badarity`, and compiler fallback tags)
 - `co_fuel` when the fuel bound `0` is reached
 
@@ -58,15 +59,16 @@ All evidence definitions in `core-erlang/kernel.muro`, `core-erlang/fragment.mur
      Π (hfin : NotFuel (ceval f1 ext mod e env)) →
        {ceval f2 ext mod e env ≡ ceval f1 ext mod e env : COut}
      ```
-   - Companion monotonicity theorems `ceval_exprs_mono`, `try_clauses_mono`, `pmatch_mono`, `pmatch_pats_mono`, and `ceval_call_mono` cover expression lists, clause dispatch, pattern matching, and module calls.
-   - Stacked corollaries and general implication lemmas (`mono_implies_val`, `mono_implies_err`, `mono_implies_fuel_down`, `mono_implies_agree`) formally prove value stability (`ceval_mono_val`), exception stability (`ceval_mono_err`), downward fuel-exhaustion propagation (`ceval_fuel_down`), fuel-independent outcome determinism (`ceval_agree`, `ceval_call_agree`), value uniqueness (`ceval_agree_val`), and absence of spurious runtime exceptions across fuel bounds (`ceval_no_spurious_err`).
+   - Companion monotonicity theorems `ceval_exprs_mono`, `ceval_map_entries_mono`, `try_clauses_mono`, `pmatch_mono`, `pmatch_pats_mono`, `pmatch_kvs_mono`, and `ceval_call_mono` cover all seven mutual evaluator functions and module calls.
+   - Stacked corollaries and general implication lemmas (`mono_implies_val`, `mono_implies_vals`, `mono_implies_err`, `mono_implies_fuel_down`, `mono_implies_agree`) formally prove single-value stability (`ceval_mono_val`), non-unary value-sequence stability (`ceval_mono_vals`), exception stability (`ceval_mono_err`), downward fuel-exhaustion propagation (`ceval_fuel_down`), fuel-independent outcome determinism (`ceval_agree`, `ceval_call_agree`), outcome uniqueness (`ceval_agree_val`, `ceval_agree_vals`), and absence of spurious runtime exceptions or degree shifts across fuel bounds (`ceval_no_spurious_err`, `ceval_no_spurious_vals_err`, `ceval_no_spurious_val_vals`).
+   - Canonical value-sequence bijection and `let` arity laws (`cvals_out_roundtrip`, `out_cvals_roundtrip`, `roundtrip_implies_out_of_cvals_inj`, `out_of_cvals_inj`, `cvals_multi_nonunary`, `co_val_ne_vals`, `val_ne_vals_implies_tuple_ne_values`, `tuple_ne_values`, `ceval_letn_1_eq_let`, `ceval_letn_0_empty`, `ceval_letn_0_tuple_err`, `ceval_letn_2plus_tuple_err`) formally prove that every Core Erlang value sequence `<v_1, ..., v_n>` has a unique `COut` representation, that tuple values are disjoint from 0-value and multi-value sequences, and that `ce_letn 1` agrees universally with `ce_let`.
 
 2. **Canonical arbitrary-precision integer properties and `Nat` homomorphisms (`core-erlang/kernel.muro`):**
    - `ci_opp_invol`, `ci_cmp_refl`, `ci_eq_refl`, `ci_eq_sound` (`{ci_eq a b ≡ wtrue : WBool}` implies `{a ≡ b : CInt}`), and `ci_add_comm`.
    - Non-negative `Nat` embedding homomorphisms `ci_add_pos_hom`, `ci_mul_pos_hom`, `ci_div_pos_hom`, `ci_rem_pos_hom`, `ci_cmp_pos_hom`, `ci_sub_pos_ge_hom` (`Le y x` implies `{ci_sub (ci_pos x) (ci_pos y) ≡ ci_pos (minus x y) : CInt}`), `ci_div_zero`, and `ci_rem_zero`.
 
 3. **Layered lowering monotonicity (`core-erlang/semantics.muro`):**
-   - `sem_eval_mono`, `sem_eval_mono_val`, `sem_eval_mono_err`, `sem_eval_fuel_down`, `sem_eval_agree`, `gs_init_mono`, and `gs_step_mono` specialize `ceval_mono` and `ceval_call_mono` to `beam_ext_bif` and single-mailbox `gen_server` initialization and stepping.
+   - `sem_eval_mono`, `sem_eval_mono_val`, `sem_eval_mono_vals`, `sem_eval_mono_err`, `sem_eval_fuel_down`, `sem_eval_agree`, `gs_init_mono`, and `gs_step_mono` specialize `ceval_mono` and `ceval_call_mono` to `beam_ext_bif` and single-mailbox `gen_server` initialization and stepping.
 
 4. **Pure-fragment lowering agreement (`core-erlang/fragment.muro`):**
    - `lower_agrees` formally proves `{seval e env ≡ sinterp (slower e) env : BVal}` across `SExpr` (literals, variables, cons, tuples, empty map, one-variable `let`, `seq`, guard `try`, and the unary, binary, and ternary BIF allowlist) via `bind_cong`.
@@ -74,15 +76,16 @@ All evidence definitions in `core-erlang/kernel.muro`, `core-erlang/fragment.mur
 ## What is not formally proved
 
 - The correspondence between `core-erlang/kernel.muro` or `core-erlang/semantics.muro`, the Elixir lowering `Muro.Beam.Lower`, the ELTE Core Erlang Formalization, and live BEAM execution is not formally proved. ExUnit differential tests compile Core Erlang modules with OTP `:from_core` and compare live BEAM execution against the emitted `core-erlang/kernel.muro` evaluator across expressions, patterns, maps, guards, mutual recursion, and `2^200` integers.
-- In `core-erlang/semantics.muro`, core `:erlang`, `:maps`, and `Elixir.Map` BIFs execute directly on `CVal` at arbitrary precision, while external `:lists` and `Elixir.Enum` calls delegate through `cval_to_bval_opt` to `lib/muro/beam/runtime.muro` (which currently uses signed 64-bit `I64` in `BVal` and returns `overflow` outside `I64` range).
+- In `core-erlang/semantics.muro`, core `:erlang`, `:maps`, `Elixir.Map`, and `:lists.append/2` BIFs execute directly on `CVal` at arbitrary precision, while the remaining external `:lists` and `Elixir.Enum` calls delegate through `cval_to_bval_opt` to `lib/muro/beam/runtime.muro` (which currently uses signed 64-bit `I64` in `BVal` and returns `overflow` outside `I64` range).
 - Higher-order `:lists` and `Elixir.Enum` calls, `receive`, `letrec`, closures (`fun`), binaries, and full expression `try`/`catch` remain outside `ceval`. The multi-client BFS schedule explorer remains Elixir model checking (`Muro.Beam.Explorer`, `Muro.Beam.World`).
 
 ## Evaluator rules
 
 - Variable index `0` is the most recently bound value (`cenv_get`). Multi-element argument lists, tuple patterns, and `ce_letn` bind left to right so the rightmost element is index `0`.
 - Expression lists (`ceval_exprs`) evaluate strictly left to right, short-circuiting on the first `co_err` or `co_fuel`.
-- `ce_values` maps `[]` to `cv_nil`, `[v]` to `v`, and two or more elements to `cv_tuple`. `ce_letn arity rhs body` requires a tuple of exact length `arity` and otherwise returns `co_err "badmatch"`.
-- `ce_case` (1 scrutinee), `ce_mcase` (list of scrutinees), and `ce_if` (0 scrutinees) share `try_clauses` and `pmatch_pats`. Pattern aliases (`cp_alias p`) bind the scrutinee first and then match `p`, so inner bindings sit at nearer indices. Map patterns (`cp_map`) perform subset key lookup via `ckv_find`.
+- `ce_values es` evaluates each element of `es` as a single basic value and returns the canonical `COut` for `<v_1, ..., v_n>`: `co_vals cmv_zero` for `<>` (`n = 0`), `co_val v_1` for `<v_1>` (`n = 1`), and `co_vals (cmv_two v_1 v_2 rest)` for `<v_1, v_2, ...>` (`n >= 2`). Non-unary value sequences in single-value subexpression positions fail with `co_err "badmatch"`.
+- `ce_letn arity rhs body` evaluates `rhs` to a value sequence `<v_1, ..., v_k>`, requires exact degree `k == arity` (returning `co_err "badmatch"` otherwise, including when `arity != 1` and `rhs` evaluates to a tuple value `cv_tuple`), binds `v_1, ..., v_k` left to right, and evaluates `body`. For `arity = 1`, `ce_letn 1` agrees identically with `ce_let` (`ceval_letn_1_eq_let`). `ce_seq a b` discards any finished value sequence from `a` and evaluates `b`.
+- `ce_case` (evaluating `scrut` to any value sequence `<v_1, ..., v_k>`), `ce_mcase` (explicit list of single-value scrutinees), and `ce_if` (0 scrutinees) share `try_clauses` and `pmatch_pats`. Pattern aliases (`cp_alias p`) bind the scrutinee first and then match `p`, so inner bindings sit at nearer indices. Map patterns (`cp_map`) perform subset key lookup via `ckv_find`.
 - A clause guard passes (`cg_pass`) only on `cv_atom "true"`. Any other value or runtime exception fails that clause (`cg_fail`) and advances to the next clause. `co_fuel` stays `cg_fuel` (`co_fuel`), and `ce_try_guard` catches `co_err _` as `cv_atom "false"` while keeping `co_fuel`, preserving fuel monotonicity.
 - Local calls (`ce_apply` and `ceval_call`) verify both function lookup (`undef`) and exact argument count (`badarity`).
 

@@ -5,6 +5,18 @@ defmodule Muro.CoreErlangTest do
   # parallel suite they can exceed the default 60s case timeout.
   @moduletag timeout: 600_000
 
+  setup_all do
+    kern_mod = Muro.CoreErlangTest.EmittedKernel
+    sem_mod = Muro.CoreErlangTest.EmittedSemantics
+
+    assert {:ok, kern_src} = Muro.emit_file("core-erlang/kernel.muro", kern_mod)
+    assert {:ok, sem_src} = Muro.emit_file("core-erlang/semantics.muro", sem_mod)
+    [{^kern_mod, _}] = Code.compile_string(kern_src)
+    [{^sem_mod, _}] = Code.compile_string(sem_src)
+
+    %{kern_mod: kern_mod, sem_mod: sem_mod}
+  end
+
   test "core-erlang/kernel.muro checks standalone with no axioms, no holes, and no runtime.muro import" do
     assert Muro.check_file("core-erlang/kernel.muro") == :ok
     assert Muro.Check.axiom_lines() == []
@@ -25,19 +37,30 @@ defmodule Muro.CoreErlangTest do
           ci_opp_invol ci_cmp_refl ci_eq_refl ci_eq_sound ci_add_comm
           ci_add_pos_hom ci_mul_pos_hom ci_div_pos_hom ci_rem_pos_hom
           ci_cmp_pos_hom ci_sub_pos_ge_hom ci_div_zero ci_rem_zero
-          CVal CEnv COut COuts CMatch CGuard CBifRes ExtBif no_ext_bif
+          CVal CEnv CVals CValsOpt CMultiVals COut COuts CMatch CGuard CBifRes ExtBif no_ext_bif
           CPat CPats CPatKVs CMapOp CExpr CExprs CMapExprs
           CClause CClauses CFun CFuns CMod
+          cvals_len cenv_bind_cvals cvals_to_spine spine_to_cvals
+          out_of_cvals cvals_of_multi cvals_of_out co_bind co_bind_vals
           guard_of catch_guard pmatch pmatch_pats pmatch_kvs
           ceval ceval_exprs ceval_map_entries try_clauses ceval_call
           NotFuel NotOutsFuel NotMatchFuel OutMono
-          mono_implies_val mono_implies_err mono_implies_agree mono_implies_fuel_down
-          ceval_mono ceval_exprs_mono try_clauses_mono pmatch_mono pmatch_pats_mono
-          ceval_mono_val ceval_mono_err ceval_fuel_down
-          ceval_agree ceval_agree_val ceval_no_spurious_err
+          mono_implies_val mono_implies_vals mono_implies_err mono_implies_agree mono_implies_fuel_down
+          ceval_mono ceval_exprs_mono ceval_map_entries_mono try_clauses_mono
+          pmatch_mono pmatch_pats_mono pmatch_kvs_mono
+          ceval_mono_val ceval_mono_vals ceval_mono_err ceval_fuel_down
+          ceval_agree ceval_agree_val ceval_agree_vals
+          ceval_no_spurious_err ceval_no_spurious_vals_err ceval_no_spurious_val_vals
           ceval_call_mono ceval_call_agree
+          cvals_out_roundtrip out_cvals_roundtrip roundtrip_implies_out_of_cvals_inj out_of_cvals_inj
+          cvals_multi_nonunary co_val_ne_vals val_ne_vals_implies_tuple_ne_values tuple_ne_values
+          ceval_letn_1_eq_let ceval_letn_0_empty ceval_letn_0_tuple_err ceval_letn_2plus_tuple_err
           k_bigint_add_ok k_bigint_neg_div_ok k_neg_rem_ok
           k_even_4_ok k_odd_4_ok k_guard_false_ok k_env_second_ok k_env_unbound_ok
+          k_is_map_key_true_ok k_is_map_key_false_ok k_is_map_key_badmap_ok k_erlang_is_key_undef_ok
+          k_abs_neg_bigint_ok k_abs_badarg_ok
+          k_letn_0_ok k_letn_0_nil_err_ok k_letn_1_values_ok k_letn_1_tuple_ok
+          k_letn_2_values_ok k_letn_2_tuple_err_ok k_case_values_0_ok k_case_values_2_ok
         ) do
       assert required in names, "missing expected kernel declaration #{required}"
     end
@@ -57,7 +80,7 @@ defmodule Muro.CoreErlangTest do
           CTerm Mod PAns Msg Mail GStep
           guard_of catch_guard ceval pmatch try_clauses gs_init gs_step gs_cont
           beam_ext_bif sem_eval sem_call
-          sem_eval_mono sem_eval_mono_val sem_eval_mono_err sem_eval_fuel_down sem_eval_agree
+          sem_eval_mono sem_eval_mono_val sem_eval_mono_vals sem_eval_mono_err sem_eval_fuel_down sem_eval_agree
           gs_init_mono gs_step_mono
           ex_try_fuel_ok ex_rec_is2_ok ex_rec_is3_ok ex_rec_read_ok ex_rec_bad_ok
           ex_bigint_guard_ok ex_elixir_map_big_ok
@@ -67,16 +90,16 @@ defmodule Muro.CoreErlangTest do
           frag_lists_rev_imp2_ok frag_enum_concat_map_imp_ok
           frag_enum_count_struct_ok frag_enum_count_non_atom_struct_ok
           ex_lists_rev_improper_ok ex_enum_sum_ok ex_badstruct_ok
+          ex_lists_append_ok ex_lists_append_badarg_ok
+          ex_is_map_key_ok ex_erlang_is_key_undef_ok ex_abs_badarg_ok
+          ex_letn_0_ok ex_letn_1_ok ex_letn_2_tuple_err_ok
         ) do
       assert required in names, "missing expected declaration #{required}"
     end
   end
 
-  test "emitted sequential Core Erlang kernel agrees differentially with live OTP :from_core execution" do
-    mod_name = Muro.CoreErlangTest.EmittedKernel
-    assert {:ok, elixir_src} = Muro.emit_file("core-erlang/kernel.muro", mod_name)
-    [{^mod_name, _}] = Code.compile_string(elixir_src)
-
+  test "emitted sequential Core Erlang kernel agrees differentially with live OTP :from_core execution",
+       %{kern_mod: mod_name} do
     core_mod = :muro_core_kernel_live_fixture
 
     core_src = ~S"""
@@ -267,6 +290,461 @@ defmodule Muro.CoreErlangTest do
     end
   end
 
+  test "regression: erlang:is_map_key/2 matches live OTP and nonexistent erlang:is_key/2 returns undef",
+       %{kern_mod: kern_mod, sem_mod: sem_mod} do
+    refute function_exported?(:erlang, :is_key, 2)
+    assert function_exported?(:erlang, :is_map_key, 2)
+
+    core_mod = :muro_core_reg_is_map_key
+
+    core_src = ~S"""
+    module 'muro_core_reg_is_map_key' ['check_is_map_key'/2,
+                                       'check_is_key'/2,
+                                       'check_maps_is_key'/2,
+                                       'guard_is_map_key'/2]
+      attributes []
+    'check_is_map_key'/2 =
+      fun (_K, _M) ->
+        call 'erlang':'is_map_key' (_K, _M)
+    'check_is_key'/2 =
+      fun (_K, _M) ->
+        call 'erlang':'is_key' (_K, _M)
+    'check_maps_is_key'/2 =
+      fun (_K, _M) ->
+        call 'maps':'is_key' (_K, _M)
+    'guard_is_map_key'/2 =
+      fun (_K, _M) ->
+        case _M of
+          <M> when call 'erlang':'is_map_key' (_K, M) -> 'present'
+          <_Other> when 'true' -> 'absent'
+        end
+    end
+    """
+
+    load_core_fixture!(core_mod, core_src)
+
+    ces = &ces_list/1
+    cps = &cps_list/1
+    ccs = &ccs_list/2
+    var = fn i -> {:ce_var, i} end
+    atom = fn s -> {:ce_atom, s} end
+
+    cmod =
+      {:c_mod, "muro_core_reg_is_map_key",
+       cfs_list([
+         {:c_fun, "check_is_map_key", 2,
+          {:ce_call, "erlang", "is_map_key", ces.([var.(1), var.(0)])}},
+         {:c_fun, "check_is_key", 2, {:ce_call, "erlang", "is_key", ces.([var.(1), var.(0)])}},
+         {:c_fun, "check_maps_is_key", 2, {:ce_call, "maps", "is_key", ces.([var.(1), var.(0)])}},
+         {:c_fun, "guard_is_map_key", 2,
+          {:ce_case, var.(0),
+           ccs.(
+             [
+               {:c_clause, cps.([:cp_var]),
+                {:ce_call, "erlang", "is_map_key", ces.([var.(2), var.(0)])}, atom.("present")},
+               {:c_clause, cps.([:cp_wild]), atom.("true"), atom.("absent")}
+             ],
+             :ccs_nil
+           )}}
+       ])}
+
+    ext = apply(kern_mod, :no_ext_bif, [])
+    two200 = Bitwise.bsl(1, 200)
+    sample_map = %{:a => 1, two200 => :big, {:k, 2} => :pair}
+
+    inputs = [
+      {:a, sample_map},
+      {:b, sample_map},
+      {two200, sample_map},
+      {two200 + 1, sample_map},
+      {{:k, 2}, sample_map},
+      {:a, %{}},
+      {:a, :not_a_map},
+      {:a, 42},
+      {:a, {1, 2}}
+    ]
+
+    for {k, m} <- inputs,
+        fname <- [
+          "check_is_map_key",
+          "check_is_key",
+          "check_maps_is_key",
+          "guard_is_map_key"
+        ] do
+      beam_out = run_beam(core_mod, String.to_atom(fname), [k, m])
+      enc_args = encode_list([k, m])
+
+      kern_out = decode_out(apply(kern_mod, :ceval_call, [32, ext, cmod, fname, 2, enc_args]))
+      sem_out = decode_out(apply(sem_mod, :sem_call, [32, cmod, fname, 2, enc_args]))
+
+      assert kern_out == beam_out,
+             "kernel mismatch on #{fname}(#{inspect(k)}, #{inspect(m)}): got #{inspect(kern_out)}, beam #{inspect(beam_out)}"
+
+      assert sem_out == beam_out,
+             "semantics mismatch on #{fname}(#{inspect(k)}, #{inspect(m)}): got #{inspect(sem_out)}, beam #{inspect(beam_out)}"
+    end
+
+    assert run_beam(core_mod, :check_is_key, [:a, sample_map]) == {:err, "undef"}
+    assert run_beam(core_mod, :check_is_map_key, [:a, sample_map]) == {:val, true}
+  end
+
+  test "regression: erlang:abs/1 returns badarg on non-integers matching live OTP",
+       %{kern_mod: kern_mod, sem_mod: sem_mod} do
+    core_mod = :muro_core_reg_abs
+
+    core_src = ~S"""
+    module 'muro_core_reg_abs' ['check_abs'/1, 'check_pos'/1, 'check_neg'/1]
+      attributes []
+    'check_abs'/1 =
+      fun (_X) ->
+        call 'erlang':'abs' (_X)
+    'check_pos'/1 =
+      fun (_X) ->
+        call 'erlang':'+' (_X)
+    'check_neg'/1 =
+      fun (_X) ->
+        call 'erlang':'-' (_X)
+    end
+    """
+
+    load_core_fixture!(core_mod, core_src)
+
+    ces = &ces_list/1
+    var = fn i -> {:ce_var, i} end
+
+    cmod =
+      {:c_mod, "muro_core_reg_abs",
+       cfs_list([
+         {:c_fun, "check_abs", 1, {:ce_call, "erlang", "abs", ces.([var.(0)])}},
+         {:c_fun, "check_pos", 1, {:ce_call, "erlang", "+", ces.([var.(0)])}},
+         {:c_fun, "check_neg", 1, {:ce_call, "erlang", "-", ces.([var.(0)])}}
+       ])}
+
+    ext = apply(kern_mod, :no_ext_bif, [])
+    two200 = Bitwise.bsl(1, 200)
+
+    inputs = [
+      0,
+      42,
+      -42,
+      -9_223_372_036_854_775_808,
+      9_223_372_036_854_775_807,
+      -two200,
+      two200,
+      :foo,
+      true,
+      [],
+      [1, 2],
+      {1, 2},
+      %{a: 1}
+    ]
+
+    for x <- inputs, fname <- ["check_abs", "check_pos", "check_neg"] do
+      beam_out = run_beam(core_mod, String.to_atom(fname), [x])
+      enc_args = encode_list([x])
+
+      kern_out = decode_out(apply(kern_mod, :ceval_call, [32, ext, cmod, fname, 1, enc_args]))
+      sem_out = decode_out(apply(sem_mod, :sem_call, [32, cmod, fname, 1, enc_args]))
+
+      assert kern_out == beam_out,
+             "kernel mismatch on #{fname}(#{inspect(x)}): got #{inspect(kern_out)}, beam #{inspect(beam_out)}"
+
+      assert sem_out == beam_out,
+             "semantics mismatch on #{fname}(#{inspect(x)}): got #{inspect(sem_out)}, beam #{inspect(beam_out)}"
+    end
+
+    assert run_beam(core_mod, :check_abs, [:foo]) == {:err, "badarg"}
+    assert run_beam(core_mod, :check_pos, [:foo]) == {:err, "badarith"}
+    assert run_beam(core_mod, :check_neg, [:foo]) == {:err, "badarith"}
+  end
+
+  test "regression: semantics.muro ext_lists supports lists:append/2 matching live OTP",
+       %{sem_mod: sem_mod} do
+    core_mod = :muro_core_reg_lists_append
+
+    core_src = ~S"""
+    module 'muro_core_reg_lists_append' ['append2'/2, 'append3_undef'/3]
+      attributes []
+    'append2'/2 =
+      fun (_A, _B) ->
+        call 'lists':'append' (_A, _B)
+    'append3_undef'/3 =
+      fun (_A, _B, _C) ->
+        call 'lists':'append' (_A, _B, _C)
+    end
+    """
+
+    load_core_fixture!(core_mod, core_src)
+
+    ces = &ces_list/1
+    var = fn i -> {:ce_var, i} end
+
+    cmod =
+      {:c_mod, "muro_core_reg_lists_append",
+       cfs_list([
+         {:c_fun, "append2", 2, {:ce_call, "lists", "append", ces.([var.(1), var.(0)])}},
+         {:c_fun, "append3_undef", 3,
+          {:ce_call, "lists", "append", ces.([var.(2), var.(1), var.(0)])}}
+       ])}
+
+    two200 = Bitwise.bsl(1, 200)
+
+    pairs = [
+      {[], []},
+      {[1], [2]},
+      {[1, 2], [3, 4, 5]},
+      {[two200, -1], [-(two200 * 3), 9]},
+      {[1, 2], :improper_tail},
+      {[], :atom_tail},
+      {:not_a_list, [2]},
+      {123, [2]},
+      {[1 | 2], [3]},
+      {%{a: 1}, []}
+    ]
+
+    for {a, b} <- pairs do
+      beam_out = run_beam(core_mod, :append2, [a, b])
+
+      sem_out =
+        decode_out(apply(sem_mod, :sem_call, [32, cmod, "append2", 2, encode_list([a, b])]))
+
+      assert sem_out == beam_out,
+             "lists:append/2 mismatch on (#{inspect(a)}, #{inspect(b)}): got #{inspect(sem_out)}, beam #{inspect(beam_out)}"
+    end
+
+    assert decode_out(
+             apply(sem_mod, :sem_call, [
+               32,
+               cmod,
+               "append3_undef",
+               3,
+               encode_list([[1], [2], [3]])
+             ])
+           ) ==
+             run_beam(core_mod, :append3_undef, [[1], [2], [3]])
+  end
+
+  test "regression: ce_values and ce_letn handle arities 0, 1, >= 2 and distinguish tuples from value sequences",
+       %{kern_mod: kern_mod, sem_mod: sem_mod} do
+    core_mod = :muro_core_reg_values
+
+    core_src = ~S"""
+    module 'muro_core_reg_values' ['let0_empty'/0,
+                                   'let0_from_case'/1,
+                                   'let1_val'/1,
+                                   'let1_tuple'/1,
+                                   'let2_vals'/2,
+                                   'let3_nested'/1,
+                                   'case0_empty'/0,
+                                   'case2_from_let'/1,
+                                   'seq_into_let2'/1]
+      attributes []
+    'let0_empty'/0 =
+      fun () ->
+        let <> = <> in 'ok'
+    'let0_from_case'/1 =
+      fun (_Tag) ->
+        let <> = case _Tag of
+                   <'a'> when 'true' -> <>
+                   <'b'> when 'true' -> <>
+                   <_Other> when 'true' ->
+                     primop 'match_fail' ({'case_clause', _Other})
+                 end
+        in 'done'
+    'let1_val'/1 =
+      fun (_A) ->
+        let <X> = <_A> in X
+    'let1_tuple'/1 =
+      fun (_A) ->
+        let <X> = {_A, 99} in X
+    'let2_vals'/2 =
+      fun (_X, _Y) ->
+        let <A, B> = <_X, _Y> in {B, A}
+    'let3_nested'/1 =
+      fun (_X) ->
+        let <A, B, C> =
+          let <Z> = _X in
+          <Z, call 'erlang':'+' (Z, 1), call 'erlang':'+' (Z, 2)>
+        in {A, B, C}
+    'case0_empty'/0 =
+      fun () ->
+        case <> of
+          <> when 'true' -> 'matched0'
+        end
+    'case2_from_let'/1 =
+      fun (_X) ->
+        case let <Z> = _X in <Z, call 'erlang':'*' (Z, 10)> of
+          <U, V> when 'true' -> call 'erlang':'+' (U, V)
+        end
+    'seq_into_let2'/1 =
+      fun (_X) ->
+        let <A, B> = do 'ignored' <_X, 5>
+        in call 'erlang':'-' (A, B)
+    end
+    """
+
+    load_core_fixture!(core_mod, core_src)
+
+    ces = &ces_list/1
+    cps = &cps_list/1
+    ccs = &ccs_list/2
+    var = fn i -> {:ce_var, i} end
+    atom = fn s -> {:ce_atom, s} end
+    int = fn n -> {:ce_int, encode_int(n)} end
+    call = fn m, f, args -> {:ce_call, m, f, ces.(args)} end
+
+    cmod =
+      {:c_mod, "muro_core_reg_values",
+       cfs_list([
+         {:c_fun, "let0_empty", 0, {:ce_letn, 0, {:ce_values, :ces_nil}, atom.("ok")}},
+         {:c_fun, "let0_from_case", 1,
+          {:ce_letn, 0,
+           {:ce_case, var.(0),
+            ccs.(
+              [
+                {:c_clause, cps.([{:cp_atom, "a"}]), atom.("true"), {:ce_values, :ces_nil}},
+                {:c_clause, cps.([{:cp_atom, "b"}]), atom.("true"), {:ce_values, :ces_nil}}
+              ],
+              {:ccs_fail, "case_clause"}
+            )}, atom.("done")}},
+         {:c_fun, "let1_val", 1, {:ce_letn, 1, {:ce_values, ces.([var.(0)])}, var.(0)}},
+         {:c_fun, "let1_tuple", 1,
+          {:ce_letn, 1, {:ce_tuple, ces.([var.(0), int.(99)])}, var.(0)}},
+         {:c_fun, "let2_vals", 2,
+          {:ce_letn, 2, {:ce_values, ces.([var.(1), var.(0)])},
+           {:ce_tuple, ces.([var.(0), var.(1)])}}},
+         {:c_fun, "let3_nested", 1,
+          {:ce_letn, 3,
+           {:ce_let, var.(0),
+            {:ce_values,
+             ces.([
+               var.(0),
+               call.("erlang", "+", [var.(0), int.(1)]),
+               call.("erlang", "+", [var.(0), int.(2)])
+             ])}}, {:ce_tuple, ces.([var.(2), var.(1), var.(0)])}}},
+         {:c_fun, "case0_empty", 0,
+          {:ce_case, {:ce_values, :ces_nil},
+           ccs.([{:c_clause, :cps_nil, atom.("true"), atom.("matched0")}], :ccs_nil)}},
+         {:c_fun, "case2_from_let", 1,
+          {:ce_case,
+           {:ce_let, var.(0),
+            {:ce_values, ces.([var.(0), call.("erlang", "*", [var.(0), int.(10)])])}},
+           ccs.(
+             [
+               {:c_clause, cps.([:cp_var, :cp_var]), atom.("true"),
+                call.("erlang", "+", [var.(1), var.(0)])}
+             ],
+             :ccs_nil
+           )}},
+         {:c_fun, "seq_into_let2", 1,
+          {:ce_letn, 2, {:ce_seq, atom.("ignored"), {:ce_values, ces.([var.(0), int.(5)])}},
+           call.("erlang", "-", [var.(1), var.(0)])}}
+       ])}
+
+    ext = apply(kern_mod, :no_ext_bif, [])
+    two200 = Bitwise.bsl(1, 200)
+
+    calls = [
+      {"let0_empty", 0, []},
+      {"let0_from_case", 1, [:a]},
+      {"let0_from_case", 1, [:b]},
+      {"let0_from_case", 1, [:c]},
+      {"let1_val", 1, [7]},
+      {"let1_val", 1, [{1, 2}]},
+      {"let1_val", 1, [two200]},
+      {"let1_tuple", 1, [two200]},
+      {"let2_vals", 2, [10, 20]},
+      {"let2_vals", 2, [two200, :tag]},
+      {"let3_nested", 1, [two200]},
+      {"case0_empty", 0, []},
+      {"case2_from_let", 1, [12]},
+      {"seq_into_let2", 1, [42]}
+    ]
+
+    for {fname, arity, args} <- calls do
+      beam_out = run_beam(core_mod, String.to_atom(fname), args)
+      enc_args = encode_list(args)
+
+      kern_out = decode_out(apply(kern_mod, :ceval_call, [64, ext, cmod, fname, arity, enc_args]))
+      sem_out = decode_out(apply(sem_mod, :sem_call, [64, cmod, fname, arity, enc_args]))
+
+      assert kern_out == beam_out,
+             "kernel mismatch on #{fname}/#{arity}(#{inspect(args)}): got #{inspect(kern_out)}, beam #{inspect(beam_out)}"
+
+      assert sem_out == beam_out,
+             "semantics mismatch on #{fname}/#{arity}(#{inspect(args)}): got #{inspect(sem_out)}, beam #{inspect(beam_out)}"
+    end
+
+    # Direct checks that value sequences and tuples are distinct outcomes in COut,
+    # and that arity mismatches fail with badmatch / case_clause rather than conflating.
+    empty_mod = {:c_mod, "empty", :cfs_nil}
+
+    assert apply(kern_mod, :ceval, [16, ext, empty_mod, {:ce_values, :ces_nil}, :cenv_nil]) ==
+             {:co_vals, :cmv_zero}
+
+    assert apply(kern_mod, :ceval, [16, ext, empty_mod, {:ce_values, ces.([int.(7)])}, :cenv_nil]) ==
+             {:co_val, {:cv_int, {:ci_pos, 7}}}
+
+    assert apply(kern_mod, :ceval, [
+             16,
+             ext,
+             empty_mod,
+             {:ce_values, ces.([int.(1), int.(2)])},
+             :cenv_nil
+           ]) ==
+             {:co_vals, {:cmv_two, {:cv_int, {:ci_pos, 1}}, {:cv_int, {:ci_pos, 2}}, :cvs_nil}}
+
+    assert apply(kern_mod, :ceval, [
+             16,
+             ext,
+             empty_mod,
+             {:ce_tuple, ces.([int.(1), int.(2)])},
+             :cenv_nil
+           ]) ==
+             {:co_val,
+              {:cv_tuple,
+               {:cv_cons, {:cv_int, {:ci_pos, 1}}, {:cv_cons, {:cv_int, {:ci_pos, 2}}, :cv_nil}}}}
+
+    for bad_expr <- [
+          {:ce_letn, 2, {:ce_tuple, ces.([int.(1), int.(2)])}, var.(0)},
+          {:ce_letn, 0, {:ce_tuple, :ces_nil}, atom.("ok")},
+          {:ce_letn, 0, :ce_nil, atom.("ok")},
+          {:ce_letn, 1, {:ce_values, ces.([int.(1), int.(2)])}, var.(0)},
+          {:ce_letn, 1, {:ce_values, :ces_nil}, var.(0)},
+          {:ce_letn, 2, {:ce_values, ces.([int.(1)])}, var.(0)},
+          {:ce_let, {:ce_values, ces.([int.(1), int.(2)])}, var.(0)},
+          {:ce_tuple, ces.([{:ce_values, ces.([int.(1), int.(2)])}, int.(3)])}
+        ] do
+      assert apply(kern_mod, :ceval, [16, ext, empty_mod, bad_expr, :cenv_nil]) ==
+               {:co_err, "badmatch"}
+    end
+
+    # A 2-tuple scrutinee does not match a 2-pattern clause <X, Y>, only a 1-pattern tuple clause <{X, Y}>.
+    assert apply(kern_mod, :ceval, [
+             16,
+             ext,
+             empty_mod,
+             {:ce_case, {:ce_tuple, ces.([int.(1), int.(2)])},
+              ccs.([{:c_clause, cps.([:cp_var, :cp_var]), atom.("true"), var.(0)}], :ccs_nil)},
+             :cenv_nil
+           ]) == {:co_err, "case_clause"}
+
+    # Empirical fuel sweep across 0..16 on multi-value outcomes alongside ceval_mono_vals.
+    mv_outcomes =
+      for fuel <- 0..16 do
+        apply(kern_mod, :ceval, [
+          fuel,
+          ext,
+          empty_mod,
+          {:ce_values, ces.([int.(1), int.(2), int.(3)])},
+          :cenv_nil
+        ])
+      end
+
+    mv_finished = Enum.reject(mv_outcomes, &(&1 == :co_fuel))
+    assert Enum.uniq(mv_finished) == [List.last(mv_outcomes)]
+  end
+
   defp run_beam(mod, fun, args) do
     {:val, apply(mod, fun, args)}
   rescue
@@ -285,13 +763,55 @@ defmodule Muro.CoreErlangTest do
     e in CaseClauseError ->
       _ = e
       {:err, "case_clause"}
+
+    e in ArgumentError ->
+      _ = e
+      {:err, "badarg"}
+
+    e in UndefinedFunctionError ->
+      _ = e
+      {:err, "undef"}
+
+    e in BadMapError ->
+      _ = e
+      {:err, "badmap"}
+
+    e in KeyError ->
+      _ = e
+      {:err, "badkey"}
   catch
     :error, :badmatch -> {:err, "badmatch"}
     :error, {:badmatch, _} -> {:err, "badmatch"}
     :error, :function_clause -> {:err, "function_clause"}
     :error, {:case_clause, _} -> {:err, "case_clause"}
     :error, :badarith -> {:err, "badarith"}
+    :error, :badarg -> {:err, "badarg"}
+    :error, :undef -> {:err, "undef"}
+    :error, {:badmap, _} -> {:err, "badmap"}
+    :error, {:badkey, _} -> {:err, "badkey"}
   end
+
+  defp load_core_fixture!(core_mod, core_src) do
+    {:ok, tokens, _} = :core_scan.string(String.to_charlist(core_src))
+    {:ok, cerl_mod} = :core_parse.parse(tokens)
+    assert {:ok, _} = :core_lint.module(cerl_mod)
+    {:ok, ^core_mod, beam_bin} = :compile.forms(cerl_mod, [:from_core, :binary, :return_errors])
+    {:module, ^core_mod} = :code.load_binary(core_mod, ~c"nofile", beam_bin)
+
+    on_exit(fn ->
+      :code.purge(core_mod)
+      :code.delete(core_mod)
+    end)
+  end
+
+  defp ces_list(list), do: List.foldr(list, :ces_nil, fn e, acc -> {:ces_cons, e, acc} end)
+  defp cps_list(list), do: List.foldr(list, :cps_nil, fn p, acc -> {:cps_cons, p, acc} end)
+
+  defp ccs_list(clauses, tail),
+    do: List.foldr(clauses, tail, fn cl, acc -> {:ccs_cons, cl, acc} end)
+
+  defp cfs_list(funs),
+    do: List.foldr(funs, :cfs_nil, fn fn_def, acc -> {:cfs_cons, fn_def, acc} end)
 
   defp encode_int(n) when is_integer(n) and n >= 0, do: {:ci_pos, n}
   defp encode_int(n) when is_integer(n) and n < 0, do: {:ci_neg1, -n - 1}
@@ -305,8 +825,18 @@ defmodule Muro.CoreErlangTest do
     {:cv_tuple, tup |> Tuple.to_list() |> encode_list()}
   end
 
+  defp encode_val(map) when is_map(map) do
+    entries =
+      map
+      |> Map.to_list()
+      |> Enum.sort_by(fn {k, _} -> k end)
+      |> List.foldr(:cv_nil, fn {k, v}, acc -> {:cv_kv, encode_val(k), encode_val(v), acc} end)
+
+    {:cv_map, entries}
+  end
+
   defp encode_list([]), do: :cv_nil
-  defp encode_list([h | t]), do: {:cv_cons, encode_val(h), encode_list(t)}
+  defp encode_list([h | t]), do: {:cv_cons, encode_val(h), encode_val(t)}
 
   defp decode_int({:ci_pos, n}), do: n
   defp decode_int({:ci_neg1, m}), do: -(m + 1)
@@ -316,11 +846,25 @@ defmodule Muro.CoreErlangTest do
   defp decode_val(:cv_nil), do: []
   defp decode_val({:cv_cons, h, t}), do: [decode_val(h) | decode_val(t)]
   defp decode_val({:cv_tuple, xs}), do: xs |> decode_spine() |> List.to_tuple()
+  defp decode_val({:cv_map, es}), do: decode_map_entries(es, %{})
+
+  defp decode_map_entries(:cv_nil, acc), do: acc
+
+  defp decode_map_entries({:cv_kv, k, v, rest}, acc),
+    do: decode_map_entries(rest, Map.put(acc, decode_val(k), decode_val(v)))
 
   defp decode_spine(:cv_nil), do: []
   defp decode_spine({:cv_cons, h, t}), do: [decode_val(h) | decode_spine(t)]
 
+  defp decode_cvals(:cvs_nil), do: []
+  defp decode_cvals({:cvs_cons, h, t}), do: [decode_val(h) | decode_cvals(t)]
+
   defp decode_out({:co_val, v}), do: {:val, decode_val(v)}
+  defp decode_out({:co_vals, :cmv_zero}), do: {:vals, []}
+
+  defp decode_out({:co_vals, {:cmv_two, v1, v2, rest}}),
+    do: {:vals, [decode_val(v1), decode_val(v2) | decode_cvals(rest)]}
+
   defp decode_out({:co_err, r}), do: {:err, r}
   defp decode_out(:co_fuel), do: :fuel
 

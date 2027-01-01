@@ -260,6 +260,12 @@ def ext_lists : run Π (+ fname : String) → Π (+ args : CVal) → CBifRes :=
               | cv_ref _ => cbr_err "undef"
               | cv_pid _ _ => cbr_err "undef"
               | cv_nil =>
+                (match strEq fname "append" motive (λ _ → CBifRes)
+                  | wtrue =>
+                    (match cval_list_append a b motive (λ _ → CBifRes)
+                      | cvo_none => cbr_err "badarg"
+                      | cvo_some res => cbr_val res)
+                  | wfalse =>
                 (match strEq fname "reverse" motive (λ _ → CBifRes)
                   | wtrue => run_runtime_bop o_lists_rev2 a b
                   | wfalse =>
@@ -271,7 +277,7 @@ def ext_lists : run Π (+ fname : String) → Π (+ args : CVal) → CBifRes :=
                   | wfalse =>
                 (match strEq fname "delete" motive (λ _ → CBifRes)
                   | wtrue => run_runtime_bop o_lists_delete a b
-                  | wfalse => cbr_err "undef"))))
+                  | wfalse => cbr_err "undef")))))
               | cv_cons _ _ => cbr_err "undef"
               | cv_tuple _ => cbr_err "undef"
               | cv_map _ => cbr_err "undef"
@@ -422,6 +428,17 @@ def sem_eval_mono_val : evidence
   λ (+ mod : CMod) → λ (+ e : CExpr) → λ (+ env : CEnv) →
   λ (+ v : CVal) → λ (hv : {sem_eval f1 mod e env ≡ co_val v : COut}) →
     ceval_mono_val f1 f2 hle beam_ext_bif mod e env v hv
+
+def sem_eval_mono_vals : evidence
+  Π (+ f1 : Nat) → Π (+ f2 : Nat) → Π (hle : Le f1 f2) →
+  Π (+ mod : CMod) → Π (+ e : CExpr) → Π (+ env : CEnv) →
+  Π (+ mv : CMultiVals) →
+  Π (hmv : {sem_eval f1 mod e env ≡ co_vals mv : COut}) →
+  {sem_eval f2 mod e env ≡ co_vals mv : COut} :=
+  λ (+ f1 : Nat) → λ (+ f2 : Nat) → λ (hle : Le f1 f2) →
+  λ (+ mod : CMod) → λ (+ e : CExpr) → λ (+ env : CEnv) →
+  λ (+ mv : CMultiVals) → λ (hmv : {sem_eval f1 mod e env ≡ co_vals mv : COut}) →
+    ceval_mono_vals f1 f2 hle beam_ext_bif mod e env mv hmv
 
 def sem_eval_mono_err : evidence
   Π (+ f1 : Nat) → Π (+ f2 : Nat) → Π (hle : Le f1 f2) →
@@ -596,6 +613,7 @@ def init_done : run Π (+ out : COut) → GStep :=
               | wtrue => g_noreply st box_empty
               | wfalse => g_err "bad_return")
           | two_bad msg => g_err msg)
+      | co_vals _ => g_err "bad_return"
       | co_err msg => g_err msg
       | co_fuel => g_fuel
 
@@ -609,6 +627,7 @@ def call_done : run Π (+ rest : Mail) → Π (+ out : COut) → GStep :=
               | wtrue => g_reply reply st rest
               | wfalse => g_err "bad_return")
           | three_bad msg => g_err msg)
+      | co_vals _ => g_err "bad_return"
       | co_err msg => g_err msg
       | co_fuel => g_fuel
 
@@ -622,6 +641,7 @@ def cast_done : run Π (+ rest : Mail) → Π (+ out : COut) → GStep :=
               | wtrue => g_noreply st rest
               | wfalse => g_err "bad_return")
           | two_bad msg => g_err msg)
+      | co_vals _ => g_err "bad_return"
       | co_err msg => g_err msg
       | co_fuel => g_fuel
 
@@ -678,6 +698,7 @@ def init_done_not_fuel : evidence
   λ (+ out : COut) →
     match out motive (λ z → Π (h : NotGFuel (init_done z)) → NotFuel z)
       | co_val v => λ (_h : NotGFuel (init_done (co_val v))) → tt
+      | co_vals _ => λ (_h : Unit) → tt
       | co_err _ => λ (_h : Unit) → tt
       | co_fuel => λ (h : Empty) → h
 
@@ -688,6 +709,7 @@ def call_done_not_fuel : evidence
   λ (+ rest : Mail) → λ (+ out : COut) →
     match out motive (λ z → Π (h : NotGFuel (call_done rest z)) → NotFuel z)
       | co_val v => λ (_h : NotGFuel (call_done rest (co_val v))) → tt
+      | co_vals _ => λ (_h : Unit) → tt
       | co_err _ => λ (_h : Unit) → tt
       | co_fuel => λ (h : Empty) → h
 
@@ -698,6 +720,7 @@ def cast_done_not_fuel : evidence
   λ (+ rest : Mail) → λ (+ out : COut) →
     match out motive (λ z → Π (h : NotGFuel (cast_done rest z)) → NotFuel z)
       | co_val v => λ (_h : NotGFuel (cast_done rest (co_val v))) → tt
+      | co_vals _ => λ (_h : Unit) → tt
       | co_err _ => λ (_h : Unit) → tt
       | co_fuel => λ (h : Empty) → h
 
@@ -1050,3 +1073,57 @@ def ex_enum_sum_ok : evidence
 
 def ex_badstruct_ok : evidence
   {sem_eval ex_fuel m_end (ce_fail "badstruct") cenv_nil ≡ co_err "badstruct" : COut} := refl
+
+def ex_lists_append_ok : evidence
+  {sem_eval ex_fuel m_end
+     (c_call2 "lists" "append"
+       (ce_cons (ce_int (ci_pos 1)) (ce_cons (ce_int (ci_pos k_two200)) ce_nil))
+       (ce_cons (ce_int (ci_pos 2)) ce_nil))
+     cenv_nil
+   ≡ co_val (cv_cons (cv_int (ci_pos 1))
+       (cv_cons (cv_int (ci_pos k_two200))
+         (cv_cons (cv_int (ci_pos 2)) cv_nil))) : COut} := refl
+
+def ex_lists_append_badarg_ok : evidence
+  {sem_eval ex_fuel m_end
+     (c_call2 "lists" "append" (ce_atom "not_list") (ce_cons (ce_int (ci_pos 2)) ce_nil))
+     cenv_nil
+   ≡ co_err "badarg" : COut} := refl
+
+def ex_is_map_key_ok : evidence
+  {sem_eval ex_fuel m_end
+     (c_call2 "erlang" "is_map_key"
+       (ce_atom "k")
+       (c_call3 "maps" "put" (ce_atom "k") (ce_int (ci_pos 7)) ce_map_empty))
+     cenv_nil
+   ≡ co_val (cv_atom "true") : COut} := refl
+
+def ex_erlang_is_key_undef_ok : evidence
+  {sem_eval ex_fuel m_end
+     (c_call2 "erlang" "is_key"
+       (ce_atom "k")
+       (c_call3 "maps" "put" (ce_atom "k") (ce_int (ci_pos 7)) ce_map_empty))
+     cenv_nil
+   ≡ co_err "undef" : COut} := refl
+
+def ex_abs_badarg_ok : evidence
+  {sem_eval ex_fuel m_end (c_call1 "erlang" "abs" (ce_atom "foo")) cenv_nil
+   ≡ co_err "badarg" : COut} := refl
+
+def ex_letn_0_ok : evidence
+  {sem_eval ex_fuel m_end (ce_letn 0 (ce_values ces_nil) (ce_atom "ok")) cenv_nil
+   ≡ co_val (cv_atom "ok") : COut} := refl
+
+def ex_letn_1_ok : evidence
+  {sem_eval ex_fuel m_end
+     (ce_letn 1 (ce_values (ces_cons (ce_int (ci_pos 7)) ces_nil)) (ce_var 0))
+     cenv_nil
+   ≡ co_val (cv_int (ci_pos 7)) : COut} := refl
+
+def ex_letn_2_tuple_err_ok : evidence
+  {sem_eval ex_fuel m_end
+     (ce_letn 2
+       (ce_tuple (ces_cons (ce_int (ci_pos 1)) (ces_cons (ce_int (ci_pos 2)) ces_nil)))
+       (ce_var 0))
+     cenv_nil
+   ≡ co_err "badmatch" : COut} := refl
