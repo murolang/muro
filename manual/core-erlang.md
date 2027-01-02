@@ -2,14 +2,15 @@
 title: Core Erlang semantics
 slug: core-erlang
 order: 39
-summary: Sequential Core Erlang kernel book with separate syntax categories, arbitrary-precision integers, formally proved fuel monotonicity, and the layered BEAM lowering semantics.
+summary: Sequential Core Erlang kernel book, proof-by-reflection validation library for --backend core --validate, sidecar certificates, and layered BEAM lowering semantics.
 ---
 
 # Core Erlang semantics
 
-`core-erlang/` holds a standalone sequential Core Erlang kernel and the layered semantics of the Core Erlang subset that [BEAM lowering](beam.md) accepts. `mix muro.check core-erlang/kernel.muro` checks the sequential kernel on its own, and `mix muro.check core-erlang/book.muro` checks the kernel together with the lowering fragment and the layered `gen_server` semantics. The books are:
+`core-erlang/` holds the standalone sequential Core Erlang kernel, the proof-by-reflection validation library used by `muro emit --backend core --validate`, and the layered semantics of the Core Erlang subset that [BEAM lowering](beam.md) accepts. `mix muro.check core-erlang/kernel.muro core-erlang/validate.muro` checks the sequential kernel and the emitter validation library, and `mix muro.check core-erlang/book.muro` checks the kernel together with the lowering fragment and the layered `gen_server` semantics. The books are:
 
-- `core-erlang/kernel.muro` imports `std:ord.muro` and `std:word.muro` (with no dependency on `lib/muro/beam/runtime.muro`), defines canonical arbitrary-precision signed integers (`CInt`), separate syntax categories for expressions, patterns, clauses, functions, and modules, error-free runtime values (`CVal`), evaluation outcomes (`COut`), the fuel-bounded evaluator (`ceval`, `pmatch`, `try_clauses`, `ceval_call`), core `:erlang` and `:maps` BIFs, an extension point `ExtBif`, and formally proved target fuel monotonicity (`ceval_mono`) and determinism (`ceval_agree`).
+- `core-erlang/kernel.muro` (also embedded as `import "core-erlang:kernel.muro"`) imports `std:ord.muro` and `std:word.muro` (with no dependency on `lib/muro/beam/runtime.muro`), defines canonical arbitrary-precision signed integers (`CInt`), separate syntax categories for expressions, patterns, clauses, functions, and modules, error-free runtime values (`CVal`), evaluation outcomes (`COut`), the fuel-bounded evaluator (`ceval`, `pmatch`, `try_clauses`, `ceval_call`), core `:erlang` and `:maps` BIFs, an extension point `ExtBif`, and formally proved target fuel monotonicity (`ceval_mono`) and determinism (`ceval_agree`).
+- `core-erlang/validate.muro` (embedded as `import "core-erlang:validate.muro"`) imports `kernel.muro`, defines the first-order `Muro.IR` semantics (`DataEnv`, `IRLay`, `IRVal`, `IROut`, `IRTerm`, `IRFun`, `IRProg`, `ir_eval`, `ir_eval_call`), the typed cross-language value relation `ValRel`, the boolean call-cone validator (`check_fun_sim`, `check_fun_sim_assuming`), and the formally proved soundness theorems (`check_fun_sim_sound`, `check_fun_sim_assuming_sound`, `FunCorrect`, `FunCorrectAssuming`, `CallObsEq`) discharged by generated `<stem>.core.cert.muro` sidecar certificates.
 - `core-erlang/value.muro` imports `lib/muro/beam/runtime.muro` and defines `BVal` environments (`Env`, `env_get`) for the pure lowering fragment.
 - `core-erlang/fragment.muro` is the pure expression fragment and the formally proved lowering agreement `lower_agrees`.
 - `core-erlang/semantics.muro` layers the BEAM lowering runtime BIF allowlist (`Elixir.Map`, `:lists`, `Elixir.Enum` via `beam_ext_bif : ExtBif`) and single-mailbox `gen_server` steps (`gs_init`, `gs_step`, `post`, `gs_cont`) directly on top of `core-erlang/kernel.muro`, sharing one AST and one evaluator.
@@ -49,7 +50,7 @@ Because expressions, patterns, clauses, functions, and modules are distinct type
 
 ## What is formally proved
 
-All evidence definitions in `core-erlang/kernel.muro`, `core-erlang/fragment.muro`, and `core-erlang/semantics.muro` check with zero axioms and zero holes:
+All evidence definitions in `core-erlang/kernel.muro`, `core-erlang/validate.muro`, `core-erlang/fragment.muro`, and `core-erlang/semantics.muro` check with zero axioms and zero holes at default `--fuel 2000`:
 
 1. **Target fuel monotonicity and determinism (`core-erlang/kernel.muro`):**
    - `ceval_mono` formally proves that any evaluation outcome other than `co_fuel` (`NotFuel (ceval f1 ext mod e env)`) is preserved at every larger fuel bound `f2` (`Le f1 f2`), universally quantified over every external BIF table `ext : ExtBif`, module `mod : CMod`, expression `e : CExpr`, and environment `env : CEnv`:
@@ -73,9 +74,63 @@ All evidence definitions in `core-erlang/kernel.muro`, `core-erlang/fragment.mur
 4. **Pure-fragment lowering agreement (`core-erlang/fragment.muro`):**
    - `lower_agrees` formally proves `{seval e env ≡ sinterp (slower e) env : BVal}` across `SExpr` (literals, variables, cons, tuples, empty map, one-variable `let`, `seq`, guard `try`, and the unary, binary, and ternary BIF allowlist) via `bind_cong`.
 
+5. **Validated `Muro.IR` to Core Erlang compilation (`core-erlang/validate.muro`):**
+   - `ir_eval_mono`, `ir_eval_agree`, `ir_eval_call_mono`, and `ir_eval_call_agree` formally prove source fuel monotonicity and fuel-independent determinism for the first-order `Muro.IR` evaluator (`ir_eval`, `ir_eval_call`).
+   - `ValRel` relates first-order `IRVal` values to Core Erlang `CVal` values across `Nat` (`cv_int (ci_pos n)` at arbitrary precision), `Unit` (`cv_atom "tt"`), `WBool` (`cv_atom "true"` and `cv_atom "false"`), `Empty` (`Empty`, uninhabited), pairs (`cv_tuple [a, b]`), `Opt` (`cv_atom "none"` and `cv_tuple [cv_atom "some", v]`), nullary data constructors and `Atom` literals (`cv_atom tag`), and `n`-ary data constructors (`cv_tuple [cv_atom tag, f_1, ..., f_n]` with erased fields omitted). `BothOutRel` relates `iro_val iv` only to `co_val cv` under `ValRel`; a Core Erlang runtime error `co_err _` is never related to an `IRVal`.
+   - `nat_prim_sim_at` and `nat_prim_sim_all` formally prove forward and backward simulation under `ValRel` for all nine pinned `Nat` primitives (`pred`, `plus`, `max`, `min`, `minus`, `compare`, `times`, `quot`, and `rem`, including the zero-divisor guard returning `0` on `quot` and `rem`). `ctx_has_empty_sound` formally proves `Abort` (`matchEmpty`) unreachable under any `EnvRel`-valid environment containing an `irl_empty` binding.
+   - `CallObsEq` stacks six observational equivalence properties over all external assumption tables `ext` satisfying `AssumedValid` and all type-parameter instantiations and `ValRel`-related argument lists:
+     - `SimFwd`: every terminating `ir_eval_call` run simulates in `ceval_call` at an explicit target fuel `f_ce` with `BothOutRel` (`co_val cv` satisfying `ValRel`).
+     - `SimTargetMono`: target fuel monotonicity via `ceval_call_mono`.
+     - `SimFwdAnyFinish`: every finishing target fuel bound agrees under `BothOutRel`.
+     - `SimNoSpurious`: backward soundness, formally proving that any non-`co_fuel` Core Erlang call outcome corresponds to a finishing `ir_eval_call` outcome related by `BothOutRel` (ruling out spurious target values and spurious runtime errors).
+     - `SimNoRuntimeErr`: `ceval_call` never returns `co_err reason` at any fuel bound on `ValRel`-related arguments.
+     - `SimDivergenceEq`: co-termination and co-divergence (`ir_eval_call` returns `iro_fuel` at every source fuel if and only if `ceval_call` returns `co_fuel` at every target fuel).
+   - Implication lemmas `fwd_and_mono_imply_any_finish`, `no_spurious_and_fwd_imply_no_err`, `fwd_and_no_spurious_imply_divergence_eq`, and `pack_call_obs_eq` formally prove the logical relationships among the stacked properties while retaining all six projections in `CallObsEq`.
+   - `check_fun_sim_sound` (`ValidCone d ir_p ce_m fname hint -> FunCorrect d ir_p ce_m fname`) and `check_fun_sim_assuming_sound` (`ValidConeAssuming d ir_p ce_m assumed fname hint -> FunCorrectAssuming d ir_p ce_m assumed fname`) formally prove observational equivalence by reflection, and `assuming_nil_implies_fun_correct` connects `FunCorrectAssuming` at `sl_nil` to unconditional `FunCorrect`. Because `String` in Muro is a primitive type without an axiom-free open string-equality reflection eliminator, `ValidCone` and `ValidConeAssuming` pair the boolean simulation and module uniqueness passes (`check_cmod_unique`, `check_cone_hints`, `check_data_env`) with `ConeSpec` reconstruction equality (`{cone_lhs ... ≡ cone_rhs ... : ConeSpec}`), which `muro check` discharges by `refl` in each certificate with zero axioms, and `valid_cone_implies_check` and `valid_cone_implies_cmod_unique` formally prove `ValidCone` implies `{check_fun_sim d ir_p fname hint ≡ wtrue : WBool}` and `{check_cmod_unique ce_m ≡ wtrue : WBool}`. `unique_cmod_idx_lookup` and `first_and_last_some_imply_lookup_eq` formally prove that in any `CMod` satisfying `check_cmod_unique`, every `{name, arity}` signature is unique and first-definition kernel lookup (`lookup_fun`) agrees with BEAM last-definition lookup (`lookup_fun_last`).
+
+## Core Erlang backend and certificates
+
+`muro emit <book.muro> --backend core [--module NAME]` emits sequential Core Erlang (`<stem>.core`) directly from `Muro.IR`, without going through Elixir source or `elixirc`. OTP compiles `<stem>.core` to `<stem>.beam` with `erlc +from_core` or `:compile.file(path, [:from_core])`. `--module NAME` overrides the Core Erlang module atom (defaulting to `<stem>`); the output file name stays `<stem>.core`.
+
+Adding `--validate` runs the same emitter (never producing a second version of the `.core` file), classifies every `run` and `run internal` definition deterministically before validation, generates and checks the erasable sidecar certificate `<stem>.core.cert.muro` in memory, writes `<stem>.core` and `<stem>.core.cert.muro` only if every in-scope function validates, and prints per-function coverage lines on standard error:
+
+```
+muro emit examples/half_ok.muro --backend core --validate
+```
+
+### Coverage states and Milestone 1 scope
+
+`Muro.Emit.Core.Scope` classifies each `run` and `run internal` definition deterministically before validation runs and reports one of three states in book order:
+
+- `validated`: the function and every transitive callee in its call cone belong to the Milestone 1 validated fragment, and `<stem>.core.cert.muro` proves unconditional `FunCorrect`.
+- `validated_conditional (depends on tested_only: <callees>)`: the function itself belongs to the Milestone 1 validated fragment, and its call cone reaches one or more `tested_only` boundary functions whose parameter and return types lie in scope; `<stem>.core.cert.muro` proves `FunCorrectAssuming` naming those `tested_only` callees in book order.
+- `tested_only (core:scope: run <name>: <detail>)`: the function uses a construct outside Milestone 1 scope and is emitted without a theorem.
+
+Milestone 1 validates first-order `run` and `run internal` definitions over `Nat`, `Unit`, `Empty`, `Atom` (when the book contains at least one atom literal), `WBool`, pairs, `Opt`, and non-indexed first-order `data` (including polymorphic data and erased constructor fields), with `let`, pair `let`, `match`, calls including recursive and mutually recursive calls, `Abort` (`matchEmpty`), and the nine pinned `Nat` primitives. Closures, streams, machine words (`U8`, `U32`, `U64`, `I64`), `String`, `Bytes`, `Slice`, `Buf`, `F32`, tensors, indexed `data`, and dependent or higher-kinded layouts are classified `tested_only` before validation.
+
+Validation fails closed on in-scope runs: if any `validated` or `validated_conditional` function fails hint construction, reflection checking, or boundary verification, `muro emit --backend core --validate` exits non-zero and writes neither `<stem>.core` nor `<stem>.core.cert.muro`. An in-scope failure is treated as an emitter bug and is never downgraded to `tested_only`.
+
+### Sidecar certificate format and verification
+
+`<stem>.core.cert.muro` is a normal `.muro` book that can be checked directly by `muro check <stem>.core.cert.muro` at default `--fuel 2000`, and deleted before deployment with zero runtime effect:
+
+- A `-- muro-cert/v1` header records the Muro version, relative `source` and `target` labels, `source-sha256`, transitive `book-sha256`, `target-sha256`, `backend: core`, and one `-- coverage:` line per function.
+- The book begins with a single `import "core-erlang:validate.muro"` declaration, followed by the quoted data declarations (`cert_data : run DataEnv`), the quoted IR program (`cert_ir : run IRProg`, with `tested_only` runs represented as `irt_ext` boundaries), the parsed Core Erlang module (`cert_ce : run CMod`), and for each `validated` or `validated_conditional` run `<name>` at index `<idx>`: an untrusted reflection hint `hint_<idx>_<name> : run CertHint` and an evidence theorem `valid_<idx>_<name>` of type `FunCorrect cert_data cert_ir cert_ce "<name>"` (or `FunCorrectAssuming cert_data cert_ir cert_ce <callees> "<name>"`) proved by `check_fun_sim_sound ... refl` (or `check_fun_sim_assuming_sound ... refl`).
+
+To verify both the proof and the trusted source-to-target boundary against spoofing or tampering, run:
+
+```
+muro check --certificate path/to/book.muro path/to/book.core path/to/book.core.cert.muro
+```
+
+`muro check --certificate` (`Muro.verify_certificate/4`) verifies `source-sha256`, transitive `book-sha256`, `target-sha256`, and every `-- coverage:` header line against recomputed `Scope` coverage, confirms that `import "core-erlang:validate.muro"` is the sole leading import, rejects any axiom, `?` hole, data declaration, or shadowed validation identifier, re-elaborates `<book.muro>` and re-parses `<target.core>` via OTP `:core_scan`, `:core_parse`, and `:core_lint` (`Muro.Emit.Core.Parser`, rejecting duplicate `{name, arity}` definitions, duplicate parameter/let/pattern binders, and missing or extra module exports) to check exact structural AST equality with `cert_data`, `cert_ir`, and `cert_ce`, checks that every `validated` and `validated_conditional` run has its exact `FunCorrect` or `FunCorrectAssuming` evidence declaration, and checks the certificate book with `Muro.Check` confirming zero axiom dependencies.
+
+In `muro.exs` and `muro.toml`, set `kind: :core` (`backend = "core"`) on a `.core` target, with optional `validate: true` (`validate = true`) to commit and verify both `<target>.core` and `<target>.core.cert.muro` under `muro gen` and `muro gen --check` (including `muro gen --check --skip-check`).
+
 ## What is not formally proved
 
-- The correspondence between `core-erlang/kernel.muro` or `core-erlang/semantics.muro`, the Elixir lowering `Muro.Beam.Lower`, the ELTE Core Erlang Formalization, and live BEAM execution is not formally proved. ExUnit differential tests compile Core Erlang modules with OTP `:from_core` and compare live BEAM execution against the emitted `core-erlang/kernel.muro` evaluator across expressions, patterns, maps, guards, mutual recursion, and `2^200` integers.
+- For `muro emit --backend core --validate`, the simulation proof in `core-erlang/validate.muro` covers the transition from quoted first-order `Muro.IR` (`ir_eval_call`) to quoted sequential Core Erlang (`ceval_call` in `core-erlang/kernel.muro`) under `ValRel`. What remains trusted around that proof is the Muro checker (`lib/muro/check.ex`), `Muro.IR.elaborate/2` outside the fragments formally proved in `agda/Muro/IR/Soundness*.agda`, the certificate boundary adapter (`Muro.Emit.Core.Cert` re-quoting `DataEnv` and `IRProg`, `Muro.Emit.Core.Parser` translating OTP `:core_scan`/`:core_parse` `:cerl` trees to de Bruijn `CMod`, and SHA-256 checks), and OTP's `:from_core` compiler plus the BEAM/ERTS runtime. Runs classified `tested_only` remain differential-tested rather than formally proved.
+- The correspondence between `core-erlang/kernel.muro` or `core-erlang/semantics.muro`, the Elixir lowering `Muro.Beam.Lower`, the ELTE Core Erlang Formalization, and live BEAM execution is not formally proved. ExUnit differential tests compile Core Erlang modules with OTP `:from_core` and compare live BEAM execution against `Muro.IR.Eval`, `Muro.Check.normalize/3`, and the emitted `core-erlang/kernel.muro` evaluator across expressions, patterns, maps, guards, mutual recursion, division by zero, and `2^200` integers.
 - In `core-erlang/semantics.muro`, core `:erlang`, `:maps`, `Elixir.Map`, and `:lists.append/2` BIFs execute directly on `CVal` at arbitrary precision, and the remaining external `:lists` and `Elixir.Enum` calls bridge canonically between `CInt` and `lib/muro/beam/runtime.muro`'s arbitrary-precision `BInt` via `cval_to_bval` (`bint_cint_roundtrip`), so all integer operations run at arbitrary precision without 64-bit overflow.
 - Higher-order `:lists` and `Elixir.Enum` calls, `receive`, `letrec`, closures (`fun`), binaries, and full expression `try`/`catch` remain outside `ceval`. The multi-client BFS schedule explorer remains Elixir model checking (`Muro.Beam.Explorer`, `Muro.Beam.World`).
 
@@ -92,7 +147,7 @@ All evidence definitions in `core-erlang/kernel.muro`, `core-erlang/fragment.mur
 ## Check
 
 ```
-mix muro.check core-erlang/kernel.muro core-erlang/book.muro
+mix muro.check core-erlang/kernel.muro core-erlang/validate.muro core-erlang/book.muro
 ```
 
 Success prints `All terms check. Design rule: evidence never becomes a run.` for each book.

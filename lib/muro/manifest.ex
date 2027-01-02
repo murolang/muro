@@ -111,7 +111,7 @@ defmodule Muro.Manifest do
 
   @keys [:backend, :fuel, :modules, :muro, :muro_deps, :refused]
   @refused_keys [:against, :book, :breaks]
-  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime, :checker, :namespace]
+  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime, :checker, :namespace, :validate]
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
   @hex_name ~r/\A[a-z][a-z0-9_-]*\z/
   @git_opts [:ref, :root, :tag]
@@ -752,6 +752,7 @@ defmodule Muro.Manifest do
       {:ok, backend}
       when backend in [
              :elixir,
+             :core,
              :c,
              :rust,
              :rust_runtime,
@@ -780,7 +781,7 @@ defmodule Muro.Manifest do
         {nil,
          errors ++
            [
-             "manifest backend: must be elixir, c, rust, rust-runtime, rattle, rattle-runtime, zig, asm, otp, js, python, go, v, cobol, mbi, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, or mermaid, got: #{inspect(backend)}"
+             "manifest backend: must be elixir, core, c, rust, rust-runtime, rattle, rattle-runtime, zig, asm, otp, js, python, go, v, cobol, mbi, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, or mermaid, got: #{inspect(backend)}"
            ]}
     end
   end
@@ -1047,6 +1048,7 @@ defmodule Muro.Manifest do
       take_checker(opts, kind, kind_errors == [], target_rel, index, root)
 
     {namespace, namespace_errors} = take_namespace(opts, kind, kind_errors == [], index)
+    {validate, validate_errors} = take_validate(opts, kind, kind_errors == [], index)
 
     ext_errors =
       if is_binary(target_rel) and kind_errors == [] do
@@ -1063,11 +1065,12 @@ defmodule Muro.Manifest do
         kind_errors ++
         impl_errors ++
         import_errors ++
-        c_prefix_errors ++ runtime_errors ++ checker_errors ++ namespace_errors ++ ext_errors
+        c_prefix_errors ++
+        runtime_errors ++ checker_errors ++ namespace_errors ++ validate_errors ++ ext_errors
 
     entry =
       if book_rel && target_rel && errors == [] do
-        %{
+        base_entry = %{
           book: book_rel,
           module: module,
           target: target_rel,
@@ -1079,6 +1082,8 @@ defmodule Muro.Manifest do
           checker: checker,
           namespace: namespace
         }
+
+        if validate, do: Map.put(base_entry, :validate, true), else: base_entry
       end
 
     {entry, errors, seen}
@@ -1123,6 +1128,7 @@ defmodule Muro.Manifest do
       {:ok, kind}
       when kind in [
              :elixir,
+             :core,
              :exunit,
              :pytest,
              :rust_test,
@@ -1485,8 +1491,31 @@ defmodule Muro.Manifest do
 
   defp namespace_value_error(errors, _value, _kind, _kind_ok?, _index), do: errors
 
+  defp take_validate(opts, kind, kind_ok?, index) do
+    case Keyword.fetch(opts, :validate) do
+      :error ->
+        {false, []}
+
+      {:ok, value} ->
+        errors =
+          cond do
+            kind_ok? and kind != :core ->
+              ["modules entry #{index}: validate: is only valid for kind: :core"]
+
+            not is_boolean(value) ->
+              ["modules entry #{index}: validate: must be a boolean, got: #{inspect(value)}"]
+
+            true ->
+              []
+          end
+
+        if errors == [], do: {value, []}, else: {false, errors}
+    end
+  end
+
   defp validate_module(nil, _index, kind)
        when kind in [
+              :core,
               :c,
               :rust,
               :rust_runtime,
@@ -1517,6 +1546,16 @@ defmodule Muro.Manifest do
     ]
   end
 
+  defp validate_module(module, index, :core) when not is_nil(module) do
+    case Muro.Emit.Core.check_module_name(module) do
+      :ok ->
+        []
+
+      {:error, reason} ->
+        ["modules entry #{index}: #{reason}"]
+    end
+  end
+
   defp validate_module(module, index, _kind) do
     if alias_atom?(module) do
       []
@@ -1525,6 +1564,7 @@ defmodule Muro.Manifest do
     end
   end
 
+  defp extension_errors(:core, rel, index), do: extension_errors(rel, ".core", :core, index)
   defp extension_errors(:c, rel, index), do: extension_errors(rel, ".c", :c, index)
   defp extension_errors(:rust, rel, index), do: extension_errors(rel, ".rs", :rust, index)
 
@@ -1611,6 +1651,12 @@ defmodule Muro.Manifest do
   # the `.h` beside a C target.
   defp reserve_header(%{kind: :pytest, checker: rel}, index, root, seen) when is_binary(rel) do
     {_rel, errors, seen} = validate_target(rel, index, root, seen)
+    {seen, errors}
+  end
+
+  defp reserve_header(%{kind: :core, validate: true, target: rel}, index, root, seen) do
+    cert = rel <> ".cert.muro"
+    {_cert, errors, seen} = validate_target(cert, index, root, seen)
     {seen, errors}
   end
 

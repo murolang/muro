@@ -83,7 +83,8 @@ Users still only run Mix. If you are doing Job A, you are not doing Job B.
 manual/                 this book (muro-lang.dev). Not ExDoc.
 examples/*.muro         programs
 examples/cshrl/         CSHRL: lib/ on params, envs/ supply them
-core-erlang/            Sequential Core Erlang kernel (ceval_mono), layered semantics, and lower_agrees
+core-erlang/            Sequential Core Erlang kernel (ceval_mono), validation library (validate.muro, check_fun_sim_sound), layered semantics, and lower_agrees
+lib/muro/core_erlang.ex compile-time embedded `core-erlang:kernel.muro` and `core-erlang:validate.muro` sources
 lib/muro/parser.ex      .muro → named FOAS
 lib/muro/quotient.ex    surface `quotient` desugaring (Form A `Carrier / Rel` and Form B `Type where ...`) into `Quot` + `evidence` combinators
 lib/muro/ast.ex         named FOAS, to_db
@@ -109,6 +110,10 @@ lib/muro/std.ex         the ordinary library, embedded at compile time
 lib/muro/std/*.muro     bool, classical, ct, gpu, kernel, le, list, maybe, ord, path, pq, real-class, real-comp, suc_bin, word
 lib/muro/axiom.ex       declared axioms; lines for definitions the entry file reaches; a run that reaches one is refused
 lib/muro/emit.ex        run → Elixir source
+lib/muro/emit/core.ex   direct `Muro.IR` to sequential Core Erlang `<stem>.core` for OTP `:from_core` (`--backend core`, `kind: :core`); `--validate` adds `<stem>.core.cert.muro`
+lib/muro/emit/core/scope.ex deterministic pre-validation Milestone 1 scope check (`core:scope: run <name>: <detail>`) and three-state coverage (`validated`, `validated_conditional`, `tested_only`)
+lib/muro/emit/core/parser.ex OTP `:core_scan` / `:core_parse` `:cerl` to de Bruijn `CMod` translator for certificate generation and anti-spoofing verification
+lib/muro/emit/core/cert.ex `<target>.cert.muro` generator (`muro-cert/v1`), untrusted reflection hint builder, and trusted anti-spoofing audit (`muro check --certificate`)
 lib/muro/emit/quotient_raw.ex per-backend post-erasure pruning of unreachable Form B `quotient_raw` carriers
 lib/muro/repr.ex        a repr: check the host shape and emit decode/1, decode/2, and encode/2. Not a kernel term.
 lib/muro/emit/equations.ex closed equations shared by the ExUnit, pytest, Rust test, C# test, and F# test suites
@@ -251,7 +256,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.65`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.68`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -264,7 +269,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.29.65.ez
+mix archive.install muro-0.29.68.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -367,7 +372,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.29.65
+Muro v0.29.68
 All terms check. Design rule: evidence never becomes a run.
 ```
 
@@ -465,6 +470,7 @@ muro check --fuel 20000 path.muro
 muro check --fuel 20000 a.muro b.muro
 muro check --expect-refused NAME path.muro
 muro check --expect-refused NAME --against main.muro path.muro
+muro check --certificate path.muro path.core path.core.cert.muro
 muro check --json path.muro
 muro check --json --fuel 1 path.muro
 muro check --max-states 2000000 path.muro
@@ -521,6 +527,7 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [GPU](https://muro-lang.dev/docs/
 `muro emit path.muro` prints Elixir (the default). `--backend NAME` selects the backend. The accepted names are:
 
 - `elixir` — Elixir module; the default. Module name from the file stem, or the name `Muro.emit_file/2` is given. Also carries the book's order checks (session steppers, choreography monitors, choreography-family dispatchers, keyed-family dispatchers, with `down` for `may fail`) in the same module when preparable; public order-check functions are `init/2`, `step/4`, `down/3`, `done?/2`, `expected/2`, `trace/4`, `g_*`, and `cf_*`, taking `_2`, `_3`, ... on a clash with a run. Books without emittable protocols keep their run-only output.
+- `core`: `<stem>.core`, sequential Core Erlang emitted directly from `Muro.IR` for OTP `:from_core` without invoking `elixirc` (`--module NAME` overrides the Core Erlang module atom). `--validate` runs the same emitter, reports per-function three-state coverage (`validated`, `validated_conditional`, `tested_only`) on stderr, and writes the erasable proof-by-reflection sidecar certificate `<stem>.core.cert.muro` checked by `muro check` (`muro check --certificate book.muro book.core book.core.cert.muro` runs the full hash and AST anti-spoofing audit). Fails closed with no output written if any in-scope function fails validation. The page is [Core Erlang semantics](https://muro-lang.dev/docs/core-erlang).
 - `c` — `<name>.h` and `<name>.c`. A `Nat` run may also be a NIF when the Mix task runs inside the loaded Mix project. `--prefix TEXT` prepends a C identifier (including the separator, as in `admit_`) to every run the host calls and to that book's session entry points. Other backends refuse `--prefix`.
 - `rust` — `<name>.rs`. The same image as C, translated by `rustc`, each session as a typed, consuming step in `pub mod muro__sessions`, and each role of a choreography as a typed machine in `pub mod muro__choreographies`. Refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`. `--runtime-module PATH` writes the book as `use PATH::*;` in place of its own copy of the runtime, so books emitted with the same path share `muro__slice` and the other runtime types. `--emit-runtime` also writes that module beside the book, named after the last segment of PATH. Without `--runtime-module`, the file is self-contained. Only `rust` and `rattle` accept both flags.
 - `rattle` — `<name>.rt`. The Rust image adapted to Rattle (`Drop` on value types, linear protocol states in `muro__sessions` and `muro__choreographies`, no unchecked arithmetic, raw slice indexing, or narrowing `as` casts). Takes `--runtime-module PATH` and `--emit-runtime` (`<seg>.rt`). `--contracts` adds `#[total]` and AnTT `requires` / `ensures` blocks from proved evidence when witness and interval checks succeed. `--out DIR` writes a Bazel (`BUILD.bazel`) and AnTT (`specs/Lib.antt`, `proofs/Lib.antt`, `proofs/Invariants.antt`) crate around `src/lib.rt`. The page is [Rattle](https://muro-lang.dev/docs/rattle).
@@ -548,6 +555,8 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [GPU](https://muro-lang.dev/docs/
 
 ```
 muro emit path.muro
+muro emit path.muro --backend core
+muro emit path.muro --backend core --validate
 muro emit path.muro --backend c
 muro emit path.muro --backend rust
 muro emit path.muro --backend rust --runtime-module crate::muro_rt --emit-runtime

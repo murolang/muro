@@ -53,6 +53,13 @@ defmodule Muro.CLI.Check do
         default: "false",
         doc:
           "Write one JSON document on standard output and leave standard error empty. The schema is muro.check/v1. Each file has a path, a status, docs, and the muro version. Each declaration has a status proved, failed, or unknown, and the source range the parser recorded. A definition may include doc, equation, and refutes. A hole is unknown. An axiom is unknown. Out of fuel is unknown. Exit codes are unchanged. This does not combine with --expect-refused or --against. --fuel does apply."
+      },
+      %{
+        name: :certificate,
+        type: :boolean,
+        default: "false",
+        doc:
+          "Verify a Core Erlang sidecar certificate against its source book and emitted .core file. Expects three paths: <book.muro> <target.core> <target.core.cert.muro>. Checks SHA-256 provenance headers, re-elaborates the book to Muro.IR, re-parses the .core module to CMod, checks exact structural agreement with cert_data, cert_ir, cert_ce, and each FunCorrect theorem statement, forbids axioms and holes, and type-checks the certificate in Muro. Does not combine with --json, --expect-refused, or --against. --fuel applies."
       }
     ]
   end
@@ -73,7 +80,8 @@ defmodule Muro.CLI.Check do
         "USAGE",
         Muro.CLI.Text.pre([
           "muro check [path.muro ...] [--fuel N] [--json]",
-          "muro check --expect-refused NAME [--against PATH] path.muro"
+          "muro check --expect-refused NAME [--against PATH] path.muro",
+          "muro check --certificate book.muro target.core target.core.cert.muro"
         ])
       ),
       Muro.CLI.Text.section(
@@ -143,6 +151,7 @@ defmodule Muro.CLI.Check do
     against = Keyword.get(opts, :against)
     search = opts[:family_search]
     json? = Keyword.get(opts, :json, false)
+    cert? = Keyword.get(opts, :certificate, false)
     fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
 
     cond do
@@ -157,6 +166,18 @@ defmodule Muro.CLI.Check do
 
       search not in [nil, "full", "cone"] ->
         {:raise, version, "--family-search must be full or cone"}
+
+      cert? and (json? or names != [] or against != nil) ->
+        {:raise, version,
+         "--certificate does not combine with --json, --expect-refused, or --against"}
+
+      cert? and length(paths) != 3 ->
+        {:raise, version,
+         "--certificate expects <book.muro> <target.core> <target.core.cert.muro>"}
+
+      cert? ->
+        [book_path, core_path, cert_path] = paths
+        check_certificate(book_path, core_path, cert_path, fuel, version)
 
       json? and (names != [] or against != nil) ->
         {:raise, version, "--json does not combine with --expect-refused or --against"}
@@ -239,6 +260,24 @@ defmodule Muro.CLI.Check do
     case result do
       {:ok, line} -> {:ok, version <> line <> "\n", ""}
       {:error, message} -> {:raise, version, message}
+    end
+  end
+
+  defp check_certificate(book_path, core_path, cert_path, fuel, version) do
+    case Muro.verify_certificate(book_path, core_path, cert_path, fuel: fuel) do
+      {:ok, summary} ->
+        cov_lines =
+          Enum.map_join(summary.coverage, fn c ->
+            "coverage: " <> Muro.Emit.Core.Scope.format_coverage_entry(c) <> "\n"
+          end)
+
+        cert_line =
+          "certificate verified: #{cert_path} (#{summary.validated} validated, #{summary.validated_conditional} validated_conditional, #{summary.tested_only} tested_only)\n"
+
+        {:ok, version <> cov_lines <> cert_line <> success(), ""}
+
+      {:error, message} ->
+        {:raise, version, message}
     end
   end
 

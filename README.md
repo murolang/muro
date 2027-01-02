@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.65. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.68. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.29.65
+mise use -g github:murolang/muro@0.29.68
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -134,6 +134,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Target | Flag | What it writes |
 | --- | --- | --- |
 | Elixir | (default) | module on stdout; public `run` is `def`, plus `repr` codecs and order checks (sessions, choreographies, keyed families) |
+| Core Erlang | `--backend core` | `<stem>.core` directly from `Muro.IR` for OTP `:from_core`; `--validate` adds `<stem>.core.cert.muro` checked by `muro check` (`muro check --certificate` audits hashes and quoted ASTs) and reports `validated`, `validated_conditional`, and `tested_only` coverage |
 | OTP | `--backend otp` | a GenServer per session |
 | C | `--backend c` | `.h` and `.c`; a `Nat` run is a NIF |
 | Rust | `--backend rust` | `.rs` |
@@ -167,7 +168,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.29.65
+mise use -g github:murolang/muro@0.29.68
 muro check path.muro
 muro check --json path.muro
 muro run examples/half_ok.muro half 8
@@ -179,14 +180,14 @@ muro run examples/half_ok.muro half 8
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.29.65`. From a checkout: `mix archive.build && mix archive.install muro-0.29.65.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.29.68`. From a checkout: `mix archive.build && mix archive.install muro-0.29.68.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.29.65"}
+    {:muro, "~> 0.29.68"}
   ]
 end
 ```
@@ -210,7 +211,7 @@ A legal prefix of a finite session is formally proved as a Brzozowski derivative
 
 Structural descent, including mutual shared positions, is checked, and evaluation termination is not proved. `⊢` does not track `RecSt`. For one definition whose block is exactly `[self]`, whose signature is `GoodSig` (`FragSig` plus constructor telescopes `GoodSig.tel`, needed for `match` on declared data; `mData-needs-tel`), and whose body is in `InWalk`, an accepting check yields the `At` walk (`accepted-single`); outside `mData` (`hasMData iw ≡ false`), `FragSig` alone suffices (`accepted-single-frag`). The certificate is `DefDescends` and `CallsA`: every maximal call in that walk passes a smaller variable. `callBelowA` and `calls-wf` are separate facts about every walk of a signature (`app-fun-<`, `app-arg-<`) and do not use acceptance. `Muro.DescentWF` lifts `NoEarlier` (`checkRecGo-descend`, `blockCallsA`, `member-descends`), proves `reaches-trans`, `component-nodup`, `component-eq`, `findPos-ok`, `sharedArgs-aligned`, and `argsOf-nonErased` for mutual components (`accepted-block`, `accepted-block-frag`, `accepted-component`, `accepted-component-frag`), and proves unconditionally (`nonLeadLam-refused` and `boomSig-refused` show `checkSig!` refuses non-leading callback `λ`s) that syntactic inter-definition calls `BlockCall` strictly decrease the computed measure `callMeasure (callAt i a) = (tmSize a , i)` in `Lex<` (`lex-acc`, `blockCall-lex<`, `blockCall-acc`, `blockCall-wf`, `accepted-component-wf`, `accepted-component-frag-wf`, `accepted-single-wf`, `accepted-single-frag-wf`). `InWalk` covers every inductive former of `Muro.Frag` except the `F32` scalars (`f-f32ty`, `f-f32`) and path, Kan, and interval terms (`f-ivl`, `f-i0`, `f-i1`, `f-pathP`, `f-plam`, `f-papp`, `f-coe`, `f-hcom`), including `match` on declared data, constructor spines, `Nat`/`Unit`/`Empty` recursors, nullary `WBool`, products, pairs, `let` (`letp`), identity, `rfl`, and `rewrite`; coinductive forms (ν, unfold, `uncons`) stay with `Muro.Productive`, and path, Kan, and interval terms, other machine words, `I64`, `F32` scalars, and `Tensor` stay outside. There is still no proof of evaluation termination, head or strong normalisation, or `Empty-evid`. `accepted-productive` is finite-depth observations under `checkSig`. It is not head normalisation, and it is not descent termination. Fuel bounds `whnf`, conversion, and `isData` only. Running out of fuel is a refusal: sound on an `ok` answer, and incomplete. Temporal checks of a meeting that marks a party `may fail` are Elixir model checking. The Agda temporal modules exclude `may fail`. Family-formula search and choreography-family formulas are Elixir model checking. CI checks the Agda tree under `--safe --without-K`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
 
-Elaboration of a run into the shared IR is proved for a closed fragment (`toIR-preserves`, `toIR-runs`, `toIR-closures`, and the erasure facts on that fragment, including `erased-arg-irr`). No emit backend is proved. There is no verified compilation. The IR backends (`c`, `rust`, `zig`, `asm`, `js`, `go`, `lean`, `haskell`, `v`, `bend`) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The WGSL backend is trusted generated code, covered by emit tests. After the proved fragment, tests and trust take over. A Lean `rfl` check is the Lean kernel on the emitted equation. It is not a proof that Muro emit is correct. Bend's checker accepting the file is Bend's check. It is not a proof that Muro emit is correct. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
+Elaboration of a run into the shared IR is proved for a closed fragment (`toIR-preserves`, `toIR-runs`, `toIR-closures`, and the erasure facts on that fragment, including `erased-arg-irr`). On `--backend core --validate`, first-order Milestone 1 `run` definitions (`Nat`, `Unit`, `Empty`, `Atom` with literals, `WBool`, pairs, `Opt`, non-indexed first-order `data` including polymorphic data and erased fields, `let`, `match`, recursive and mutually recursive calls, `Abort`, and the 9 pinned `Nat` primitives) emit `<stem>.core` alongside a `<stem>.core.cert.muro` proof-by-reflection sidecar checked by `muro check` with zero axioms and zero holes (`FunCorrect` and `FunCorrectAssuming` in `core-erlang/validate.muro`, over `core-erlang/kernel.muro`), while out-of-scope runs are classified `tested_only` and `muro check`, `Muro.IR.elaborate/2` outside the Agda-proved fragments, the quoting/parsing/hash boundary audit (`muro check --certificate`), and OTP `:from_core` plus ERTS remain trusted. The other IR backends (`c`, `rust`, `rattle`, `zig`, `asm`, `js`, `go`, `lean`, `haskell`, `v`, `bend`, `cobol`) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The WGSL backend is trusted generated code, covered by emit tests. After the proved fragment, tests and trust take over. A Lean `rfl` check is the Lean kernel on the emitted equation. It is not a proof that Muro emit is correct. Bend's checker accepting the file is Bend's check. It is not a proof that Muro emit is correct. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
 
 A separate algebra, `agda/Muro/Own/`, proves fractional buffer permissions on a sidecar heap beside the closed-run image. `auth-comp` says the two maps of an `Auth` derivation compose, and `reader-excludes-write` says a live reader does not coexist with a writer. The IR has no store. That proof is not a theorem about emitted code, and the checker is unchanged. See [Ownership](manual/ownership.md).
 
