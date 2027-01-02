@@ -2275,64 +2275,16 @@ defmodule Muro.Emit.Rust do
 
   defp ctor_fields(book, cname) do
     case find_ctor(book, cname) do
-      nil ->
-        []
-
-      ctor ->
-        telescope(ctor.type)
-        |> Enum.flat_map(fn
-          {:erased, _, _} -> []
-          {_, a, _} -> [type_layout(book, a)]
-        end)
+      nil -> []
+      ctor -> Muro.IR.Rep.live_layouts(book, ctor)
     end
   end
-
-  defp type_layout(_book, :nat), do: :nat
-  defp type_layout(_book, :unit), do: :unit
-  defp type_layout(_book, :atom), do: {:data, "Atom"}
-  defp type_layout(book, {:stream, a}), do: {:stream, type_layout(book, a)}
-
-  defp type_layout(book, {:var, name}) do
-    if data?(book, name), do: {:data, name}, else: :opaque
-  end
-
-  defp type_layout(book, {:def, name}), do: type_layout(book, {:var, name})
-  defp type_layout(book, {:app, f, _}), do: type_layout(book, f)
-
-  defp type_layout(book, {:prod, a, b}) do
-    {:pair, type_layout(book, a), type_layout(book, b)}
-  end
-
-  defp type_layout(book, {:ann, e, _}), do: type_layout(book, e)
-  defp type_layout(_book, :i64), do: :i64
-  defp type_layout(_book, :f32ty), do: :f32
-  defp type_layout(_book, {:word, {:ty, :u8}, []}), do: :u8
-  defp type_layout(_book, {:word, {:ty, :u32}, []}), do: :u32
-  defp type_layout(_book, {:word, {:ty, :u64}, []}), do: :u64
-  defp type_layout(_book, {:word, :bool, []}), do: :wbool
-  defp type_layout(_book, {:word, {:optk, :u8}, []}), do: {:opt, :u8}
-  defp type_layout(_book, {:word, {:optk, :u32}, []}), do: {:opt, :u32}
-  defp type_layout(_book, {:word, {:optk, :u64}, []}), do: {:opt, :u64}
-  defp type_layout(_book, {:word, {:optk, :i64}, []}), do: {:opt, :i64}
-  defp type_layout(book, {:word, :opt, [a]}), do: {:opt, type_layout(book, a)}
-  defp type_layout(_book, :bytes), do: :slice
-  defp type_layout(_book, :slice), do: :slice
-  defp type_layout(_book, :string), do: :string
-  defp type_layout(_book, _), do: :opaque
-
-  defp telescope(t), do: telescope(t, [])
-  defp telescope({:pi, q, a, x, b}, acc), do: telescope(b, [{q, a, x} | acc])
-  defp telescope(_t, acc), do: Enum.reverse(acc)
 
   defp find_ctor(book, name) do
     Enum.find_value(book, fn
       %{kind: :data, ctors: cs} -> Enum.find(cs, &(&1.name == name))
       _ -> nil
     end)
-  end
-
-  defp data?(book, name) do
-    Enum.any?(book, &(Map.get(&1, :kind) == :data and &1.name == name))
   end
 
   defp unboxed_name?(book, name) when is_binary(name) do

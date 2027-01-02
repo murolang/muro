@@ -61,23 +61,32 @@ defmodule Muro.IR.Rep do
   @doc "Every data type of `book`, by name, to its representation."
   @spec of_book(list()) :: %{String.t() => rep()}
   def of_book(book) when is_list(book) do
+    all_specs = IR.spec_defs(book)
+
     book
     |> data_defs()
-    |> Map.new(fn d -> {d.name, of_data(book, d)} end)
+    |> Map.new(fn d -> {d.name, of_data(book, d, all_specs)} end)
   end
 
   @doc "The representation of the data declaration `d` of `book`."
   @spec of_data(list(), map()) :: rep()
   def of_data(book, d) when is_list(book) and is_map(d) do
+    of_data(book, d, IR.spec_defs(book))
+  end
+
+  defp of_data(book, d, all_specs) do
+    env0 = data_param_env(d)
+
     cond do
       enum_data?(d) ->
         {:enum, Enum.map(d.ctors, & &1.name)}
 
       unboxed_data?(d) ->
-        {:value, Enum.map(d.ctors, &{&1.name, fields(book, &1)})}
+        {:value, Enum.map(d.ctors, &{&1.name, fields_in(book, &1, env0, all_specs)})}
 
       true ->
-        {:boxed, Enum.map(Map.get(d, :ctors, []), &{&1.name, fields(book, &1)})}
+        {:boxed,
+         Enum.map(Map.get(d, :ctors, []), &{&1.name, fields_in(book, &1, env0, all_specs)})}
     end
   end
 
@@ -96,17 +105,51 @@ defmodule Muro.IR.Rep do
   @doc "The fields of a constructor, erased ones included, in order."
   @spec fields(list(), map()) :: [field()]
   def fields(book, ctor) do
-    ctor.type
-    |> telescope()
-    |> Enum.map(fn {q, a, x} ->
-      {x, type_layout(book, a), if(q == :erased, do: :erased, else: :live)}
-    end)
+    fields_in(book, ctor, owner_param_env(book, ctor), IR.spec_defs(book))
+  end
+
+  defp fields_in(book, ctor, env0, all_specs) do
+    {rev, _env} =
+      ctor.type
+      |> telescope()
+      |> Enum.reduce({[], env0}, fn {q, a, x}, {acc, env} ->
+        field =
+          {x, type_layout(book, a, env, all_specs), if(q == :erased, do: :erased, else: :live)}
+
+        next_env = if is_binary(x) and x != "_", do: Map.put(env, x, :opaque), else: env
+        {[field | acc], next_env}
+      end)
+
+    Enum.reverse(rev)
   end
 
   @doc "The layouts of the live fields of a constructor, in order."
   def live_layouts(book, ctor) do
     for {_x, lay, :live} <- fields(book, ctor), do: lay
   end
+
+  @doc false
+  def data_param_env(d) when is_map(d) do
+    d
+    |> Map.get(:params, [])
+    |> Enum.reduce(%{}, fn
+      {_q, name, _ty}, acc when is_binary(name) and name != "_" -> Map.put(acc, name, :opaque)
+      _, acc -> acc
+    end)
+  end
+
+  @doc false
+  def owner_param_env(book, %{name: cname}) when is_list(book) and is_binary(cname) do
+    case Enum.find(book, fn
+           %{kind: :data, ctors: cs} -> Enum.any?(cs, &(&1.name == cname))
+           _ -> false
+         end) do
+      nil -> %{}
+      d -> data_param_env(d)
+    end
+  end
+
+  def owner_param_env(_book, _ctor), do: %{}
 
   # -- classification -----------------------------------------------------
 
@@ -194,40 +237,81 @@ defmodule Muro.IR.Rep do
 
   @doc """
   The `Muro.IR` layout of a field or parameter type, as the C emitter
-  stores it. A name that is not a data type is `:opaque`.
+  stores it. A name that is not a data type or an `F32` spec alias is
+  `:opaque`.
   """
-  def type_layout(_book, :bytes), do: :slice
-  def type_layout(_book, :slice), do: :slice
-  def type_layout(_book, :string), do: :string
-  def type_layout(_book, :nat), do: :nat
-  def type_layout(_book, :unit), do: :unit
-  def type_layout(_book, :atom), do: {:data, "Atom"}
-  def type_layout(book, {:stream, a}), do: {:stream, type_layout(book, a)}
+  def type_layout(book, term, env \\ %{}, all_specs \\ nil)
 
-  def type_layout(book, {:var, name}) do
-    if data?(book, name), do: {:data, name}, else: :opaque
+  def type_layout(_book, :bytes, _env, _all_specs), do: :slice
+  def type_layout(_book, :slice, _env, _all_specs), do: :slice
+  def type_layout(_book, :string, _env, _all_specs), do: :string
+  def type_layout(_book, :nat, _env, _all_specs), do: :nat
+  def type_layout(_book, :unit, _env, _all_specs), do: :unit
+  def type_layout(_book, :atom, _env, _all_specs), do: {:data, "Atom"}
+
+  def type_layout(book, {:stream, a}, env, all_specs),
+    do: {:stream, type_layout(book, a, env, all_specs)}
+
+  def type_layout(book, {:var, name}, env, all_specs) do
+    cond do
+      Map.has_key?(env, name) -> :opaque
+      data?(book, name) -> {:data, name}
+      f32_alias?(book, {:var, name}, env, all_specs) -> :f32
+      true -> :opaque
+    end
   end
 
-  def type_layout(book, {:def, name}), do: type_layout(book, {:var, name})
-  def type_layout(book, {:app, f, _}), do: type_layout(book, f)
-
-  def type_layout(book, {:prod, a, b}) do
-    {:pair, type_layout(book, a), type_layout(book, b)}
+  def type_layout(book, {:def, name}, env, all_specs) do
+    cond do
+      data?(book, name) -> {:data, name}
+      f32_alias?(book, {:def, name}, env, all_specs) -> :f32
+      true -> :opaque
+    end
   end
 
-  def type_layout(book, {:ann, e, _}), do: type_layout(book, e)
-  def type_layout(_book, :i64), do: :i64
-  def type_layout(_book, :f32ty), do: :f32
-  def type_layout(_book, {:word, {:ty, :u8}, []}), do: :u8
-  def type_layout(_book, {:word, {:ty, :u32}, []}), do: :u32
-  def type_layout(_book, {:word, {:ty, :u64}, []}), do: :u64
-  def type_layout(_book, {:word, :bool, []}), do: :wbool
-  def type_layout(_book, {:word, {:optk, :u8}, []}), do: {:opt, :u8}
-  def type_layout(_book, {:word, {:optk, :u32}, []}), do: {:opt, :u32}
-  def type_layout(_book, {:word, {:optk, :u64}, []}), do: {:opt, :u64}
-  def type_layout(_book, {:word, {:optk, :i64}, []}), do: {:opt, :i64}
-  def type_layout(book, {:word, :opt, [a]}), do: {:opt, type_layout(book, a)}
-  def type_layout(_book, _), do: :opaque
+  def type_layout(book, {:app, f, _} = t, env, all_specs) do
+    case type_layout(book, f, env, all_specs) do
+      :opaque -> if f32_alias?(book, t, env, all_specs), do: :f32, else: :opaque
+      other -> other
+    end
+  end
+
+  def type_layout(book, {:prod, a, b}, env, all_specs) do
+    {:pair, type_layout(book, a, env, all_specs), type_layout(book, b, env, all_specs)}
+  end
+
+  def type_layout(book, {:ann, e, _}, env, all_specs), do: type_layout(book, e, env, all_specs)
+
+  def type_layout(book, {:rwt, _, _, _, e}, env, all_specs),
+    do: type_layout(book, e, env, all_specs)
+
+  def type_layout(book, {:rwt, _, _, e}, env, all_specs), do: type_layout(book, e, env, all_specs)
+  def type_layout(_book, :i64, _env, _all_specs), do: :i64
+  def type_layout(_book, :f32ty, _env, _all_specs), do: :f32
+  def type_layout(_book, {:word, {:ty, :u8}, []}, _env, _all_specs), do: :u8
+  def type_layout(_book, {:word, {:ty, :u32}, []}, _env, _all_specs), do: :u32
+  def type_layout(_book, {:word, {:ty, :u64}, []}, _env, _all_specs), do: :u64
+  def type_layout(_book, {:word, :bool, []}, _env, _all_specs), do: :wbool
+  def type_layout(_book, {:word, {:optk, :u8}, []}, _env, _all_specs), do: {:opt, :u8}
+  def type_layout(_book, {:word, {:optk, :u32}, []}, _env, _all_specs), do: {:opt, :u32}
+  def type_layout(_book, {:word, {:optk, :u64}, []}, _env, _all_specs), do: {:opt, :u64}
+  def type_layout(_book, {:word, {:optk, :i64}, []}, _env, _all_specs), do: {:opt, :i64}
+
+  def type_layout(book, {:word, :opt, [a]}, env, all_specs),
+    do: {:opt, type_layout(book, a, env, all_specs)}
+
+  def type_layout(_book, _, _env, _all_specs), do: :opaque
+
+  @doc false
+  def f32_alias?(book, term, env \\ %{}, all_specs \\ nil) when is_list(book) do
+    specs = all_specs || IR.spec_defs(book)
+
+    if map_size(specs) == 0 do
+      false
+    else
+      match?({:head, :f32ty, _env, [], _seen, _fuel}, IR.whnf_spec(term, env, specs))
+    end
+  end
 
   # -- c:unboxed ------------------------------------------------------------
 

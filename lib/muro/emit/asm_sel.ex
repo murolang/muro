@@ -1822,10 +1822,17 @@ defmodule Muro.Emit.AsmSel do
         [{:sc, [byte]}, {:sc, [p, n]}] ++ if(cls == :mem, do: [dest], else: [{:sc, acc}])
 
     st =
-      if cls == :mem do
-        emit_call_vals(step, arg_vals, dest, [], st)
-      else
-        emit_call_vals(step, arg_vals, nil, acc, st)
+      cond do
+        sig.hidden ->
+          emit_call_vals(step, arg_vals, dest, [], st)
+
+        sig.hfa_ret != nil and cls == :mem ->
+          {rets, st} = fresh_f_n(sig.hfa_ret, st)
+          st = emit_call_vals(step, arg_vals, nil, rets, st)
+          store_words_at(rets, dest, 0, st)
+
+        true ->
+          emit_call_vals(step, arg_vals, nil, acc, st)
       end
 
     st = push(st, {:br, :al, lloop})

@@ -457,13 +457,11 @@ defmodule Muro.Emit.AsmProto do
 
       {kind, [{_ctor, _fields}]} when kind in [:value, :boxed] ->
         case struct_of(name, ctx) do
-          # A single-field F32 composite is a 1-float HFA on FPU targets
-          # and passes/returns in s0..s15. Any other 4-byte composite is r0.
-          {[{_, :f32, 0}], 1, 4} ->
-            if Map.get(ctx, :fpu?, false), do: {1, 4, :s1}, else: {1, 4, :r1}
-
+          # A 1-float HFA (direct or nested single-constructor composite)
+          # passes and returns in s0..s15 on FPU targets. Any other
+          # 4-byte composite is r0.
           {_fields, 1, 4} ->
-            {1, 4, :r1}
+            if hfa_words({:data, name}, ctx) == 1, do: {1, 4, :s1}, else: {1, 4, :r1}
 
           {_fields, words, align} ->
             {words, align, :mem}
@@ -3581,7 +3579,7 @@ defmodule Muro.Emit.AsmProto do
       bne .Lrsq_nan
       cmp r1, r2
       beq .Lrsq_inf
-      push {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+      push {r4, r5, r6, r7, r8, r9, r10, lr}
       lsrs r2, r0, #23
       cmp r2, #0
       beq .Lrsq_sub
@@ -3729,7 +3727,7 @@ defmodule Muro.Emit.AsmProto do
       orrs r0, r0, r2
     .Lrsq_done:
       vmov s0, r0
-      pop {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+      pop {r4, r5, r6, r7, r8, r9, r10, pc}
     .Lrsq_zero:
       orr.w r0, r0, r2
       vmov s0, r0

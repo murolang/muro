@@ -11,20 +11,27 @@ defmodule Muro.Emit.F32Refuse do
   declaration's `:file`. `nil` is not a file, and it does not match
   another `nil`. An imported declaration carries only its own file.
 
-  `c`, `rust`, `rattle`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, `cobol`, and `nif`
-  refuse a run that is not carried. The message is `line/2`. A carried
-  run is dropped and `banner/2` keeps the same text as a comment.
-  `elixir` and `asm` omit the run in that comment even when it is not
-  carried. Assembly of a book when no operator run is carried is
-  that comment and no image.
+  `rattle`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, and `cobol` call
+  `prepare/2` to refuse a run that is not carried (outside supported
+  `gfold2` runs). The message is `line/2`. A carried run is dropped and
+  `banner/2` keeps the same text as a comment. `elixir` calls `prepare/2`
+  to omit non-`gfold2` operator runs in that comment even when not carried.
+
+  `c`, `rust`, and Cortex-M4F/M7 `asm` now emit scalar `F32` runs directly
+  without calling `prepare/2` (non-FPU Cortex-M0 and Cortex-M4 targets
+  refuse `F32` in `Muro.Emit.AsmProto` and `Muro.Emit.AsmSel`, and
+  `Muro.emit_c/2` builds C plus exported `Nat` NIFs via
+  `Muro.Emit.C.prepare/3`). `:c`, `:rust`, `:asm`, and `:nif` remain
+  accepted kinds in `prepare/2`, `line/2`, and `banner/2` for direct
+  callers and shared refusal formatting.
 
   A kept run that calls a dropped operator run is refused with `line/2`
   when the backend would emit that caller. The definition slot is the
-  caller. Assembly does not emit callers in an operator-only book, so
-  that book stays the comment.
+  caller. For direct `:asm` calls on an operator-only book, no callers are
+  emitted so the book stays the comment.
 
-  `:nif` uses the C line. The NIF image is the C image. `prepare/2`
-  of `:nif` exists so a direct call cannot omit the operator.
+  `:nif` uses the C line. `prepare/2` of `:nif` remains available so a
+  direct call refuses uncarried operator runs rather than omitting them.
   """
 
   alias Muro.Ast

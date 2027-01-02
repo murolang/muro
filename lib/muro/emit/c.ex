@@ -25,7 +25,11 @@ defmodule Muro.Emit.C do
   and a raw `ν` in a run are refused (`c:stream`). `U8`, `U32`, `U64`,
   and `I64` are passed by value. Signed wrapping goes through `uint64_t`.
   A shift past the width and a division by zero are not evaluated.
-  `F32`, `Tensor`, `addt`, and `packI` are refused (`c:machine: run <name>`).
+  Scalar `F32` runs are passed by value as `float` using standalone
+  `muro__f32_*` helpers matching `Muro.F32` bit for bit (rejecting
+  `__FAST_MATH__` and `__FINITE_MATH_ONLY__` with `#error`, disabling FP
+  contraction, and requiring no `<math.h>` or `-lm`). `Tensor`, `addt`,
+  and `packI` are refused (`c:machine: run <name>`).
   A string is `muro__str`: a pointer and an octet length, passed by value.
   Scalar 0 is an octet in that buffer. A lambda applied on the spot is a
   local. An unapplied lambda, and a call of a local function, are
@@ -2274,13 +2278,11 @@ defmodule Muro.Emit.C do
   end
 
   defp live_fields(ctor, book, prefix) do
-    {pis, _} = telescope(ctor.type)
-
-    pis
-    |> Enum.reject(fn {q, _, _} -> q == :erased end)
+    ctor.type
+    |> live_telescope(Rep.owner_param_env(book, ctor))
     |> Enum.with_index()
-    |> Enum.map(fn {{_, a, _}, k} ->
-      {host_field_ty(a, book, prefix), host_field_lay(a, book), k}
+    |> Enum.map(fn {{a, _x, env}, k} ->
+      {host_field_ty(a, book, prefix, env), host_field_lay(a, book, env), k}
     end)
   end
 
@@ -2540,12 +2542,7 @@ defmodule Muro.Emit.C do
     if ctor == nil do
       []
     else
-      {pis, _} = telescope(ctor.type)
-
-      Enum.flat_map(pis, fn
-        {:erased, _, _} -> []
-        {_, a, _} -> [Rep.type_layout(book, a)]
-      end)
+      Rep.live_layouts(book, ctor)
     end
   end
 
@@ -2625,7 +2622,7 @@ defmodule Muro.Emit.C do
   defp con_ctypes(st, cname) do
     case find_ctor(st.book, cname) do
       nil -> []
-      ctor -> host_field_tys(ctor.type, st.book, st.prefix)
+      ctor -> host_field_tys(ctor.type, st.book, st.prefix, Rep.owner_param_env(st.book, ctor))
     end
   end
 
@@ -3032,14 +3029,7 @@ defmodule Muro.Emit.C do
     book
     |> data_defs()
     |> Enum.flat_map(fn d ->
-      Enum.flat_map(d.ctors, fn ctor ->
-        {pis, _} = telescope(ctor.type)
-
-        Enum.flat_map(pis, fn
-          {:erased, _, _} -> []
-          {_, a, _} -> [Rep.type_layout(book, a)]
-        end)
-      end)
+      Enum.flat_map(d.ctors, &Rep.live_layouts(book, &1))
     end)
   end
 
@@ -3127,6 +3117,7 @@ defmodule Muro.Emit.C do
       Rep.unboxed?(book, name) -> struct_val(name, prefix)
       data?(book, name) -> struct_ptr(name, prefix)
       Muro.Emit.NatPrim.nat_alias?(book, name) -> nat_ty()
+      Rep.f32_alias?(book, {:var, name}) -> "float "
       type_param_name?(book, name) -> slot_ty()
       true -> "void *"
     end
@@ -3137,12 +3128,19 @@ defmodule Muro.Emit.C do
       Rep.enum?(book, name) -> struct_val(name, prefix)
       Rep.unboxed?(book, name) -> struct_val(name, prefix)
       Muro.Emit.NatPrim.nat_alias?(book, name) -> nat_ty()
+      Rep.f32_alias?(book, {:def, name}) -> "float "
       type_param_name?(book, name) -> slot_ty()
       true -> "void *"
     end
   end
 
-  defp ctype({:app, f, _a}, book, prefix), do: ctype(f, book, prefix)
+  defp ctype({:app, f, _a} = t, book, prefix) do
+    case ctype(f, book, prefix) do
+      "void *" -> if Rep.f32_alias?(book, t), do: "float ", else: "void *"
+      other -> other
+    end
+  end
+
   defp ctype({:data, "Atom"}, _book, _prefix), do: atom_ty()
 
   defp ctype({:data, name}, book, prefix) do
@@ -3185,30 +3183,48 @@ defmodule Muro.Emit.C do
 
   # A polymorphic field has no one C type. It is a `muro__slot`: a `Nat`
   # is the integer bits, and a pointer or an enum tag is packed. A field
-  # written as `Nat`, or as a spec alias of `Nat`, is `muro__nat`.
-  defp host_field_ty(a, book, prefix) do
+  # written as `Nat`, or as a spec alias of `Nat`, is `muro__nat`. A field
+  # written as `F32` (or an `F32` spec alias) is `float`, and an `Opt`
+  # field uses the resolved `Rep.type_layout/3` option typedef.
+  defp host_field_ty(a, book, prefix, env \\ %{}) do
+    lay = Rep.type_layout(book, a, env)
+
     cond do
       nat_field?(a, book) -> nat_ty()
-      opaque_field?(a, book, prefix) -> slot_ty()
+      lay == :f32 -> "float "
+      match?({:opt, _}, lay) -> ctype(lay, book, prefix)
+      opaque_field?(a, lay, book, prefix, env) -> slot_ty()
       true -> ctype(a, book, prefix)
     end
   end
 
-  defp host_field_lay(a, book) do
+  defp host_field_lay(a, book, env) do
+    lay = Rep.type_layout(book, a, env)
+
     cond do
       nat_field?(a, book) -> :nat
-      Rep.type_layout(book, a) == :opaque -> :slot
-      true -> Rep.type_layout(book, a)
+      lay == :opaque -> :slot
+      true -> lay
     end
   end
 
-  defp host_field_tys(ty, book, prefix) do
+  defp host_field_tys(ty, book, prefix, env0) do
+    ty
+    |> live_telescope(env0)
+    |> Enum.map(fn {a, _x, env} -> host_field_ty(a, book, prefix, env) end)
+  end
+
+  defp live_telescope(ty, env0) do
     {pis, _} = telescope(ty)
 
-    Enum.flat_map(pis, fn
-      {q, _, _} when q == :erased -> []
-      {_, a, _} -> [host_field_ty(a, book, prefix)]
-    end)
+    {rev, _env} =
+      Enum.reduce(pis, {[], env0}, fn {q, a, x}, {acc, env} ->
+        acc = if q == :erased, do: acc, else: [{a, x, env} | acc]
+        next_env = if is_binary(x) and x != "_", do: Map.put(env, x, :opaque), else: env
+        {acc, next_env}
+      end)
+
+    Enum.reverse(rev)
   end
 
   defp nat_field?(:nat, _book), do: true
@@ -3225,8 +3241,17 @@ defmodule Muro.Emit.C do
     end)
   end
 
-  defp opaque_field?(a, book, prefix) do
-    Rep.type_layout(book, a) == :opaque and String.trim(ctype(a, book, prefix)) == "void *"
+  defp opaque_field?(a, lay, book, prefix, env) do
+    cond do
+      lay != :opaque ->
+        false
+
+      match?({:var, name} when is_map_key(env, name), a) ->
+        true
+
+      true ->
+        String.trim(ctype(a, book, prefix)) == "void *"
+    end
   end
 
   defp data?(book, name) when is_list(book) do
@@ -3372,8 +3397,13 @@ defmodule Muro.Emit.C do
 
   defp data_field_f32?(book) do
     Enum.any?(book, fn
-      %{kind: :data, ctors: cs} -> Enum.any?(cs, &mentions_f32_ty?(&1.type))
-      _ -> false
+      %{kind: :data, ctors: cs} ->
+        Enum.any?(cs, fn ctor ->
+          mentions_f32_ty?(ctor.type) or Enum.any?(Rep.live_layouts(book, ctor), &f32_lay?/1)
+        end)
+
+      _ ->
+        false
     end)
   end
 
@@ -6674,14 +6704,12 @@ defmodule Muro.Emit.C do
       d.ctors
       |> Enum.with_index()
       |> Enum.map(fn {ctor, tag} ->
-        {pis, _} = telescope(ctor.type)
-
         fs =
-          pis
-          |> Enum.reject(fn {q, _, _} -> q == :erased end)
+          ctor.type
+          |> live_telescope(Rep.data_param_env(d))
           |> Enum.with_index()
-          |> Enum.map(fn {{_, a, _}, k} ->
-            "    #{host_field_ty(a, book, prefix)}#{g("f", k)};"
+          |> Enum.map(fn {{a, _x, env}, k} ->
+            "    #{host_field_ty(a, book, prefix, env)}#{g("f", k)};"
           end)
 
         {tag, ctor.name, fs}
@@ -6824,13 +6852,11 @@ defmodule Muro.Emit.C do
   end
 
   defp ctor_params(d, ctor, book, nm, file_scope, prefix) do
-    {pis, _} = telescope(ctor.type)
-
     fields =
-      pis
-      |> Enum.reject(fn {q, _, _} -> q == :erased end)
+      ctor.type
+      |> live_telescope(Rep.data_param_env(d))
       |> Enum.with_index()
-      |> Enum.map(fn {{_, a, x}, k} -> {host_field_ty(a, book, prefix), x, k} end)
+      |> Enum.map(fn {{a, x, env}, k} -> {host_field_ty(a, book, prefix, env), x, k} end)
 
     {params, _} =
       Enum.map_reduce(fields, file_scope, fn {ty, x, k}, scope ->

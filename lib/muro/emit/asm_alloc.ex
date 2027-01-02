@@ -809,11 +809,17 @@ defmodule Muro.Emit.AsmAlloc do
         _ -> false
       end)
 
-    # A fixed sequence may park every low register it clobbers.
+    # A fixed sequence may park every low register it clobbers. An :fop
+    # that needs a VFP or GPR temporary (for a dead or colliding def or a
+    # non-home operand) may evict a live register into an emergency slot.
     emerg =
       cond do
-        spill_n > 0 or incoming? or high_reg? or ntemp > 0 or fx?(ops) -> 8
-        true -> 0
+        spill_n > 0 or incoming? or high_reg? or ntemp > 0 or fx?(ops) or
+            fop_emerg?(ops, assign) ->
+          8
+
+        true ->
+          0
       end
 
     push = Enum.sort(low_saved) ++ if(push_r7, do: [@scratch], else: [])
@@ -841,6 +847,62 @@ defmodule Muro.Emit.AsmAlloc do
   defp ntemp_of(_), do: 0
 
   defp fx?(ops), do: Enum.any?(ops, &match?({:fx, _, _, _, _, _, _}, &1))
+
+  defp fop_emerg?(ops, assign) do
+    Enum.any?(ops, fn
+      {:fop, fdefs, fuses, gdefs, guses, _ntemp, _fun} ->
+        live_fdefs = Enum.filter(fdefs, &Map.has_key?(assign, &1))
+        live_gdefs = Enum.filter(gdefs, &Map.has_key?(assign, &1))
+
+        if (fdefs != [] or gdefs != []) and live_fdefs == [] and live_gdefs == [] do
+          false
+        else
+          fuse_regs =
+            for v <- Enum.uniq(fuses) do
+              case Map.get(assign, v) do
+                {:sreg, s} -> s
+                _ -> :temp
+              end
+            end
+
+          fdef_regs =
+            for v <- fdefs do
+              case Map.get(assign, v) do
+                {:sreg, s} -> s
+                _ -> :temp
+              end
+            end
+
+          guse_regs =
+            for v <- Enum.uniq(guses) do
+              case Map.get(assign, v) do
+                {:reg, r} when r <= 6 -> r
+                _ -> :temp
+              end
+            end
+
+          gdef_regs =
+            for v <- gdefs do
+              case Map.get(assign, v) do
+                {:reg, r} when r <= 6 -> r
+                _ -> :temp
+              end
+            end
+
+          :temp in fuse_regs or
+            length(Enum.uniq(fuse_regs)) != length(fuse_regs) or
+            :temp in fdef_regs or
+            length(Enum.uniq(fdef_regs)) != length(fdef_regs) or
+            :temp in guse_regs or
+            length(Enum.uniq(guse_regs)) != length(guse_regs) or
+            :temp in gdef_regs or
+            length(Enum.uniq(guse_regs ++ gdef_regs)) != length(guse_regs) + length(gdef_regs)
+        end
+
+      _ ->
+        false
+    end)
+  end
 
   defp fx_clobber(ops) do
     Enum.flat_map(ops, fn
@@ -2149,12 +2211,35 @@ defmodule Muro.Emit.AsmAlloc do
     fkeep = MapSet.new(fuses)
     gkeep = MapSet.new(guses)
 
-    {fuse_regs, fsetup, ftaken, st} =
-      Enum.reduce(fuses, {[], [], MapSet.new(), st}, fn v, {regs, setup, taken, st} ->
-        {sreg, more, st} =
-          materialize_s(v, assign, frame, taken, live_in, live_out, fkeep, st)
+    {fseen0, ftaken0} =
+      Enum.reduce(fuses, {%{}, MapSet.new()}, fn v, {seen, taken} ->
+        if Map.has_key?(seen, v) do
+          {seen, taken}
+        else
+          case home(v, assign, frame) do
+            {:sreg, s} ->
+              if MapSet.member?(taken, s),
+                do: {seen, taken},
+                else: {Map.put(seen, v, s), MapSet.put(taken, s)}
 
-        {regs ++ [sreg], setup ++ more, MapSet.put(taken, sreg), st}
+            _ ->
+              {seen, taken}
+          end
+        end
+      end)
+
+    {fuse_regs, fsetup, ftaken, _fseen, st} =
+      Enum.reduce(fuses, {[], [], ftaken0, fseen0, st}, fn v, {regs, setup, taken, seen, st} ->
+        case Map.fetch(seen, v) do
+          {:ok, sreg} ->
+            {regs ++ [sreg], setup, taken, seen, st}
+
+          :error ->
+            {sreg, more, st} =
+              materialize_s(v, assign, frame, taken, live_in, live_out, fkeep, st)
+
+            {regs ++ [sreg], setup ++ more, MapSet.put(taken, sreg), Map.put(seen, v, sreg), st}
+        end
       end)
 
     {fdef_regs, fdef_setup, fdef_homes, _fdef_taken, st} =
@@ -2210,10 +2295,33 @@ defmodule Muro.Emit.AsmAlloc do
         end
       end)
 
-    {guse_regs, gsetup, gtaken, st} =
-      Enum.reduce(guses, {[], [], MapSet.new(), st}, fn v, {regs, setup, taken, st} ->
-        {reg, more, st} = materialize(v, assign, frame, taken, live_in, live_out, gkeep, st)
-        {regs ++ [reg], setup ++ more, MapSet.put(taken, reg), st}
+    {gseen0, gtaken0} =
+      Enum.reduce(guses, {%{}, MapSet.new()}, fn v, {seen, taken} ->
+        if Map.has_key?(seen, v) do
+          {seen, taken}
+        else
+          case home(v, assign, frame) do
+            {:reg, r} when r <= 6 ->
+              if MapSet.member?(taken, r),
+                do: {seen, taken},
+                else: {Map.put(seen, v, r), MapSet.put(taken, r)}
+
+            _ ->
+              {seen, taken}
+          end
+        end
+      end)
+
+    {guse_regs, gsetup, gtaken, _gseen, st} =
+      Enum.reduce(guses, {[], [], gtaken0, gseen0, st}, fn v, {regs, setup, taken, seen, st} ->
+        case Map.fetch(seen, v) do
+          {:ok, reg} ->
+            {regs ++ [reg], setup, taken, seen, st}
+
+          :error ->
+            {reg, more, st} = materialize(v, assign, frame, taken, live_in, live_out, gkeep, st)
+            {regs ++ [reg], setup ++ more, MapSet.put(taken, reg), Map.put(seen, v, reg), st}
+        end
       end)
 
     {gdef_regs, gdef_setup, gdef_homes, gtaken, st} =
