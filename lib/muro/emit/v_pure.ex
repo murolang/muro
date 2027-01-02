@@ -3356,6 +3356,7 @@ defmodule Muro.Emit.V.Pure do
   defp typ(:u32, st), do: {"u32", st}
   defp typ(:u64, st), do: {"u64", st}
   defp typ(:i64, st), do: {"i64", st}
+  defp typ(:f32, st), do: typ(:opaque, st)
   defp typ(:wbool, st), do: {"bool", st}
   defp typ(:slice, st), do: {"[]u8", st}
   defp typ(:string, st), do: {"string", st}

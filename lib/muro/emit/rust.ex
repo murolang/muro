@@ -171,17 +171,7 @@ defmodule Muro.Emit.Rust do
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
     gfold2_plans = Muro.Emit.Gfold2.plans(book)
-
-    case Muro.Emit.F32Refuse.prepare(book, :rust) do
-      {:error, msg} ->
-        {:error, msg}
-
-      {:ok, book, notes} ->
-        case render_book(book, stem, opts, gfold2_plans) do
-          {:ok, src} -> {:ok, Muro.Emit.F32Refuse.banner(:rust, notes) <> src}
-          other -> other
-        end
-    end
+    render_book(book, stem, opts, gfold2_plans)
   end
 
   defp render_book(book, stem, opts, gfold2_plans)
@@ -189,7 +179,8 @@ defmodule Muro.Emit.Rust do
     book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
 
     case IR.elaborate(book,
-           refuse_f32: true,
+           refuse_f32: false,
+           scalar_aliases: :f32,
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
@@ -210,21 +201,15 @@ defmodule Muro.Emit.Rust do
   """
   def outline(book, stem) when is_list(book) do
     gfold2_plans = Muro.Emit.Gfold2.plans(book)
-
-    case Muro.Emit.F32Refuse.prepare(book, :rust) do
-      {:error, msg} ->
-        {:error, msg}
-
-      {:ok, book, _notes} ->
-        outline_kept(book, stem, gfold2_plans)
-    end
+    outline_kept(book, stem, gfold2_plans)
   end
 
   defp outline_kept(book, _stem, gfold2_plans) do
     book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
 
     case IR.elaborate(book,
-           refuse_f32: true,
+           refuse_f32: false,
+           scalar_aliases: :f32,
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
@@ -1227,6 +1212,40 @@ defmodule Muro.Emit.Rust do
     end
   end
 
+  defp emit_tm({:f32, {:flit, bits}, []}, _env, st) when is_integer(bits) do
+    hex = bits |> Integer.to_string(16) |> String.pad_leading(8, "0")
+    {:ok, {[], "f32::from_bits(0x#{hex}u32)", :f32, st}}
+  end
+
+  defp emit_tm({:f32, op, [a]}, env, st) when op in [:fneg, :frsqrt] do
+    with {:ok, {la, ea, laya, st}} <- emit_tm(a, env, st) do
+      ea = coerce(ea, laya, :f32, st)
+      helper = if op == :fneg, do: "muro__f32_neg", else: "muro__f32_rsqrt"
+      {:ok, {la, "#{helper}(#{ea})", :f32, st}}
+    end
+  end
+
+  defp emit_tm({:f32, op, [a, b]}, env, st)
+       when op in [:fadd, :fsub, :fmul, :fdiv, :fmin, :fmax] do
+    with {:ok, {la, ea, laya, st}} <- emit_tm(a, env, st),
+         {:ok, {lb, eb, layb, st}} <- emit_tm(b, env, st) do
+      ea = coerce(ea, laya, :f32, st)
+      eb = coerce(eb, layb, :f32, st)
+      helper = f32_bin_helper(op)
+      {:ok, {la ++ lb, "#{helper}(#{ea}, #{eb})", :f32, st}}
+    end
+  end
+
+  defp emit_tm({:f32, op, [a, b]}, env, st) when op in [:flt, :fle] do
+    with {:ok, {la, ea, laya, st}} <- emit_tm(a, env, st),
+         {:ok, {lb, eb, layb, st}} <- emit_tm(b, env, st) do
+      ea = coerce(ea, laya, :f32, st)
+      eb = coerce(eb, layb, :f32, st)
+      sym = if op == :flt, do: "<", else: "<="
+      {:ok, {la ++ lb, "(#{ea} #{sym} #{eb})", :wbool, st}}
+    end
+  end
+
   defp emit_tm({:f32, op, _}, _env, st) do
     {:error, Muro.Emit.F32Refuse.line(:c, {Map.get(st, :f32_def, "run"), op})}
   end
@@ -1372,7 +1391,9 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  defp copy_value?(lay, _st) when lay in [:nat, :u8, :u32, :u64, :i64, :wbool, :unit], do: true
+  defp copy_value?(lay, _st) when lay in [:nat, :u8, :u32, :u64, :i64, :f32, :wbool, :unit],
+    do: true
+
   defp copy_value?({:data, "Atom"}, _st), do: true
   defp copy_value?({:opt, pay}, st), do: copy_value?(pay, st)
 
@@ -2121,7 +2142,8 @@ defmodule Muro.Emit.Rust do
     {:ok, {[], r_cast(k, src, x), k, st}}
   end
 
-  defp word_rust(k, :some, [x], _lays, st) do
+  defp word_rust(k, :some, [x], [lay | _], st) do
+    x = if k == :opaque, do: x, else: coerce(x, lay, k, st)
     {:ok, {[], "::std::option::Option::Some(#{x})", {:opt, k}, st}}
   end
 
@@ -2868,6 +2890,11 @@ defmodule Muro.Emit.Rust do
   defp collect_sharing({:wrd, k, op, args}, env, ctx, cloned, erased) do
     {arg_lays, cloned, erased} = collect_sharing_list(args, env, ctx, cloned, erased)
     {word_result_lay(k, op, arg_lays), cloned, erased}
+  end
+
+  defp collect_sharing({:f32, op, args}, env, ctx, cloned, erased) do
+    {_arg_lays, cloned, erased} = collect_sharing_list(args, env, ctx, cloned, erased)
+    {if(op in [:flt, :fle], do: :wbool, else: :f32), cloned, erased}
   end
 
   defp collect_sharing({op, a}, env, ctx, cloned, erased)
@@ -5443,9 +5470,34 @@ defmodule Muro.Emit.Rust do
     if string_image?(book, funs), do: string_helpers(bytes_image?(book, funs)), else: ""
   end
 
-  # Minimal binary32 helpers for lowered `gfold2` loops, matching `Muro.F32`.
+  # Minimal binary32 helpers for scalar F32 runs and lowered `gfold2` loops,
+  # matching `Muro.F32`.
+  defp f32_bin_helper(:fadd), do: "muro__f32_add"
+  defp f32_bin_helper(:fsub), do: "muro__f32_sub"
+  defp f32_bin_helper(:fmul), do: "muro__f32_mul"
+  defp f32_bin_helper(:fdiv), do: "muro__f32_div"
+  defp f32_bin_helper(:fmin), do: "muro__f32_min"
+  defp f32_bin_helper(:fmax), do: "muro__f32_max"
+
+  defp f32_helpers_needed?(funs) do
+    Muro.Emit.Gfold2.any_in_funs?(funs) or
+      Enum.any?(funs, fn fun -> f32_helper_in_tm?(fun.body) end)
+  end
+
+  defp f32_helper_in_tm?({:f32, op, _})
+       when op in [:fneg, :frsqrt, :fadd, :fsub, :fmul, :fdiv, :fmin, :fmax],
+       do: true
+
+  defp f32_helper_in_tm?({:gfold2, _}), do: true
+
+  defp f32_helper_in_tm?(tm) when is_tuple(tm),
+    do: tm |> Tuple.to_list() |> Enum.any?(&f32_helper_in_tm?/1)
+
+  defp f32_helper_in_tm?(tm) when is_list(tm), do: Enum.any?(tm, &f32_helper_in_tm?/1)
+  defp f32_helper_in_tm?(_), do: false
+
   defp f32_runtime(funs) do
-    if Muro.Emit.Gfold2.any_in_funs?(funs) do
+    if f32_helpers_needed?(funs) do
       """
       fn muro__f32_canon(a: f32) -> f32 {
           if (a.to_bits() & 0x7FFF_FFFFu32) > 0x7F80_0000u32 {

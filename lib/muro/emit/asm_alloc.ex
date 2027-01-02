@@ -44,6 +44,10 @@ defmodule Muro.Emit.AsmAlloc do
   @high_callee [8, 9, 10, 11]
   @prefer_free @low_caller ++ @low_callee ++ @high_caller ++ @high_callee
   @prefer_call @low_callee ++ @high_callee
+  @s_caller Enum.to_list(0..15)
+  @s_callee Enum.to_list(16..31)
+  @s_prefer_free @s_caller ++ @s_callee
+  @s_prefer_call @s_callee
 
   # Helpers a `{:fx, ...}` sequence may `bl` without dropping the r7
   # window. A `{:call, name, ...}` already keeps the window: r7 is
@@ -78,6 +82,7 @@ defmodule Muro.Emit.AsmAlloc do
     muro_umul64 muro_nmul64 muro_nmul_wide muro_udiv64 muro_urem64
     muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64
     muro_scadd64 muro_scsub64 muro_scmul64
+    muro_f32_min muro_f32_max muro_f32_rsqrt
     muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put
     muro_alloc muro_arena_init
     muro_suc muro_from_u64 muro_to_u64 muro_reset muro_trap
@@ -122,6 +127,7 @@ defmodule Muro.Emit.AsmAlloc do
     muro_umul64 muro_nmul64 muro_nmul_wide muro_udiv64 muro_urem64
     muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64
     muro_scadd64 muro_scsub64 muro_scmul64
+    muro_f32_min muro_f32_max muro_f32_rsqrt
     muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put
     muro_alloc muro_arena_init
     muro_suc muro_from_u64 muro_to_u64 muro_reset muro_trap
@@ -449,7 +455,8 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp lay(spec, ops, live_in, live_out, scratch, push_r7, near) do
     reserved = reserved_of(spec, scratch)
-    assign = allocate(ops, live_in, live_out, reserved)
+    fvars = Map.get(spec, :fvars, MapSet.new())
+    assign = allocate(ops, live_in, live_out, reserved, fvars)
     frame = frame(spec, ops, assign, scratch, push_r7, near)
     {assign, frame}
   end
@@ -529,6 +536,8 @@ defmodule Muro.Emit.AsmAlloc do
   defp uses_of({:ret, pairs}), do: Enum.map(pairs, &elem(&1, 0))
   defp uses_of({:call, _, args, _}), do: Enum.map(args, &elem(&1, 0))
   defp uses_of({:op, _, uses, _, _}), do: uses
+  defp uses_of({:fop, _, fuses, _, guses, _, _}), do: fuses ++ guses
+  defp uses_of({:mov, _, src}), do: [src]
   defp uses_of({:fx, _, uses, _, _, _, _}), do: uses
   defp uses_of({:cbr, uses, _, _, _}), do: uses
   defp uses_of({:mstr, src, _, _}), do: [src]
@@ -538,6 +547,8 @@ defmodule Muro.Emit.AsmAlloc do
   defp defs_of({:bind, v, _}), do: [v]
   defp defs_of({:call, _, _, rets}), do: Enum.map(rets, &elem(&1, 0))
   defp defs_of({:op, defs, _, _, _}), do: defs
+  defp defs_of({:fop, fdefs, _, gdefs, _, _, _}), do: fdefs ++ gdefs
+  defp defs_of({:mov, dst, _}), do: [dst]
   defp defs_of({:fx, defs, _, _, _, _, _}), do: defs
   defp defs_of({:mldr, dst, _, _}), do: [dst]
   defp defs_of({:madr, dst, _, _}), do: [dst]
@@ -576,12 +587,12 @@ defmodule Muro.Emit.AsmAlloc do
   # successor chain stays in one register. A value still live after a
   # call is marked and takes a callee-saved register.
   @doc false
-  def allocate(ops, reserved \\ []) when is_list(ops) do
+  def allocate(ops, reserved \\ [], fvars \\ MapSet.new()) when is_list(ops) do
     {live_in, live_out} = liveness(ops)
-    allocate(ops, live_in, live_out, reserved)
+    allocate(ops, live_in, live_out, reserved, fvars)
   end
 
-  defp allocate(ops, live_in, live_out, reserved) do
+  defp allocate(ops, live_in, live_out, reserved, fvars) do
     calls =
       ops
       |> Enum.with_index()
@@ -605,20 +616,64 @@ defmodule Muro.Emit.AsmAlloc do
       end)
       |> Enum.sort_by(&{&1.start, &1.end, &1.v})
 
+    {f_ivs, g_ivs} = Enum.split_with(ivs, &MapSet.member?(fvars, &1.v))
+    g_assign = assign_bank(g_ivs, :reg, &pool(&1, reserved), %{})
+    f_assign = assign_bank(f_ivs, :sreg, &spool/1, f_hints(ops, fvars))
+
+    Map.merge(g_assign, f_assign)
+    |> spill_index()
+    |> pin_incoming(ops)
+  end
+
+  defp assign_bank([], _tag, _pool_fn, _hints), do: %{}
+
+  defp assign_bank(ivs, tag, pool_fn, hints) do
     ivs
     |> Enum.reduce({%{}, []}, fn iv, {assign, active} ->
       active = Enum.reject(active, fn a -> a.end < iv.start end)
-      pool = pool(iv.call, reserved)
+      pool = pool_fn.(iv.call)
       used = MapSet.new(active, & &1.reg)
+      hint = Map.get(hints, iv.v)
 
-      case Enum.find(pool, &(not MapSet.member?(used, &1))) do
-        nil -> spill_one(iv, active, assign, pool)
-        reg -> {Map.put(assign, iv.v, {:reg, reg}), [Map.put(iv, :reg, reg) | active]}
+      picked =
+        if hint != nil and hint in pool and not MapSet.member?(used, hint) do
+          hint
+        else
+          Enum.find(pool, &(not MapSet.member?(used, &1)))
+        end
+
+      case picked do
+        nil -> spill_one(iv, active, assign, pool, tag)
+        reg -> {Map.put(assign, iv.v, {tag, reg}), [Map.put(iv, :reg, reg) | active]}
       end
     end)
     |> elem(0)
-    |> spill_index()
-    |> pin_incoming(ops)
+  end
+
+  defp spool(true), do: @s_prefer_call
+  defp spool(false), do: @s_prefer_free
+
+  defp f_hints(ops, fvars) do
+    if MapSet.size(fvars) == 0 do
+      %{}
+    else
+      Enum.reduce(ops, %{}, fn
+        {:bind, v, {:sreg, k}}, acc ->
+          if MapSet.member?(fvars, v), do: Map.put_new(acc, v, k), else: acc
+
+        {:ret, pairs}, acc ->
+          Enum.reduce(pairs, acc, fn
+            {v, {:sreg, k}}, a ->
+              if MapSet.member?(fvars, v), do: Map.put_new(a, v, k), else: a
+
+            _, a ->
+              a
+          end)
+
+        _, acc ->
+          acc
+      end)
+    end
   end
 
   # A spilled virtual whose only definition is one incoming stack slot
@@ -689,7 +744,7 @@ defmodule Muro.Emit.AsmAlloc do
   defp pool(true, reserved), do: Enum.reject(@prefer_call, &(&1 in reserved))
   defp pool(false, reserved), do: Enum.reject(@prefer_free, &(&1 in reserved))
 
-  defp spill_one(iv, active, assign, pool) do
+  defp spill_one(iv, active, assign, pool, tag) do
     victim =
       active
       |> Enum.filter(&(&1.reg in pool and &1.end > iv.end))
@@ -697,7 +752,7 @@ defmodule Muro.Emit.AsmAlloc do
 
     if victim do
       active = Enum.reject(active, &(&1.v == victim.v))
-      assign = assign |> Map.delete(victim.v) |> Map.put(iv.v, {:reg, victim.reg})
+      assign = assign |> Map.delete(victim.v) |> Map.put(iv.v, {tag, victim.reg})
       assign = Map.put(assign, victim.v, :spill)
       {assign, [Map.put(iv, :reg, victim.reg) | active]}
     else
@@ -724,6 +779,9 @@ defmodule Muro.Emit.AsmAlloc do
     # does not expect back, and Thumb-1 push cannot name it either.
     highs =
       for({_, {:reg, r}} <- assign, r in @high_callee, do: r) |> Enum.uniq() |> Enum.sort()
+
+    s_push =
+      for({_, {:sreg, s}} <- assign, s in @s_callee, do: s) |> Enum.uniq() |> Enum.sort()
 
     # r4–r6 are callee-saved. An assigned r6 is saved like r4 and r5.
     # A fixed sequence that writes one of them must save it too, even
@@ -760,15 +818,16 @@ defmodule Muro.Emit.AsmAlloc do
 
     push = Enum.sort(low_saved) ++ if(push_r7, do: [@scratch], else: [])
     push = if need_lr, do: push ++ [:lr], else: push
-    # High registers are pushed, not stored in the frame. `push_bytes`
-    # counts both pushes, so an incoming address stays `frame + push + off`.
-    # The in-frame high slots (`high_n`) stay zero.
-    laid = layout(spec, spill_n, emerg, 0, (length(push) + length(highs)) * 4)
+    # High registers and callee-saved VFP registers are pushed, not
+    # stored in the frame. `push_bytes` counts all pushes, so an
+    # incoming address stays `frame + push + off`.
+    laid = layout(spec, spill_n, emerg, 0, (length(push) + length(highs) + length(s_push)) * 4)
     far = far?(laid, ops)
 
     %{
       laid
       | highs: highs,
+        s_push: s_push,
         push: push,
         scratch: scratch,
         far: far,
@@ -778,6 +837,7 @@ defmodule Muro.Emit.AsmAlloc do
   end
 
   defp ntemp_of({:op, _, _, n, _}), do: n
+  defp ntemp_of({:fop, _, _, _, _, n, _}), do: n
   defp ntemp_of(_), do: 0
 
   defp fx?(ops), do: Enum.any?(ops, &match?({:fx, _, _, _, _, _, _}, &1))
@@ -828,6 +888,7 @@ defmodule Muro.Emit.AsmAlloc do
       bytes: raw,
       push_bytes: push_bytes,
       highs: [],
+      s_push: [],
       push: [],
       scratch: false,
       far: false,
@@ -913,15 +974,16 @@ defmodule Muro.Emit.AsmAlloc do
       raise "asm alloc saves a high register with an empty push"
     end
 
-    sp_adjust("sub", frame.bytes)
+    save_vfp(frame) ++ sp_adjust("sub", frame.bytes)
   end
 
   defp prologue(push, frame) do
-    ["  push {#{reg_list(push)}}"] ++ save_high(frame) ++ sp_adjust("sub", frame.bytes)
+    ["  push {#{reg_list(push)}}"] ++
+      save_high(frame) ++ save_vfp(frame) ++ sp_adjust("sub", frame.bytes)
   end
 
   defp epilogue([], frame),
-    do: sp_adjust("add", frame.bytes) ++ restore_high(frame) ++ ["  bx lr"]
+    do: sp_adjust("add", frame.bytes) ++ restore_vfp(frame) ++ restore_high(frame) ++ ["  bx lr"]
 
   defp epilogue(push, frame) do
     pop =
@@ -931,8 +993,35 @@ defmodule Muro.Emit.AsmAlloc do
         ["  pop {#{reg_list(push)}}", "  bx lr"]
       end
 
-    sp_adjust("add", frame.bytes) ++ restore_high(frame) ++ pop
+    sp_adjust("add", frame.bytes) ++ restore_vfp(frame) ++ restore_high(frame) ++ pop
   end
+
+  defp save_vfp(%{s_push: []}), do: []
+
+  defp save_vfp(%{s_push: regs}) do
+    Enum.map(vfp_runs(regs), fn {a, b} -> "  vpush {#{vfp_range(a, b)}}" end)
+  end
+
+  defp restore_vfp(%{s_push: []}), do: []
+
+  defp restore_vfp(%{s_push: regs}) do
+    regs
+    |> vfp_runs()
+    |> Enum.reverse()
+    |> Enum.map(fn {a, b} -> "  vpop {#{vfp_range(a, b)}}" end)
+  end
+
+  defp vfp_runs([h | t]) do
+    {runs, cur} =
+      Enum.reduce(t, {[], {h, h}}, fn x, {runs, {a, b}} ->
+        if x == b + 1, do: {runs, {a, x}}, else: {[{a, b} | runs], {x, x}}
+      end)
+
+    Enum.reverse([cur | runs])
+  end
+
+  defp vfp_range(a, a), do: "s#{a}"
+  defp vfp_range(a, b), do: "s#{a}-s#{b}"
 
   defp pop_of(push),
     do:
@@ -1722,7 +1811,13 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp emit_op({:ret, pairs}, _i, assign, frame, _li, _lo, st, _ops) do
     {lines, st} =
-      pcopy(for({v, reg} <- pairs, do: {{:reg, reg}, home(v, assign, frame)}), frame, st)
+      pcopy(
+        for {v, reg} <- pairs do
+          {reg_loc(reg), home(v, assign, frame)}
+        end,
+        frame,
+        st
+      )
 
     {lines, %{st | emerg_used: 0}}
   end
@@ -1745,20 +1840,65 @@ defmodule Muro.Emit.AsmAlloc do
       end)
 
     {reg_lines, st} =
-      pcopy(for({v, {:reg, r}} <- regs, do: {{:reg, r}, home(v, assign, frame)}), frame, st)
+      pcopy(
+        for({v, dst} <- regs, do: {reg_loc(dst), home(v, assign, frame)}),
+        frame,
+        st
+      )
 
     {ret_lines, st} =
       pcopy(
         for(
-          {v, {:reg, r}} <- rets,
+          {v, src} <- rets,
           Map.has_key?(assign, v),
-          do: {home(v, assign, frame), {:reg, r}}
+          do: {home(v, assign, frame), reg_loc(src)}
         ),
         frame,
         st
       )
 
     {stack_lines ++ reg_lines ++ ["  bl #{name}"] ++ ret_lines, %{st | emerg_used: 0}}
+  end
+
+  defp emit_op({:mov, dst, src}, _i, assign, frame, _li, _lo, st, _ops) do
+    if Map.has_key?(assign, dst) do
+      {lines, st} = move(home(dst, assign, frame), home(src, assign, frame), frame, st)
+      {lines, %{st | emerg_used: 0}}
+    else
+      {[], st}
+    end
+  end
+
+  defp emit_op(
+         {:fop, fdefs, fuses, gdefs, guses, ntemp, fun},
+         i,
+         assign,
+         frame,
+         live_in,
+         live_out,
+         st,
+         _ops
+       ) do
+    live_fdefs = Enum.filter(fdefs, &Map.has_key?(assign, &1))
+    live_gdefs = Enum.filter(gdefs, &Map.has_key?(assign, &1))
+
+    if (fdefs != [] or gdefs != []) and live_fdefs == [] and live_gdefs == [] do
+      {[], st}
+    else
+      emit_fop(
+        fdefs,
+        fuses,
+        gdefs,
+        guses,
+        ntemp,
+        fun,
+        assign,
+        frame,
+        Map.fetch!(live_in, i),
+        Map.fetch!(live_out, i),
+        st
+      )
+    end
   end
 
   defp emit_op({:op, defs, uses, ntemp, fun}, i, assign, frame, live_in, live_out, st, _ops) do
@@ -1855,11 +1995,16 @@ defmodule Muro.Emit.AsmAlloc do
     end
   end
 
+  defp reg_loc({:reg, r}), do: {:reg, r}
+  defp reg_loc({:sreg, s}), do: {:sreg, s}
+  defp reg_loc(r) when is_integer(r), do: {:reg, r}
+
   defp fresh(st), do: {"#{st.prefix}#{st.labels}", %{st | labels: st.labels + 1}}
 
   defp home(v, assign, frame) do
     case Map.fetch!(assign, v) do
       {:reg, r} -> {:reg, r}
+      {:sreg, s} -> {:sreg, s}
       {:spill, s} -> {:abs, frame.spill_at + 4 * s}
       {:in, off} -> {:abs, incoming_at(frame, off)}
     end
@@ -1868,6 +2013,7 @@ defmodule Muro.Emit.AsmAlloc do
   defp incoming_at(frame, off), do: frame.bytes + frame.push_bytes + off
 
   defp src_loc({:reg, n}, _frame), do: {:reg, n}
+  defp src_loc({:sreg, s}, _frame), do: {:sreg, s}
   defp src_loc({:in, off}, frame), do: {:abs, incoming_at(frame, off)}
 
   defp mem_at(frame, id, word), do: Map.fetch!(frame.mem_off, id) + 4 * word
@@ -1999,6 +2145,200 @@ defmodule Muro.Emit.AsmAlloc do
     end
   end
 
+  defp emit_fop(fdefs, fuses, gdefs, guses, ntemp, fun, assign, frame, live_in, live_out, st) do
+    fkeep = MapSet.new(fuses)
+    gkeep = MapSet.new(guses)
+
+    {fuse_regs, fsetup, ftaken, st} =
+      Enum.reduce(fuses, {[], [], MapSet.new(), st}, fn v, {regs, setup, taken, st} ->
+        {sreg, more, st} =
+          materialize_s(v, assign, frame, taken, live_in, live_out, fkeep, st)
+
+        {regs ++ [sreg], setup ++ more, MapSet.put(taken, sreg), st}
+      end)
+
+    {fdef_regs, fdef_setup, fdef_homes, _fdef_taken, st} =
+      Enum.reduce(fdefs, {[], [], [], MapSet.new(), st}, fn v, {regs, setup, homes, dtaken, st} ->
+        case Map.get(assign, v) do
+          {:sreg, s} ->
+            if not MapSet.member?(dtaken, s) do
+              {regs ++ [s], setup, homes, MapSet.put(dtaken, s), st}
+            else
+              {t, more, st} =
+                take_s_temp(
+                  MapSet.union(ftaken, dtaken),
+                  assign,
+                  frame,
+                  live_in,
+                  live_out,
+                  fkeep,
+                  st
+                )
+
+              {regs ++ [t], setup ++ more, homes ++ [{{:sreg, s}, t}], MapSet.put(dtaken, t), st}
+            end
+
+          nil ->
+            {t, more, st} =
+              take_s_temp(
+                MapSet.union(ftaken, dtaken),
+                assign,
+                frame,
+                live_in,
+                live_out,
+                fkeep,
+                st
+              )
+
+            {regs ++ [t], setup ++ more, homes, MapSet.put(dtaken, t), st}
+
+          _ ->
+            loc = home(v, assign, frame)
+
+            {t, more, st} =
+              take_s_temp(
+                MapSet.union(ftaken, dtaken),
+                assign,
+                frame,
+                live_in,
+                live_out,
+                fkeep,
+                st
+              )
+
+            {regs ++ [t], setup ++ more, homes ++ [{loc, t}], MapSet.put(dtaken, t), st}
+        end
+      end)
+
+    {guse_regs, gsetup, gtaken, st} =
+      Enum.reduce(guses, {[], [], MapSet.new(), st}, fn v, {regs, setup, taken, st} ->
+        {reg, more, st} = materialize(v, assign, frame, taken, live_in, live_out, gkeep, st)
+        {regs ++ [reg], setup ++ more, MapSet.put(taken, reg), st}
+      end)
+
+    {gdef_regs, gdef_setup, gdef_homes, gtaken, st} =
+      Enum.reduce(gdefs, {[], [], [], gtaken, st}, fn v, {regs, setup, homes, taken, st} ->
+        case Map.get(assign, v) do
+          {:reg, r} when r <= 6 ->
+            if not MapSet.member?(taken, r) do
+              {regs ++ [r], setup, homes, MapSet.put(taken, r), st}
+            else
+              {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, gkeep, st)
+              {regs ++ [t], setup ++ more, homes ++ [{{:reg, r}, t}], MapSet.put(taken, t), st}
+            end
+
+          nil ->
+            {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, gkeep, st)
+            {regs ++ [t], setup ++ more, homes, MapSet.put(taken, t), st}
+
+          _ ->
+            loc = home(v, assign, frame)
+            {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, gkeep, st)
+            {regs ++ [t], setup ++ more, homes ++ [{loc, t}], MapSet.put(taken, t), st}
+        end
+      end)
+
+    {temps, temp_setup, st} =
+      if ntemp == 0 do
+        {[], [], st}
+      else
+        Enum.reduce(1..ntemp, {[], [], gtaken, st}, fn _, {regs, setup, taken, st} ->
+          {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, gkeep, st)
+          {regs ++ [t], setup ++ more, MapSet.put(taken, t), st}
+        end)
+        |> then(fn {regs, setup, _taken, st} -> {regs, setup, st} end)
+      end
+
+    lines = fun.(fdef_regs, fuse_regs, gdef_regs, guse_regs, temps)
+    st = clobber_base(lines, st)
+
+    {fdef_copy, st} =
+      Enum.reduce(fdef_homes, {[], st}, fn {loc, t}, {acc, st} ->
+        {more, st} = move(loc, {:sreg, t}, frame, st)
+        {acc ++ more, st}
+      end)
+
+    {gdef_copy, st} =
+      Enum.reduce(gdef_homes, {[], st}, fn {loc, t}, {acc, st} ->
+        {more, st} = move(loc, {:reg, t}, frame, st)
+        {acc ++ more, st}
+      end)
+
+    {restore, st} = restore_evict(st, frame)
+
+    {fsetup ++
+       fdef_setup ++
+       gsetup ++ gdef_setup ++ temp_setup ++ lines ++ fdef_copy ++ gdef_copy ++ restore,
+     clear_evict(st)}
+  end
+
+  defp materialize_s(v, assign, frame, taken, live_in, live_out, keep, st) do
+    case home(v, assign, frame) do
+      {:sreg, s} ->
+        if MapSet.member?(taken, s) do
+          {t, more, st} = take_s_temp(taken, assign, frame, live_in, live_out, keep, st)
+          {t, more ++ ["  vmov.f32 s#{t}, s#{s}"], st}
+        else
+          {s, [], st}
+        end
+
+      {:reg, r} ->
+        {t, more, st} = take_s_temp(taken, assign, frame, live_in, live_out, keep, st)
+        {t, more ++ ["  vmov s#{t}, r#{r}"], st}
+
+      {:abs, off} ->
+        {t, more, st} = take_s_temp(taken, assign, frame, live_in, live_out, keep, st)
+        {ls, st} = vmem_ld(t, off, frame, st)
+        {t, more ++ ls, st}
+    end
+  end
+
+  defp s_temp_ok?(s, frame) do
+    s <= 15 or s in frame.s_push
+  end
+
+  defp take_s_temp(taken, assign, frame, live_in, live_out, keep, st) do
+    free =
+      Enum.find(0..31, fn s ->
+        s_temp_ok?(s, frame) and not MapSet.member?(taken, s) and
+          not s_blocked?(s, assign, live_in, live_out, keep)
+      end)
+
+    case free do
+      nil -> evict_one_s(taken, assign, frame, live_in, live_out, keep, st)
+      s -> {s, [], st}
+    end
+  end
+
+  defp s_blocked?(s, assign, live_in, live_out, keep) do
+    Enum.any?(live_in, fn v ->
+      case Map.get(assign, v) do
+        {:sreg, ^s} -> MapSet.member?(live_out, v) or MapSet.member?(keep, v)
+        _ -> false
+      end
+    end)
+  end
+
+  defp evict_one_s(taken, assign, frame, live_in, live_out, keep, st) do
+    s =
+      Enum.find(0..31, fn s ->
+        s_temp_ok?(s, frame) and not MapSet.member?(taken, s) and
+          s_blocked?(s, assign, live_in, live_out, keep)
+      end) ||
+        Enum.find(0..31, &(s_temp_ok?(&1, frame) and not MapSet.member?(taken, &1)))
+
+    case s do
+      nil ->
+        raise "asm alloc ran out of VFP registers"
+
+      s ->
+        {off, st} = take_emerg(st, frame)
+        st = %{st | evicted: [{:s, s, off} | st.evicted]}
+        {ls, st} = vmem_st(s, off, frame, st)
+        {s, ls, st}
+    end
+  end
+
   defp restore_evict(%{evicted: []} = st, _frame), do: {[], st}
 
   defp restore_evict(st, frame) do
@@ -2007,9 +2347,14 @@ defmodule Muro.Emit.AsmAlloc do
     # An empty evict list must not drop a live r7 window: a later
     # instruction, including a `{:call, ...}` that preserves r7, should
     # still see it.
-    Enum.reduce(Enum.reverse(st.evicted), {[], %{st | base: nil}}, fn {r, off}, {ls, st} ->
-      {more, st} = mem_ld(r, off, frame, st)
-      {ls ++ more, st}
+    Enum.reduce(Enum.reverse(st.evicted), {[], %{st | base: nil}}, fn
+      {:s, s, off}, {ls, st} ->
+        {more, st} = vmem_ld(s, off, frame, st)
+        {ls ++ more, st}
+
+      {r, off}, {ls, st} ->
+        {more, st} = mem_ld(r, off, frame, st)
+        {ls ++ more, st}
     end)
   end
 
@@ -2149,7 +2494,8 @@ defmodule Muro.Emit.AsmAlloc do
         raise "asm alloc copy did not finish"
 
       true ->
-        src_regs = for {_, {:reg, r}} <- pairs, do: r
+        src_regs =
+          for {_, src} <- pairs, match?({:reg, _}, src) or match?({:sreg, _}, src), do: src
 
         case Enum.find(pairs, fn {dst, _} -> not reg_in?(dst, src_regs) end) do
           {dst, src} ->
@@ -2164,29 +2510,47 @@ defmodule Muro.Emit.AsmAlloc do
             )
 
           nil ->
-            break_cycle(pairs, frame, st, acc, spins)
+            break_cycle(pairs, frame, st, acc, spins, src_regs)
         end
     end
   end
 
-  defp break_cycle(pairs, frame, st, acc, spins) do
+  defp break_cycle(pairs, frame, st, acc, spins, src_regs) do
+    r7_busy? = {:reg, @scratch} in src_regs
+
     cycle =
-      Enum.find(pairs, fn
-        {{:reg, _}, {:reg, s}} ->
-          s != @scratch and
+      if r7_busy? do
+        nil
+      else
+        Enum.find(pairs, fn
+          {{:reg, _}, {:reg, s}} ->
+            s != @scratch and
+              Enum.any?(pairs, fn
+                {{:reg, d}, _} -> d == s
+                _ -> false
+              end)
+
+          {{:sreg, _}, {:sreg, s}} ->
             Enum.any?(pairs, fn
-              {{:reg, d}, _} -> d == s
+              {{:sreg, d}, _} -> d == s
               _ -> false
             end)
 
-        _ ->
-          false
-      end)
+          _ ->
+            false
+        end)
+      end
 
     case cycle do
       {{:reg, _} = dst, {:reg, rs}} = pair ->
         rest = List.delete(pairs, pair)
         lines = [mov_rr(@scratch, rs)]
+        st = %{st | base: nil}
+        pcopy_loop([{dst, {:reg, @scratch}} | rest], frame, st, acc ++ lines, spins + 1)
+
+      {{:sreg, _} = dst, {:sreg, ss}} = pair ->
+        rest = List.delete(pairs, pair)
+        lines = ["  vmov r#{@scratch}, s#{ss}"]
         st = %{st | base: nil}
         pcopy_loop([{dst, {:reg, @scratch}} | rest], frame, st, acc ++ lines, spins + 1)
 
@@ -2201,7 +2565,7 @@ defmodule Muro.Emit.AsmAlloc do
     pcopy_loop([{dst, {:abs, off}} | rest], frame, st, acc ++ lines, spins + 1)
   end
 
-  defp reg_in?({:reg, r}, src_regs), do: r in src_regs
+  defp reg_in?({tag, _} = reg, src_regs) when tag in [:reg, :sreg], do: reg in src_regs
   defp reg_in?(_, _), do: false
 
   defp move(dst, src, _frame, st) when dst == src, do: {[], st}
@@ -2210,6 +2574,27 @@ defmodule Muro.Emit.AsmAlloc do
     line = mov_rr(rd, rs)
     st = if rd == @scratch, do: %{st | base: nil}, else: st
     {[line], st}
+  end
+
+  defp move({:sreg, sd}, {:sreg, ss}, _frame, st) do
+    {["  vmov.f32 s#{sd}, s#{ss}"], st}
+  end
+
+  defp move({:sreg, sd}, {:reg, rs}, _frame, st) do
+    {["  vmov s#{sd}, r#{rs}"], st}
+  end
+
+  defp move({:reg, rd}, {:sreg, ss}, _frame, st) do
+    st = if rd == @scratch, do: %{st | base: nil}, else: st
+    {["  vmov r#{rd}, s#{ss}"], st}
+  end
+
+  defp move({:sreg, sd}, {:abs, off}, frame, st) do
+    vmem_ld(sd, off, frame, st)
+  end
+
+  defp move({:abs, off}, {:sreg, ss}, frame, st) do
+    vmem_st(ss, off, frame, st)
   end
 
   defp move({:reg, rd}, {:abs, off}, frame, st) when rd <= 7 do
@@ -2281,6 +2666,24 @@ defmodule Muro.Emit.AsmAlloc do
   defp mem_st(r, off, _frame, st) do
     {ls, st, disp} = ensure_base(off, st)
     {ls ++ ["  str r#{r}, [r#{@scratch}, ##{disp}]"], st}
+  end
+
+  defp vmem_ld(s, off, _frame, st) when off <= 1020 and rem(off, 4) == 0 do
+    {["  vldr.32 s#{s}, [sp, ##{off}]"], st}
+  end
+
+  defp vmem_ld(s, off, _frame, st) do
+    {ls, st, disp} = ensure_base(off, st)
+    {ls ++ ["  vldr.32 s#{s}, [r#{@scratch}, ##{disp}]"], st}
+  end
+
+  defp vmem_st(s, off, _frame, st) when off <= 1020 and rem(off, 4) == 0 do
+    {["  vstr.32 s#{s}, [sp, ##{off}]"], st}
+  end
+
+  defp vmem_st(s, off, _frame, st) do
+    {ls, st, disp} = ensure_base(off, st)
+    {ls ++ ["  vstr.32 s#{s}, [r#{@scratch}, ##{disp}]"], st}
   end
 
   defp ensure_base(off, _st) when rem(off, 4) != 0 do
@@ -2399,7 +2802,7 @@ defmodule Muro.Emit.AsmAlloc do
   # Instructions with no destination register. Every other Thumb
   # instruction writes its first operand, so the check does not depend
   # on knowing each mnemonic that can write r7.
-  @no_dest ~w(str strb strh push cmp cmn tst b bl bx blx bkpt nop svc dmb dsb isb cpsid cpsie)
+  @no_dest ~w(str strb strh vstr vstr.32 push vpush vpop cmp cmn tst vcmp.f32 it itt ite b bl bx blx bkpt nop svc dmb dsb isb cpsid cpsie)
   @branches ~w(beq bne bcs bcc bhs blo bmi bpl bvs bvc bhi bls bge blt bgt ble bal)
 
   @doc false
@@ -2498,7 +2901,7 @@ defmodule Muro.Emit.AsmAlloc do
   # that bypasses the bump, rather than silently miscompiling.
   defp refuse_emerg_overlap!(lines, save_offs) do
     Enum.each(lines, fn line ->
-      case Regex.run(~r/str r\d+, \[sp, #(\d+)\]/, line) do
+      case Regex.run(~r/(?:str r|vstr\.32 s)\d+, \[sp, #(\d+)\]/, line) do
         [_, off] ->
           if String.to_integer(off) in save_offs do
             raise "asm alloc emergency save overlapped a copy slot"

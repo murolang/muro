@@ -365,7 +365,7 @@ defmodule Muro.IR.Loop do
   # Children first, then one attempt at the node. The result is not
   # walked again. Call opening reads the lowered, unfused callees.
 
-  @scalar [:u8, :u32, :u64, :i64, :nat, :unit, :wbool, :string, :slice, :atom]
+  @scalar [:u8, :u32, :u64, :i64, :f32, :nat, :unit, :wbool, :string, :slice, :atom]
 
   defp fuse_tm({:gfold2, _} = t, _by_name), do: t
 

@@ -83,6 +83,7 @@ defmodule Muro.IR do
       spec_env: %{},
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
+      scalar_aliases: Keyword.get(opts, :scalar_aliases, :all),
       machine_detail: Keyword.get(opts, :machine_detail, false),
       type_params: Keyword.get(opts, :type_params, false),
       gfold2: Keyword.get(opts, :gfold2, %{}),
@@ -119,6 +120,7 @@ defmodule Muro.IR do
       spec_env: %{},
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
+      scalar_aliases: Keyword.get(opts, :scalar_aliases, :all),
       machine_detail: Keyword.get(opts, :machine_detail, false),
       type_params: Keyword.get(opts, :type_params, false),
       gfold2: Keyword.get(opts, :gfold2, %{}),
@@ -2043,18 +2045,30 @@ defmodule Muro.IR do
 
       map_size(st.gfold2) > 0 ->
         case gfold2_alias_layout(t, st.book, st.all_specs, st.spec_env, st.closures) do
-          {:ok, lay} -> {:ok, lay}
-          :none -> {:ok, :opaque}
+          {:ok, lay} ->
+            {:ok, lay}
+
+          :none ->
+            if not st.refuse_f32 do
+              eval_allowed_scalar_alias(st, t)
+            else
+              {:ok, :opaque}
+            end
         end
 
       not st.refuse_f32 ->
-        case eval_scalar_alias_layout(t, st.all_specs, st.spec_env) do
-          {:ok, lay} -> {:ok, lay}
-          :none -> {:ok, :opaque}
-        end
+        eval_allowed_scalar_alias(st, t)
 
       true ->
         {:ok, :opaque}
+    end
+  end
+
+  defp eval_allowed_scalar_alias(st, t) do
+    case eval_scalar_alias_layout(t, st.all_specs, st.spec_env) do
+      {:ok, :f32} -> {:ok, :f32}
+      {:ok, lay} when st.scalar_aliases == :all -> {:ok, lay}
+      _ -> {:ok, :opaque}
     end
   end
 
@@ -2301,6 +2315,9 @@ defmodule Muro.IR do
 
           :string ->
             {:ok, {{:wrd, :string, :some, [t]}, {:opt, :string}}}
+
+          :f32 ->
+            {:ok, {{:wrd, :f32, :some, [t]}, {:opt, :f32}}}
 
           _ ->
             {:error, "c:unsupported"}

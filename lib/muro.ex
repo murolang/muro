@@ -694,7 +694,7 @@ defmodule Muro do
   def emit_asm(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
     dir = Path.dirname(path)
-    render_opts = Keyword.take(opts, [:skip_unsupported, :prefix, :lowering, :explain])
+    render_opts = Keyword.take(opts, [:skip_unsupported, :prefix, :lowering, :explain, :cpu])
 
     with {:ok, book} <- checked_book(path, opts),
          {:ok, source} <- Emit.Asm.render(book, stem, render_opts) do

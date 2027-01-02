@@ -217,6 +217,7 @@ defmodule Muro.IR.Rep do
 
   def type_layout(book, {:ann, e, _}), do: type_layout(book, e)
   def type_layout(_book, :i64), do: :i64
+  def type_layout(_book, :f32ty), do: :f32
   def type_layout(_book, {:word, {:ty, :u8}, []}), do: :u8
   def type_layout(_book, {:word, {:ty, :u32}, []}), do: :u32
   def type_layout(_book, {:word, {:ty, :u64}, []}), do: :u64

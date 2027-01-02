@@ -28,7 +28,7 @@ defmodule Muro.CLI.Emit do
           "v       <stem>.v beside the book, one V module",
           "bend    <stem>.bend beside the book, one Bend 2 file",
           "cobol   <stem>.cob beside the book, free-format GnuCOBOL",
-          "asm     <stem>.s, Thumb for Cortex-M0",
+          "asm     <stem>.s, Thumb for Cortex-M (cortex-m0, m4, m4f, or m7)",
           "otp     <stem>_otp.ex, a GenServer per process",
           "exunit    one ExUnit module for the closed equations",
           "pytest    equations and order tests; --checker-only prints the checker",
@@ -172,6 +172,14 @@ defmodule Muro.CLI.Emit do
           "With --backend asm, prepend TEXT to every symbol this file defines, including the Nat runtime, the protocol helpers, and session labels. TEXT is joined as written, with no extra character: pass ws_ to get ws_has. It must match ^[A-Za-z_][A-Za-z0-9_]*$. A local label .Lname becomes .LTEXTname, so it stays out of the symbol table. A symbol is renamed only where a symbol stands: a label, a .global, .type, .size or .word operand, a .section name or comdat group, a branch target, a term after =, and the label of ldr or adr. A mnemonic, a register, and any other directive operand (unified, cortex-m0, %progbits, comdat) are never renamed, so a run may be named after one. The weak COMDAT literals keep their names so books with the same bytes share one copy: muro_b_<64 hex digits of the SHA-256 of the bytes>, and muro_empty_bytes. The file defines every symbol it mentions, so it imports nothing for the host to provide. Reset_Handler and the vector table stay in the host file under those names. Use a different TEXT for each book so two images can be assembled separately and linked, even when both define has, hasToken, or lower. Absent, the names are unchanged and the file is the same bytes as before. Other backends refuse the flag."
       },
       %{
+        name: :asm_cpu,
+        type: :string,
+        value: "NAME",
+        default: "cortex-m0",
+        doc:
+          "With --backend asm, select the Cortex-M target CPU: cortex-m0 (default, ARMv6-M, no FPU), cortex-m4 (ARMv7E-M, no FPU), cortex-m4f (ARMv7E-M, VFPv4-SP fpv4-sp-d16, hard-float ABI in s0-s15), or cortex-m7 (ARMv7E-M, VFPv4-SP fpv4-sp-d16, hard-float ABI in s0-s15). Scalar F32 runs require cortex-m4f or cortex-m7 and are refused on targets without an FPU. Other backends refuse the flag."
+      },
+      %{
         name: :explain,
         type: :boolean,
         default: "false",
@@ -196,8 +204,8 @@ defmodule Muro.CLI.Emit do
           "    [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME]",
           "    [--v-module NAME] [--contracts] [--fuel N] [--runtime-module PATH]",
           "    [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear]",
-          "    [--asm-skip-unsupported] [--asm-prefix TEXT] [--explain]",
-          "    [--checker-only]"
+          "    [--asm-skip-unsupported] [--asm-prefix TEXT] [--asm-cpu NAME]",
+          "    [--explain] [--checker-only]"
         ])
       ),
       Muro.CLI.Text.section(
@@ -259,7 +267,9 @@ defmodule Muro.CLI.Emit do
             {"muro emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_",
              "Skip a run outside the fragment, prefix the rest, and link ws_has beside http_has."},
             {"muro emit book.muro --backend asm --explain",
-             "Name every run outside the Cortex-M0 fragment."}
+             "Name every run outside the Cortex-M0 fragment."},
+            {"muro emit dsp.muro --backend asm --asm-cpu cortex-m4f",
+             "Emit scalar F32 runs for Cortex-M4F (VFPv4-SP hard-float ABI in s0-s15)."}
           ],
           "\n\n"
         )
@@ -322,6 +332,7 @@ defmodule Muro.CLI.Emit do
         linear? = Keyword.get(parsed, :haskell_linear, false)
         asm_skip? = Keyword.get(parsed, :asm_skip_unsupported, false)
         asm_prefix = Keyword.get(parsed, :asm_prefix)
+        asm_cpu = Keyword.get(parsed, :asm_cpu)
         checker_only? = Keyword.get(parsed, :checker_only, false)
         explain? = Keyword.get(parsed, :explain, false)
 
@@ -346,11 +357,18 @@ defmodule Muro.CLI.Emit do
           asm_prefix != nil and backend != "asm" ->
             {:raise, "", "--asm-prefix is only valid with --backend asm"}
 
+          asm_cpu != nil and backend != "asm" ->
+            {:raise, "", "--asm-cpu is only valid with --backend asm"}
+
           explain? and backend not in ["asm", "verilog"] ->
             {:raise, "", "--explain is only valid with --backend asm or --backend verilog"}
 
           asm_prefix != nil && Muro.Emit.Asm.prefix_error(asm_prefix) != :ok ->
             {:error, message} = Muro.Emit.Asm.prefix_error(asm_prefix)
+            {:raise, "", message}
+
+          asm_cpu != nil && Muro.Emit.Asm.cpu_error(asm_cpu) != :ok ->
+            {:error, message} = Muro.Emit.Asm.cpu_error(asm_cpu)
             {:raise, "", message}
 
           emit_runtime? and runtime in [nil, ""] ->
@@ -389,7 +407,8 @@ defmodule Muro.CLI.Emit do
                 if(linear?, do: [linear: true], else: []) ++
                 if(asm_skip?, do: [skip_unsupported: true], else: []) ++
                 if(explain?, do: [explain: true], else: []) ++
-                if(is_binary(asm_prefix), do: [prefix: asm_prefix], else: [])
+                if(is_binary(asm_prefix), do: [prefix: asm_prefix], else: []) ++
+                if(is_binary(asm_cpu), do: [cpu: asm_cpu], else: [])
 
             case paths do
               [path] ->

@@ -38,7 +38,11 @@ defmodule Muro.Emit.Asm do
                 ~w(
                   r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15
                   sp lr pc ip sl fp sb
-                  text data bss global type word align syntax cpu thumb
+                  s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15
+                  s16 s17 s18 s19 s20 s21 s22 s23 s24 s25 s26 s27 s28 s29 s30 s31
+                  d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 d15
+                  fpscr apsr_nzcv
+                  text data bss global type word align syntax cpu fpu eabi_attribute thumb
                   section ltorg thumb_func
                 )
             )
@@ -48,6 +52,15 @@ defmodule Muro.Emit.Asm do
   @max_sub 508
 
   @prefix_re ~r/^[A-Za-z_][A-Za-z0-9_]*$/
+
+  @cpus %{
+    "cortex-m0" => :cortex_m0,
+    "cortex-m4" => :cortex_m4,
+    "cortex-m4f" => :cortex_m4f,
+    "cortex-m7" => :cortex_m7
+  }
+
+  @cpu_atoms [:cortex_m0, :cortex_m4, :cortex_m4f, :cortex_m7]
 
   @doc """
   Render `book` as one Cortex-M0 assembly file.
@@ -63,51 +76,48 @@ defmodule Muro.Emit.Asm do
   the same bytes as `render/2`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
-    case Muro.Emit.F32Refuse.prepare(book, :asm) do
-      {:error, msg} ->
-        {:error, msg}
-
-      {:ok, kept, notes} ->
-        banner = Muro.Emit.F32Refuse.banner(:asm, notes)
-
-        # A book where no operator run is carried has nothing else to
-        # emit. Trying the image would report the lambda around the
-        # operator, or the runs an import brought in. The comment is the
-        # whole file. A caller of a dropped run is not in that text.
-        # When one operator run is carried, the kept runs are emitted
-        # after the comments, even if an import adds an uncarried one.
-        if notes != [] and not Muro.Emit.F32Refuse.any_carried?(book) do
-          {:ok, banner}
-        else
-          case render_kept(kept, stem, opts) do
-            {:ok, src} -> {:ok, banner <> src}
-            other -> other
-          end
-        end
-    end
+    render_kept(book, stem, opts)
   end
 
   defp render_kept(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
     prefix = Keyword.get(opts, :prefix)
+    cpu_opt = Keyword.get(opts, :cpu)
 
-    case prefix_error(prefix) do
-      {:error, _} = err ->
-        err
+    with :ok <- prefix_error(prefix),
+         :ok <- cpu_error(cpu_opt) do
+      cpu = parse_cpu(cpu_opt)
+      mode = Keyword.get(opts, :lowering, :alloc)
+      explain? = Keyword.get(opts, :explain, false) == true
 
-      :ok ->
-        mode = Keyword.get(opts, :lowering, :alloc)
-        explain? = Keyword.get(opts, :explain, false) == true
-
-        if Keyword.get(opts, :skip_unsupported, false) do
-          render_skip(book, stem, mode, prefix)
-        else
-          case render_strict(book, stem, mode, explain?) do
-            {:ok, source} -> {:ok, apply_prefix(source, prefix)}
-            other -> other
-          end
+      if Keyword.get(opts, :skip_unsupported, false) do
+        render_skip(book, stem, mode, prefix, cpu)
+      else
+        case render_strict(book, stem, mode, explain?, cpu) do
+          {:ok, source} -> {:ok, apply_prefix(source, prefix)}
+          other -> other
         end
+      end
     end
   end
+
+  @doc false
+  def cpu_error(nil), do: :ok
+  def cpu_error(cpu) when cpu in @cpu_atoms, do: :ok
+  def cpu_error(cpu) when is_binary(cpu) and is_map_key(@cpus, cpu), do: :ok
+  def cpu_error(cpu), do: {:error, cpu_message(cpu)}
+
+  @doc false
+  def cpu_message(cpu) do
+    "asm: cpu must be one of cortex-m0, cortex-m4, cortex-m4f, cortex-m7, got #{inspect(cpu)}"
+  end
+
+  @doc false
+  def parse_cpu(nil), do: :cortex_m0
+  def parse_cpu(cpu) when cpu in @cpu_atoms, do: cpu
+  def parse_cpu(cpu) when is_binary(cpu), do: Map.fetch!(@cpus, cpu)
+
+  @doc false
+  def fpu?(cpu), do: cpu in [:cortex_m4f, :cortex_m7]
 
   @doc false
   def buffer_notes(source) when is_binary(source), do: AsmBcat.buffer_notes(source)
@@ -133,13 +143,13 @@ defmodule Muro.Emit.Asm do
 
   # The path a book takes when every run is required. A prefix is applied
   # by the caller. Do not print, and do not drop a run, on this path.
-  defp render_strict(book, stem, mode, explain? \\ false) do
+  defp render_strict(book, stem, mode, explain?, cpu) do
     case Emit.refuse_may_fail(book) do
       {:error, _} = err ->
         err
 
       :ok ->
-        case IR.elaborate(book, refuse_f32: true) do
+        case IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32) do
           {:ok, funs} ->
             # A generated fold is `stepN` in the run image. A source run
             # may have that name. Rename the fold before either image
@@ -154,12 +164,12 @@ defmodule Muro.Emit.Asm do
                 {:error, string_refusal(funs)}
 
               scope_ok?(funs) and not sessions_only? ->
-                compile(book, funs, stem, mode)
-                |> finish_scope(book, funs, mode, false, explain?)
+                compile(book, funs, stem, mode, cpu)
+                |> finish_scope(book, funs, mode, false, explain?, cpu)
 
               true ->
-                compile_proto(book, funs, stem, mode)
-                |> finish_scope(book, funs, mode, true, explain?)
+                compile_proto(book, funs, stem, mode, cpu: cpu)
+                |> finish_scope(book, funs, mode, true, explain?, cpu)
             end
 
           {:error, reason} ->
@@ -168,11 +178,12 @@ defmodule Muro.Emit.Asm do
     end
   end
 
-  defp finish_scope({:ok, source}, _book, _funs, _mode, _proto?, _explain?), do: {:ok, source}
+  defp finish_scope({:ok, source}, _book, _funs, _mode, _proto?, _explain?, _cpu),
+    do: {:ok, source}
 
-  defp finish_scope({:error, msg}, book, funs, mode, proto?, explain?) do
+  defp finish_scope({:error, msg}, book, funs, mode, proto?, explain?, cpu) do
     if scope_error?(msg) do
-      case scope_lines(book, funs, mode, proto?, explain?) do
+      case scope_lines(book, funs, mode, proto?, explain?, cpu) do
         nil -> {:error, msg}
         lines -> {:error, lines}
       end
@@ -187,10 +198,10 @@ defmodule Muro.Emit.Asm do
   # Failure path only. Success stays the one compile above. Offenders are
   # runs whose own signature or body is outside the image, in book order.
   # A caller of a run with no signature is a reference, not an offender.
-  defp scope_lines(book, funs, mode, proto?, explain?) do
+  defp scope_lines(book, funs, mode, proto?, explain?, cpu) do
     msgs =
       if proto? do
-        ctx = proto_ctx(book, funs, probe_names(funs, []))
+        ctx = proto_ctx(book, funs, probe_names(funs, []), :auto, cpu)
 
         for fun <- funs,
             {:error, msg} <- [proto_status(fun, mode, ctx)],
@@ -210,40 +221,42 @@ defmodule Muro.Emit.Asm do
     end
   end
 
-  defp compile(book, funs, stem, :slots) do
+  defp compile(book, funs, stem, :slots, cpu) do
     names = names_of(book, funs)
 
     with {:ok, texts} <- emit_funs(funs, names) do
-      finish(book, funs, names, stem, false, [header(stem), runtime() | texts])
+      finish(book, funs, names, stem, false, [header(stem, cpu), runtime() | texts])
     end
   end
 
-  defp compile(book, funs, stem, :alloc) do
+  defp compile(book, funs, stem, :alloc, cpu) do
     names = names_of(book, funs)
 
     with {:ok, texts} <- AsmNat.compile(funs, names) do
-      finish(book, funs, names, stem, false, [header(stem), runtime() | texts])
+      finish(book, funs, names, stem, false, [header(stem, cpu), runtime() | texts])
     end
   end
 
   # A run outside the Nat fragment is the protocol image (zero-heap when
   # no boxed/pair/opaque values are used, or arena-backed otherwise) or
   # asm:scope.
-  defp compile_proto(book, funs, stem, mode, opts \\ [])
+  defp compile_proto(book, funs, stem, mode, opts)
 
   defp compile_proto(book, funs, stem, :slots, opts) do
     names = names_of(book, funs)
+    cpu = Keyword.get(opts, :cpu, :cortex_m0)
 
     with {:ok, texts} <- AsmProto.compile(book, funs, names, opts) do
-      finish(book, funs, names, stem, true, [header(stem) | texts])
+      finish(book, funs, names, stem, true, [header(stem, cpu) | texts])
     end
   end
 
   defp compile_proto(book, funs, stem, :alloc, opts) do
     names = names_of(book, funs)
+    cpu = Keyword.get(opts, :cpu, :cortex_m0)
 
     with {:ok, texts} <- AsmSel.compile(book, funs, names, opts) do
-      finish(book, funs, names, stem, true, [header(stem) | texts])
+      finish(book, funs, names, stem, true, [header(stem, cpu) | texts])
     end
   end
 
@@ -270,10 +283,14 @@ defmodule Muro.Emit.Asm do
   def session_layout(book, stem, opts \\ [])
       when is_list(book) and is_binary(stem) and is_list(opts) do
     prefix = Keyword.get(opts, :prefix)
+    cpu_opt = Keyword.get(opts, :cpu)
 
-    with :ok <- prefix_error(prefix) do
+    with :ok <- prefix_error(prefix),
+         :ok <- cpu_error(cpu_opt) do
+      cpu = parse_cpu(cpu_opt)
+
       if Keyword.get(opts, :skip_unsupported, false) do
-        session_layout_skip(book, stem, Keyword.get(opts, :lowering, :alloc), prefix)
+        session_layout_skip(book, stem, Keyword.get(opts, :lowering, :alloc), prefix, cpu)
       else
         with {:ok, {kept, omitted}} <- session_layout_strict(book, stem) do
           {:ok, {prefix_layouts(kept, prefix), omitted}}
@@ -283,7 +300,7 @@ defmodule Muro.Emit.Asm do
   end
 
   defp session_layout_strict(book, stem) do
-    with {:ok, funs} <- IR.elaborate(book, refuse_f32: true) do
+    with {:ok, funs} <- IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32) do
       names = names_of(book, funs)
       sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
       proto? = not (scope_ok?(funs) and not sessions_only?)
@@ -634,13 +651,53 @@ defmodule Muro.Emit.Asm do
     if MapSet.member?(used, n), do: bump(base, i + 1, used), else: n
   end
 
-  defp header(stem) do
+  defp header(stem, :cortex_m0) do
     """
     @ generated by muro — do not edit
     @ #{stem}.s
     .syntax unified
     .arch armv6-m
     .cpu cortex-m0
+    .thumb
+    """
+    |> String.trim()
+  end
+
+  defp header(stem, :cortex_m4) do
+    """
+    @ generated by muro — do not edit
+    @ #{stem}.s
+    .syntax unified
+    .arch armv7e-m
+    .cpu cortex-m4
+    .thumb
+    """
+    |> String.trim()
+  end
+
+  defp header(stem, :cortex_m4f) do
+    """
+    @ generated by muro — do not edit
+    @ #{stem}.s
+    .syntax unified
+    .arch armv7e-m
+    .cpu cortex-m4
+    .fpu fpv4-sp-d16
+    .eabi_attribute 28, 1
+    .thumb
+    """
+    |> String.trim()
+  end
+
+  defp header(stem, :cortex_m7) do
+    """
+    @ generated by muro — do not edit
+    @ #{stem}.s
+    .syntax unified
+    .arch armv7e-m
+    .cpu cortex-m7
+    .fpu fpv4-sp-d16
+    .eabi_attribute 28, 1
     .thumb
     """
     |> String.trim()
@@ -768,19 +825,19 @@ defmodule Muro.Emit.Asm do
   # word or a slice stays on the protocol image, and a string does not
   # refuse a Nat book. A run that would call an omitted run refuses
   # the book. Nothing is printed until the file is produced.
-  defp render_skip(book, stem, mode, prefix) do
-    case decide(book, stem, mode) do
+  defp render_skip(book, stem, mode, prefix, cpu) do
+    case decide(book, stem, mode, cpu) do
       {:error, _} = err ->
         err
 
       :strict ->
-        case render_strict(book, stem, mode) do
+        case render_strict(book, stem, mode, false, cpu) do
           {:ok, source} -> {:ok, apply_prefix(source, prefix)}
           other -> other
         end
 
       {:ok, %{kept: kept, skips: skips, proto?: proto?, heap?: heap?}} ->
-        case compile_kept(book, kept, stem, mode, proto?, heap?) do
+        case compile_kept(book, kept, stem, mode, proto?, heap?, cpu) do
           {:ok, source} ->
             source = source |> apply_prefix(prefix) |> insert_skips(skips)
             report_skips(skips)
@@ -792,8 +849,8 @@ defmodule Muro.Emit.Asm do
     end
   end
 
-  defp session_layout_skip(book, stem, mode, prefix) do
-    case decide(book, stem, mode) do
+  defp session_layout_skip(book, stem, mode, prefix, cpu) do
+    case decide(book, stem, mode, cpu) do
       {:error, _} = err ->
         err
 
@@ -814,7 +871,7 @@ defmodule Muro.Emit.Asm do
   # the ordinary renderer keeps a sessions-only book byte for byte.
   # `{:ok, plan}` is the runs that stay. `skips` is `{name, reason}` in
   # book order, then a generated step that is not a source run.
-  defp decide(book, stem, mode) do
+  defp decide(book, stem, mode, cpu) do
     case Emit.refuse_may_fail(book) do
       {:error, _} = err ->
         err
@@ -824,8 +881,8 @@ defmodule Muro.Emit.Asm do
         funs = disambiguate_steps(funs, Enum.map(elab_skipped, &elem(&1, 0)))
         skipped = Map.new(elab_skipped)
         names = probe_names(funs, elab_skipped)
-        ctx_zero = proto_ctx(book, funs, names, false)
-        ctx_heap = proto_ctx(book, funs, names, true)
+        ctx_zero = proto_ctx(book, funs, names, false, cpu)
+        ctx_heap = proto_ctx(book, funs, names, true, cpu)
 
         {kept, more, proto?, heap?} =
           funs
@@ -1033,18 +1090,27 @@ defmodule Muro.Emit.Asm do
     end)
   end
 
-  defp proto_ctx(book, funs, names, heap? \\ :auto) do
-    base = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}, book: book}
+  defp proto_ctx(book, funs, names, heap?, cpu) do
+    base = %{
+      reps: Rep.of_book(book),
+      names: names,
+      sigs: %{},
+      faults: %{},
+      book: book,
+      cpu: cpu,
+      fpu?: fpu?(cpu)
+    }
+
     base = if is_boolean(heap?), do: Map.put(base, :heap?, heap?), else: base
     {ctx, _first} = AsmProto.bind_sigs(funs, base)
     ctx
   end
 
-  defp compile_kept(book, funs, stem, mode, true, heap?),
-    do: compile_proto(book, funs, stem, mode, heap?: heap?)
+  defp compile_kept(book, funs, stem, mode, true, heap?, cpu),
+    do: compile_proto(book, funs, stem, mode, heap?: heap?, cpu: cpu)
 
-  defp compile_kept(book, funs, stem, mode, false, _heap?),
-    do: compile(book, funs, stem, mode)
+  defp compile_kept(book, funs, stem, mode, false, _heap?, cpu),
+    do: compile(book, funs, stem, mode, cpu)
 
   defp closure_error(kept, skipped) do
     Enum.find_value(kept, fn fun ->

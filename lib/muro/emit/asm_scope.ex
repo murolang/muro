@@ -98,6 +98,26 @@ defmodule Muro.Emit.AsmScope do
   def term(tm) when is_atom(tm), do: "#{tm} has no Cortex-M0 lowering"
   def term(_), do: @generic
 
+  def f32_no_fpu(cpu \\ :cortex_m0) do
+    "has layout F32 (target #{cpu_name(cpu)} has no FPU; use --asm-cpu cortex-m4f or cortex-m7)"
+  end
+
+  def f32_op_no_fpu(op, cpu \\ :cortex_m0) do
+    op_label =
+      case op do
+        {:flit, _} -> "literal"
+        other -> to_string(other)
+      end
+
+    "F32 #{op_label} requires an FPU target (#{cpu_name(cpu)} has no FPU; use --asm-cpu cortex-m4f or cortex-m7)"
+  end
+
+  def cpu_name(:cortex_m0), do: "cortex-m0"
+  def cpu_name(:cortex_m4), do: "cortex-m4"
+  def cpu_name(:cortex_m4f), do: "cortex-m4f"
+  def cpu_name(:cortex_m7), do: "cortex-m7"
+  def cpu_name(other), do: to_string(other)
+
   defp op_name(:div), do: "division"
   defp op_name(:rem), do: "remainder"
   defp op_name(:add), do: "addition"

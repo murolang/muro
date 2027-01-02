@@ -661,7 +661,7 @@ defmodule Muro.EmitGfold2CpuTest do
     end
   end
 
-  test "carried exported F32 helper stays commented while gfold2 still inlines it" do
+  test "carried exported F32 helper emits on C and Rust and stays commented on Zig, JS, Go, and Elixir while gfold2 still inlines it" do
     dir = tmp_dir!("gfold2-carried")
     path = Path.join(dir, "carried.muro")
     File.write!(path, @carried_helper_src)
@@ -669,12 +669,12 @@ defmodule Muro.EmitGfold2CpuTest do
     book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
     assert {:ok, rs} = Muro.Emit.Rust.render(book, "carried")
-    assert rs =~ "// c:machine in sqPub (fmul)"
+    assert rs =~ "pub fn sqPub(x: f32) -> f32"
     assert rs =~ "pub fn pullCarried("
     assert rs =~ "for muro__i in 0..muro__n"
 
-    assert {:ok, {_h, c}} = Muro.Emit.C.render(book, "carried", path: path)
-    assert c =~ "/* c:machine in sqPub (fmul) */"
+    assert {:ok, {h, c}} = Muro.Emit.C.render(book, "carried", path: path)
+    assert h =~ "float sqPub(float x);"
     assert c =~ "pullCarried("
 
     assert {:ok, zig} = Muro.Emit.Zig.render(book, "carried")
@@ -712,8 +712,10 @@ defmodule Muro.EmitGfold2CpuTest do
 
     assert {:error, "bend: session in device"} = Muro.Emit.Bend.render(ctx.book, "galaxy")
 
-    assert {:ok, asm_src} = Muro.Emit.Asm.render(ctx.book, "galaxy")
-    assert asm_src =~ "@ asm: machine in pullX (fadd)"
+    assert {:error, "c:lambda: run pullX"} = Muro.Emit.Asm.render(ctx.book, "galaxy")
+
+    assert {:error, "c:lambda: run pullX"} =
+             Muro.Emit.Asm.render(ctx.book, "galaxy", cpu: :cortex_m4f)
 
     {:ok, _mbi_img, mbi_notes} = Muro.Emit.Mbi.render(Muro.Prelude.for_emit(ctx.loaded))
     assert mbi_notes =~ "mbi:machine in pullX (fadd)"
@@ -753,9 +755,9 @@ defmodule Muro.EmitGfold2CpuTest do
     {:ok, loaded} = Muro.Load.file("examples/gpu_f32_kernels.muro")
     book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
-    assert {:error, "c:machine in saxpy (fadd)"} = Muro.Emit.Rust.render(book, "gpu_f32_kernels")
+    assert {:error, "c:lambda: run saxpy"} = Muro.Emit.Rust.render(book, "gpu_f32_kernels")
 
-    assert {:error, "c:machine in saxpy (fadd)"} =
+    assert {:error, "c:lambda: run saxpy"} =
              Muro.Emit.C.render(book, "gpu_f32_kernels", path: "examples/gpu_f32_kernels.muro")
 
     assert {:error, "c:machine in saxpy (fadd)"} = Muro.Emit.Zig.render(book, "gpu_f32_kernels")
@@ -1173,10 +1175,10 @@ defmodule Muro.EmitGfold2CpuTest do
       js_err = "c:machine in #{name} (F32)"
       go_err = "go: machine in #{name}"
 
-      assert {:error, ^c_err} = Muro.Emit.C.render(book, "with_#{name}", path: path)
-      assert {:error, ^c_err} = Muro.Emit.C.outline(book, "with_#{name}")
-      assert {:error, ^c_err} = Muro.Emit.Rust.render(book, "with_#{name}")
-      assert {:error, ^c_err} = Muro.Emit.Rust.outline(book, "with_#{name}")
+      assert {:ok, {_h, _c}} = Muro.Emit.C.render(book, "with_#{name}", path: path)
+      assert {:ok, _out} = Muro.Emit.C.outline(book, "with_#{name}")
+      assert {:ok, _rs} = Muro.Emit.Rust.render(book, "with_#{name}")
+      assert {:ok, _out} = Muro.Emit.Rust.outline(book, "with_#{name}")
       assert {:error, ^c_err} = Muro.Emit.Zig.render(book, "with_#{name}")
       assert {:error, ^c_err} = Muro.Emit.Zig.outline(book, "with_#{name}")
       assert {:error, ^js_err} = Muro.Emit.JS.render(book, "with_#{name}", path: path)
@@ -1186,7 +1188,7 @@ defmodule Muro.EmitGfold2CpuTest do
     end
 
     # A non-gfold2 run extracting an F32 from a Vec and passing it to a gfold2 scalar F32 param
-    # is also refused rather than emitting broken opaque-to-float code.
+    # emits cleanly on C and Rust (unpacking the slot) and stays refused on Zig, JS, and Go.
     call_pull_path = Path.join(dir, "call_pull.muro")
 
     File.write!(
@@ -1207,8 +1209,8 @@ defmodule Muro.EmitGfold2CpuTest do
 
     {:ok, cp_loaded} = Muro.Load.file(call_pull_path)
     cp_book = cp_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    assert {:error, "c:machine: run badPass"} = Muro.Emit.C.render(cp_book, "call_pull")
-    assert {:error, "c:machine: run badPass"} = Muro.Emit.Rust.render(cp_book, "call_pull")
+    assert {:ok, {_h, _c}} = Muro.Emit.C.render(cp_book, "call_pull")
+    assert {:ok, _rs} = Muro.Emit.Rust.render(cp_book, "call_pull")
     assert {:error, "c:machine: run badPass"} = Muro.Emit.Zig.render(cp_book, "call_pull")
 
     assert {:error, "c:machine in badPass (F32)"} =
@@ -2250,10 +2252,10 @@ defmodule Muro.EmitGfold2CpuTest do
       c_err = "c:machine: run #{name}"
       go_err = "go: machine in #{name}"
 
-      assert {:error, ^c_err} = Muro.Emit.C.render(book, name, path: path)
-      assert {:error, ^c_err} = Muro.Emit.C.outline(book, name)
-      assert {:error, ^c_err} = Muro.Emit.Rust.render(book, name)
-      assert {:error, ^c_err} = Muro.Emit.Rust.outline(book, name)
+      assert {:ok, {_h, _c}} = Muro.Emit.C.render(book, name, path: path)
+      assert {:ok, _out} = Muro.Emit.C.outline(book, name)
+      assert {:ok, _rs} = Muro.Emit.Rust.render(book, name)
+      assert {:ok, _out} = Muro.Emit.Rust.outline(book, name)
       assert {:error, ^c_err} = Muro.Emit.Zig.render(book, name)
       assert {:error, ^c_err} = Muro.Emit.Zig.outline(book, name)
       assert {:error, ^js_err} = Muro.Emit.JS.render(book, name, path: path)
@@ -3128,10 +3130,10 @@ defmodule Muro.EmitGfold2CpuTest do
 
     assert Muro.Emit.Gfold2.plans(u32_book) == %{}
 
-    assert {:error, "c:machine in shadowU32 (fadd)"} =
+    assert {:error, "c:lambda: run shadowU32"} =
              Muro.Emit.C.render(u32_book, "shadow_u32", path: u32_path)
 
-    assert {:error, "c:machine in shadowU32 (fadd)"} =
+    assert {:error, "c:lambda: run shadowU32"} =
              Muro.Emit.Rust.render(u32_book, "shadow_u32")
 
     assert {:error, "c:machine in shadowU32 (fadd)"} =
@@ -3169,10 +3171,10 @@ defmodule Muro.EmitGfold2CpuTest do
 
     assert Muro.Emit.Gfold2.plans(f32_book) == %{}
 
-    assert {:error, "c:machine in shadowGfold (fadd)"} =
+    assert {:error, "c:lambda: run shadowGfold"} =
              Muro.Emit.C.render(f32_book, "shadow_f32", path: f32_path)
 
-    assert {:error, "c:machine in shadowGfold (fadd)"} =
+    assert {:error, "c:lambda: run shadowGfold"} =
              Muro.Emit.Rust.render(f32_book, "shadow_f32")
 
     assert {:error, "c:machine in shadowGfold (fadd)"} =
@@ -4020,8 +4022,8 @@ defmodule Muro.EmitGfold2CpuTest do
       {:ok, loaded} = Muro.Load.file(p)
       b = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
-      assert {:error, "c:machine: run bad"} = Muro.Emit.C.render(b, cname, path: p)
-      assert {:error, "c:machine: run bad"} = Muro.Emit.Rust.render(b, cname)
+      assert {:ok, {_h, _c}} = Muro.Emit.C.render(b, cname, path: p)
+      assert {:ok, _rs} = Muro.Emit.Rust.render(b, cname)
       assert {:error, "c:machine: run bad"} = Muro.Emit.Zig.render(b, cname)
       assert {:error, js_err} = Muro.Emit.JS.render(b, cname, path: p)
       assert js_err =~ "c:machine in bad"
@@ -4647,8 +4649,8 @@ defmodule Muro.EmitGfold2CpuTest do
       {:ok, loaded} = Muro.Load.file(p)
       b = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
-      assert {:error, "c:machine: run " <> ^fn_name} = Muro.Emit.C.render(b, cname, path: p)
-      assert {:error, "c:machine: run " <> ^fn_name} = Muro.Emit.Rust.render(b, cname)
+      assert {:ok, {_h, _c}} = Muro.Emit.C.render(b, cname, path: p)
+      assert {:ok, _rs} = Muro.Emit.Rust.render(b, cname)
       assert {:error, "c:machine: run " <> ^fn_name} = Muro.Emit.Zig.render(b, cname)
       assert {:error, js_err} = Muro.Emit.JS.render(b, cname, path: p)
       assert js_err =~ "c:machine in #{fn_name}"
@@ -5390,10 +5392,10 @@ defmodule Muro.EmitGfold2CpuTest do
     {:ok, f32_loaded} = Muro.Load.file(f32_sig_path)
     f32_book = f32_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
-    assert {:error, c_err} = Muro.Emit.C.render(f32_book, "f32_sig", path: f32_sig_path)
-    assert c_err =~ "c:machine" and c_err =~ "badCaller"
-    assert {:error, rs_err} = Muro.Emit.Rust.render(f32_book, "f32_sig")
-    assert rs_err =~ "c:machine" and rs_err =~ "badCaller"
+    assert {:ok, {h_sig, _c_sig}} = Muro.Emit.C.render(f32_book, "f32_sig", path: f32_sig_path)
+    assert h_sig =~ "badCaller("
+    assert {:ok, rs_sig} = Muro.Emit.Rust.render(f32_book, "f32_sig")
+    assert rs_sig =~ "pub fn badCaller("
     assert {:error, zig_err} = Muro.Emit.Zig.render(f32_book, "f32_sig")
     assert zig_err =~ "c:machine" and zig_err =~ "badCaller"
     assert {:error, js_err} = Muro.Emit.JS.render(f32_book, "f32_sig", path: f32_sig_path)
