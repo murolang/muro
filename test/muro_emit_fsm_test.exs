@@ -543,10 +543,13 @@ defmodule Muro.EmitFsmTest do
   # the way that gate does, so the test writes a temporary Mix project.
   @tag timeout: 600_000
   test "every example state machine compiles with --warnings-as-errors" do
+    # `gpu_kernels.muro` and `cross_backend_hello.muro` emit calls to host
+    # runtime helpers (`Muro.Word` / `Muro.F32`) that require `:muro` on the
+    # compile path rather than a dependency-free standalone Mix project.
     paths =
       "examples/**/*.muro"
       |> Path.wildcard()
-      |> Enum.reject(&(&1 == "examples/gpu_kernels.muro"))
+      |> Enum.reject(&(&1 in ["examples/gpu_kernels.muro", "examples/cross_backend_hello.muro"]))
       |> Enum.sort()
 
     {emitted, refused} =
@@ -617,6 +620,14 @@ defmodule Muro.EmitFsmTest do
 
     assert status == 0, output
     refute output =~ "warning:", output
+  end
+
+  test "examples/cross_backend_hello.muro compiles without warnings when Muro.F32 is available" do
+    {_parent, src} = emit!("examples/cross_backend_hello.muro")
+    refute src =~ "defp landed(other)"
+    refute src =~ "defp landed(_key, other)"
+    refute src =~ "defp stepped(other)"
+    assert src =~ "Muro.F32."
   end
 
   test "a protocol book keeps internal runs called by a session and drops uncalled internals" do
