@@ -237,80 +237,11 @@ defmodule Muro.IR.Rep do
 
   @doc """
   The `Muro.IR` layout of a field or parameter type, as the C emitter
-  stores it. A name that is not a data type or an `F32` spec alias is
-  `:opaque`.
+  stores it. Delegates to `Muro.IR.type_layout/4` so layout resolution
+  uses the same capture-avoiding `whnf_spec` normalizer as elaboration.
   """
-  def type_layout(book, term, env \\ %{}, all_specs \\ nil)
-
-  def type_layout(_book, :bytes, _env, _all_specs), do: :slice
-  def type_layout(_book, :slice, _env, _all_specs), do: :slice
-  def type_layout(_book, :string, _env, _all_specs), do: :string
-  def type_layout(_book, :nat, _env, _all_specs), do: :nat
-  def type_layout(_book, :unit, _env, _all_specs), do: :unit
-  def type_layout(_book, :atom, _env, _all_specs), do: {:data, "Atom"}
-
-  def type_layout(book, {:stream, a}, env, all_specs),
-    do: {:stream, type_layout(book, a, env, all_specs)}
-
-  def type_layout(book, {:var, name}, env, all_specs) do
-    cond do
-      Map.has_key?(env, name) -> :opaque
-      data?(book, name) -> {:data, name}
-      f32_alias?(book, {:var, name}, env, all_specs) -> :f32
-      true -> :opaque
-    end
-  end
-
-  def type_layout(book, {:def, name}, env, all_specs) do
-    cond do
-      data?(book, name) -> {:data, name}
-      f32_alias?(book, {:def, name}, env, all_specs) -> :f32
-      true -> :opaque
-    end
-  end
-
-  def type_layout(book, {:app, f, _} = t, env, all_specs) do
-    case type_layout(book, f, env, all_specs) do
-      :opaque -> if f32_alias?(book, t, env, all_specs), do: :f32, else: :opaque
-      other -> other
-    end
-  end
-
-  def type_layout(book, {:prod, a, b}, env, all_specs) do
-    {:pair, type_layout(book, a, env, all_specs), type_layout(book, b, env, all_specs)}
-  end
-
-  def type_layout(book, {:ann, e, _}, env, all_specs), do: type_layout(book, e, env, all_specs)
-
-  def type_layout(book, {:rwt, _, _, _, e}, env, all_specs),
-    do: type_layout(book, e, env, all_specs)
-
-  def type_layout(book, {:rwt, _, _, e}, env, all_specs), do: type_layout(book, e, env, all_specs)
-  def type_layout(_book, :i64, _env, _all_specs), do: :i64
-  def type_layout(_book, :f32ty, _env, _all_specs), do: :f32
-  def type_layout(_book, {:word, {:ty, :u8}, []}, _env, _all_specs), do: :u8
-  def type_layout(_book, {:word, {:ty, :u32}, []}, _env, _all_specs), do: :u32
-  def type_layout(_book, {:word, {:ty, :u64}, []}, _env, _all_specs), do: :u64
-  def type_layout(_book, {:word, :bool, []}, _env, _all_specs), do: :wbool
-  def type_layout(_book, {:word, {:optk, :u8}, []}, _env, _all_specs), do: {:opt, :u8}
-  def type_layout(_book, {:word, {:optk, :u32}, []}, _env, _all_specs), do: {:opt, :u32}
-  def type_layout(_book, {:word, {:optk, :u64}, []}, _env, _all_specs), do: {:opt, :u64}
-  def type_layout(_book, {:word, {:optk, :i64}, []}, _env, _all_specs), do: {:opt, :i64}
-
-  def type_layout(book, {:word, :opt, [a]}, env, all_specs),
-    do: {:opt, type_layout(book, a, env, all_specs)}
-
-  def type_layout(_book, _, _env, _all_specs), do: :opaque
-
-  @doc false
-  def f32_alias?(book, term, env \\ %{}, all_specs \\ nil) when is_list(book) do
-    specs = all_specs || IR.spec_defs(book)
-
-    if map_size(specs) == 0 do
-      false
-    else
-      match?({:head, :f32ty, _env, [], _seen, _fuel}, IR.whnf_spec(term, env, specs))
-    end
+  def type_layout(book, term, env \\ %{}, all_specs \\ nil) when is_list(book) do
+    IR.type_layout(book, term, env, all_specs)
   end
 
   # -- c:unboxed ------------------------------------------------------------
@@ -522,10 +453,4 @@ defmodule Muro.IR.Rep do
   end
 
   defp find_data(_book, _name), do: nil
-
-  defp data?(book, name) when is_list(book) do
-    Enum.any?(book, &(Map.get(&1, :kind) == :data and &1.name == name))
-  end
-
-  defp data?(_book, _name), do: false
 end

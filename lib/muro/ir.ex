@@ -95,7 +95,8 @@ defmodule Muro.IR do
       # V sets `match_args` so a concrete scrutinee layout stays on the
       # kind (`{:data, "List", [:u8]}`) and on a pair open. Other images
       # keep the bare name and the five-element pair open.
-      match_args: Keyword.get(opts, :match_args, false)
+      match_args: Keyword.get(opts, :match_args, false),
+      total_layout: false
     }
 
     case elab_runs(st, book, 0) do
@@ -125,7 +126,8 @@ defmodule Muro.IR do
       type_params: Keyword.get(opts, :type_params, false),
       gfold2: Keyword.get(opts, :gfold2, %{}),
       opt_payload: Keyword.get(opts, :opt_payload, false),
-      match_args: Keyword.get(opts, :match_args, false)
+      match_args: Keyword.get(opts, :match_args, false),
+      total_layout: false
     }
 
     {rev, skipped} = elab_partial(st, book, 0, [], [])
@@ -1238,6 +1240,9 @@ defmodule Muro.IR do
       {:head, :f32ty, _env, [], _seen, _fuel} ->
         {:ok, :f32}
 
+      {:bound_lay, :f32, [], _seen, _fuel} ->
+        {:ok, :f32}
+
       {:head, {:word, {:ty, k}, []}, _env, [], _seen, _fuel} when k in [:u8, :u32, :u64] ->
         {:ok, k}
 
@@ -1848,6 +1853,31 @@ defmodule Muro.IR do
   defp atom_key({:data, "Atom"}), do: :ok
   defp atom_key(_), do: {:error, "c:unsupported"}
 
+  @doc false
+  # Total layout resolution for a type AST in lexical environment `env`,
+  # sharing `elaborate/2`'s `layout_of/2` and capture-avoiding `whnf_spec/5`
+  # rules (`closures: false`, `refuse_f32: false`, `scalar_aliases: :f32`).
+  # Any head that `elaborate/2` refuses (for example `Tensor` or raw `ν`)
+  # resolves to `:opaque` so data representations stay total.
+  def type_layout(book, term, env \\ %{}, all_specs \\ nil) when is_list(book) do
+    st = %{
+      book: book,
+      all_specs: all_specs || spec_defs(book),
+      spec_env: env,
+      closures: false,
+      refuse_f32: false,
+      scalar_aliases: :f32,
+      type_params: false,
+      gfold2: %{},
+      total_layout: true
+    }
+
+    case layout_of(st, term) do
+      {:ok, lay} -> lay
+      {:error, _} -> :opaque
+    end
+  end
+
   # `var` of the motive binder is the scrutinee. `{:stream, A}` is the
   # named spelling of `ν X. A × X`.
   defp layout_of(_st, :nat), do: {:ok, :nat}
@@ -1959,7 +1989,9 @@ defmodule Muro.IR do
     end
   end
 
+  defp layout_of(%{total_layout: true}, {:nu, _, _}), do: {:ok, :opaque}
   defp layout_of(_st, {:nu, _, _}), do: {:error, "c:stream"}
+  defp layout_of(%{total_layout: true}, {:nu, _}), do: {:ok, :opaque}
   defp layout_of(_st, {:nu, _}), do: {:error, "c:stream"}
   defp layout_of(_st, :i64), do: {:ok, :i64}
   # Emit refuses a binder of type F32. The evaluator keeps the layout.
@@ -1977,7 +2009,9 @@ defmodule Muro.IR do
     end
   end
 
+  defp layout_of(%{total_layout: true}, {:word, _, _}), do: {:ok, :opaque}
   defp layout_of(_st, {:word, _, _}), do: {:error, "c:unsupported"}
+  defp layout_of(%{total_layout: true}, _t), do: {:ok, :opaque}
   defp layout_of(_st, t), do: head_refusal(t)
 
   defp layout_of_app_var(st, t, name, args) do
