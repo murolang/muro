@@ -641,6 +641,20 @@ defmodule Muro.Load do
     end
   end
 
+  defp parse(src, "std:" <> name = path, ctx) do
+    result =
+      if not Map.has_key?(ctx.sources, path) and Std.source(name) == {:ok, src} do
+        Std.book(name)
+      else
+        Parser.parse(src)
+      end
+
+    case result do
+      {:ok, book} -> {:ok, book}
+      {:error, msg} -> {:error, prefix_locs(msg, path, ctx)}
+    end
+  end
+
   defp parse(src, path, ctx) do
     case Parser.parse(src) do
       {:ok, book} -> {:ok, book}
