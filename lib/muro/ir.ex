@@ -44,6 +44,9 @@ defmodule Muro.IR do
   alias Muro.{Ast, Grade, Load, Prelude}
 
   @live_grades [:linear, :affine, :reuse]
+  @spec_whnf_fuel 4096
+  @f32_dom_budget 8192
+  @whnf_layout_budget 1024
 
   @doc """
   Elaborate every `run` definition in `book`, which is a checked named book
@@ -81,6 +84,9 @@ defmodule Muro.IR do
       atoms: Ast.atoms(book),
       all_specs: spec_defs(book),
       spec_env: %{},
+      spec_seen: MapSet.new(),
+      spec_fuel: @spec_whnf_fuel,
+      data_seen: MapSet.new(),
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
       scalar_aliases: Keyword.get(opts, :scalar_aliases, :all),
@@ -119,6 +125,9 @@ defmodule Muro.IR do
       atoms: Ast.atoms(book),
       all_specs: spec_defs(book),
       spec_env: %{},
+      spec_seen: MapSet.new(),
+      spec_fuel: @spec_whnf_fuel,
+      data_seen: MapSet.new(),
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
       scalar_aliases: Keyword.get(opts, :scalar_aliases, :all),
@@ -1091,9 +1100,6 @@ defmodule Muro.IR do
 
   defp zip_live(_st, _ty_st, _ty, _args, _k), do: {:error, "c:lambda"}
 
-  @spec_whnf_fuel 4096
-  @f32_dom_budget 8192
-
   @doc false
   # Capture-avoiding weak-head normal form for spec type aliases.
   # Local binders live in `env` (`:opaque`, `{:lay, lay}`, or
@@ -1232,28 +1238,6 @@ defmodule Muro.IR do
       {:ok, {:vec, :f32}} -> {:ok, Muro.Emit.Gfold2.ir_layout({:vec, :f32}, closures?)}
       {:ok, scalar} -> {:ok, scalar}
       :none -> :none
-    end
-  end
-
-  defp eval_scalar_alias_layout(term, all_specs, env) do
-    case whnf_spec(term, env, all_specs) do
-      {:head, :f32ty, _env, [], _seen, _fuel} ->
-        {:ok, :f32}
-
-      {:bound_lay, :f32, [], _seen, _fuel} ->
-        {:ok, :f32}
-
-      {:head, {:word, {:ty, k}, []}, _env, [], _seen, _fuel} when k in [:u8, :u32, :u64] ->
-        {:ok, k}
-
-      {:head, :i64, _env, [], _seen, _fuel} ->
-        {:ok, :i64}
-
-      {:head, {:word, :bool, []}, _env, [], _seen, _fuel} ->
-        {:ok, :wbool}
-
-      _ ->
-        :none
     end
   end
 
@@ -1864,6 +1848,9 @@ defmodule Muro.IR do
       book: book,
       all_specs: all_specs || spec_defs(book),
       spec_env: env,
+      spec_seen: MapSet.new(),
+      spec_fuel: @spec_whnf_fuel,
+      data_seen: MapSet.new(),
       closures: false,
       refuse_f32: false,
       scalar_aliases: :f32,
@@ -1878,67 +1865,81 @@ defmodule Muro.IR do
     end
   end
 
+  defp layout_of(st, term) do
+    case layout_of_b(st, term, nil) do
+      {:ok, lay, _budget} -> {:ok, lay}
+      :budget_exhausted -> {:ok, :opaque}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp step_budget(nil), do: nil
+  defp step_budget(budget) when is_integer(budget), do: budget - 1
+
   # `var` of the motive binder is the scrutinee. `{:stream, A}` is the
   # named spelling of `ν X. A × X`.
-  defp layout_of(_st, :nat), do: {:ok, :nat}
-  defp layout_of(_st, :unit), do: {:ok, :unit}
-  defp layout_of(_st, :typ), do: {:ok, :opaque}
+  defp layout_of_b(_st, _term, budget) when is_integer(budget) and budget <= 0,
+    do: :budget_exhausted
 
-  defp layout_of(st, {:pi, q, a, x, b}) do
+  defp layout_of_b(_st, :nat, budget), do: {:ok, :nat, step_budget(budget)}
+  defp layout_of_b(_st, :unit, budget), do: {:ok, :unit, step_budget(budget)}
+  defp layout_of_b(_st, :typ, budget), do: {:ok, :opaque, step_budget(budget)}
+
+  defp layout_of_b(st, {:pi, q, a, x, b}, budget) do
     cond do
       erased_qty?(q) and st.type_params and type_type?(a) ->
         {:error, "c:poly_partial"}
 
       erased_qty?(q) ->
-        layout_of(del_subst(st, x), b)
+        layout_of_b(del_subst(st, x), b, step_budget(budget))
 
       st.closures ->
-        with {:ok, la} <- layout_of(st, a),
-             {:ok, lb} <- layout_of(del_subst(st, x), b) do
-          {:ok, {:fn, la, lb}}
+        with {:ok, la, b1} <- layout_of_b(st, a, step_budget(budget)),
+             {:ok, lb, b2} <- layout_of_b(del_subst(st, x), b, b1) do
+          {:ok, {:fn, la, lb}, b2}
         end
 
       true ->
-        {:ok, :opaque}
+        {:ok, :opaque, step_budget(budget)}
     end
   end
 
-  defp layout_of(_st, :empty), do: {:ok, :opaque}
-  defp layout_of(_st, {:idt, _, _, _}), do: {:ok, :opaque}
-  defp layout_of(_st, {:pathp, _, _, _, _}), do: {:ok, :opaque}
-  defp layout_of(_st, {:trunc, _}), do: {:ok, :opaque}
-  defp layout_of(_st, {:quot, _, _}), do: {:ok, :opaque}
-  defp layout_of(_st, :atom), do: {:ok, {:data, "Atom"}}
-  defp layout_of(_st, :string), do: {:ok, :string}
-  defp layout_of(_st, :bytes), do: {:ok, :slice}
-  defp layout_of(_st, :slice), do: {:ok, :slice}
+  defp layout_of_b(_st, :empty, budget), do: {:ok, :opaque, step_budget(budget)}
+  defp layout_of_b(_st, {:idt, _, _, _}, budget), do: {:ok, :opaque, step_budget(budget)}
+  defp layout_of_b(_st, {:pathp, _, _, _, _}, budget), do: {:ok, :opaque, step_budget(budget)}
+  defp layout_of_b(_st, {:trunc, _}, budget), do: {:ok, :opaque, step_budget(budget)}
+  defp layout_of_b(_st, {:quot, _, _}, budget), do: {:ok, :opaque, step_budget(budget)}
+  defp layout_of_b(_st, :atom, budget), do: {:ok, {:data, "Atom"}, step_budget(budget)}
+  defp layout_of_b(_st, :string, budget), do: {:ok, :string, step_budget(budget)}
+  defp layout_of_b(_st, :bytes, budget), do: {:ok, :slice, step_budget(budget)}
+  defp layout_of_b(_st, :slice, budget), do: {:ok, :slice, step_budget(budget)}
 
-  defp layout_of(st, {:var, name}) do
+  defp layout_of_b(st, {:var, name}, budget) do
     case Map.fetch(st.spec_env, name) do
       {:ok, {:lay, lay}} ->
-        {:ok, lay}
+        {:ok, lay, step_budget(budget)}
 
       {:ok, :opaque} ->
-        {:ok, :opaque}
+        {:ok, :opaque, step_budget(budget)}
 
       {:ok, {:val, _, _, _}} ->
-        layout_of_spec_expr(st, {:var, name})
+        layout_of_spec_expr(st, {:var, name}, budget)
 
       :error ->
         cond do
           data?(st.book, name) ->
-            {:ok, {:data, name}}
+            {:ok, {:data, name}, step_budget(budget)}
 
           Map.has_key?(st.all_specs, name) ->
-            layout_of_spec_expr(st, {:var, name})
+            layout_of_spec_expr(st, {:var, name}, budget)
 
           true ->
-            {:ok, :opaque}
+            {:ok, :opaque, step_budget(budget)}
         end
     end
   end
 
-  defp layout_of(st, {:def, name}), do: layout_of(st, {:var, name})
+  defp layout_of_b(st, {:def, name}, budget), do: layout_of_b(st, {:var, name}, budget)
 
   # A field type names the data parameter (`A`), not the argument the
   # scrutinee was built at (`Bool2`). The closure image substitutes that
@@ -1946,125 +1947,169 @@ defmodule Muro.IR do
   # with no layout (`suc m`) stays opaque and does not refuse the
   # application. The default image still drops the arguments. Applied
   # spec aliases and beta-redexes reduce capture-avoidingly.
-  defp layout_of(st, {:app, _, _} = t) do
+  defp layout_of_b(st, {:app, _, _} = t, budget) do
     {head, args} = app_spine(t, [])
 
     case head do
       {:var, name} ->
-        layout_of_app_var(st, t, name, args)
+        layout_of_app_var(st, t, name, args, budget)
 
       {:def, name} ->
-        layout_of_app_var(st, t, name, args)
+        layout_of_app_var(st, t, name, args, budget)
 
       {:lam, _, _, _, _} ->
-        layout_of_spec_expr(st, t)
+        layout_of_spec_expr(st, t, budget)
 
       _ ->
-        with {:ok, hl} <- layout_of(st, head) do
-          apply_data_args(st, hl, args)
+        with {:ok, hl, b1} <- layout_of_b(st, head, step_budget(budget)) do
+          apply_data_args(st, hl, args, b1)
         end
     end
   end
 
-  defp layout_of(st, {:ann, e, _}), do: layout_of(st, e)
-  defp layout_of(st, {:rwt, _, _, _, t}), do: layout_of(st, t)
-  defp layout_of(st, {:rwt, _, _, t}), do: layout_of(st, t)
+  defp layout_of_b(st, {:ann, e, _}, budget), do: layout_of_b(st, e, step_budget(budget))
+  defp layout_of_b(st, {:rwt, _, _, _, t}, budget), do: layout_of_b(st, t, step_budget(budget))
+  defp layout_of_b(st, {:rwt, _, _, t}, budget), do: layout_of_b(st, t, step_budget(budget))
 
-  defp layout_of(st, {:prod, a, b}) do
-    with {:ok, la} <- layout_of(st, a),
-         {:ok, lb} <- layout_of(st, b) do
-      {:ok, {:pair, la, lb}}
+  defp layout_of_b(st, {:prod, a, b}, budget) do
+    with {:ok, la, b1} <- layout_of_b(st, a, step_budget(budget)),
+         {:ok, lb, b2} <- layout_of_b(st, b, b1) do
+      {:ok, {:pair, la, lb}, b2}
     end
   end
 
-  defp layout_of(st, {:stream, a}) do
-    with {:ok, lay} <- layout_of(st, a) do
-      {:ok, {:stream, lay}}
+  defp layout_of_b(st, {:stream, a}, budget) do
+    with {:ok, lay, b1} <- layout_of_b(st, a, step_budget(budget)) do
+      {:ok, {:stream, lay}, b1}
     end
   end
 
-  defp layout_of(st, {:nu, x, {:prod, a, {:var, x}}}) do
-    with {:ok, lay} <- layout_of(del_subst(st, x), a) do
-      {:ok, {:stream, lay}}
+  defp layout_of_b(st, {:nu, x, {:prod, a, {:var, x}}}, budget) do
+    with {:ok, lay, b1} <- layout_of_b(del_subst(st, x), a, step_budget(budget)) do
+      {:ok, {:stream, lay}, b1}
     end
   end
 
-  defp layout_of(%{total_layout: true}, {:nu, _, _}), do: {:ok, :opaque}
-  defp layout_of(_st, {:nu, _, _}), do: {:error, "c:stream"}
-  defp layout_of(%{total_layout: true}, {:nu, _}), do: {:ok, :opaque}
-  defp layout_of(_st, {:nu, _}), do: {:error, "c:stream"}
-  defp layout_of(_st, :i64), do: {:ok, :i64}
+  defp layout_of_b(%{total_layout: true}, {:nu, _, _}, budget),
+    do: {:ok, :opaque, step_budget(budget)}
+
+  defp layout_of_b(_st, {:nu, _, _}, _budget), do: {:error, "c:stream"}
+
+  defp layout_of_b(%{total_layout: true}, {:nu, _}, budget),
+    do: {:ok, :opaque, step_budget(budget)}
+
+  defp layout_of_b(_st, {:nu, _}, _budget), do: {:error, "c:stream"}
+  defp layout_of_b(_st, :i64, budget), do: {:ok, :i64, step_budget(budget)}
   # Emit refuses a binder of type F32. The evaluator keeps the layout.
-  defp layout_of(%{refuse_f32: true}, :f32ty), do: {:error, "c:machine"}
-  defp layout_of(_st, :f32ty), do: {:ok, :f32}
-  defp layout_of(_st, {:word, {:ty, :u8}, []}), do: {:ok, :u8}
-  defp layout_of(_st, {:word, {:ty, :u32}, []}), do: {:ok, :u32}
-  defp layout_of(_st, {:word, {:ty, :u64}, []}), do: {:ok, :u64}
-  defp layout_of(_st, {:word, :bool, []}), do: {:ok, :wbool}
-  defp layout_of(_st, {:word, {:optk, k}, []}), do: {:ok, {:opt, word_lay(k)}}
+  defp layout_of_b(%{refuse_f32: true}, :f32ty, _budget), do: {:error, "c:machine"}
+  defp layout_of_b(_st, :f32ty, budget), do: {:ok, :f32, step_budget(budget)}
+  defp layout_of_b(_st, {:word, {:ty, :u8}, []}, budget), do: {:ok, :u8, step_budget(budget)}
+  defp layout_of_b(_st, {:word, {:ty, :u32}, []}, budget), do: {:ok, :u32, step_budget(budget)}
+  defp layout_of_b(_st, {:word, {:ty, :u64}, []}, budget), do: {:ok, :u64, step_budget(budget)}
+  defp layout_of_b(_st, {:word, :bool, []}, budget), do: {:ok, :wbool, step_budget(budget)}
 
-  defp layout_of(st, {:word, :opt, [a]}) do
-    with {:ok, lay} <- layout_of(st, a) do
-      {:ok, {:opt, lay}}
+  defp layout_of_b(_st, {:word, {:optk, k}, []}, budget),
+    do: {:ok, {:opt, word_lay(k)}, step_budget(budget)}
+
+  defp layout_of_b(st, {:word, :opt, [a]}, budget) do
+    with {:ok, lay, b1} <- layout_of_b(st, a, step_budget(budget)) do
+      {:ok, {:opt, lay}, b1}
     end
   end
 
-  defp layout_of(%{total_layout: true}, {:word, _, _}), do: {:ok, :opaque}
-  defp layout_of(_st, {:word, _, _}), do: {:error, "c:unsupported"}
-  defp layout_of(%{total_layout: true}, _t), do: {:ok, :opaque}
-  defp layout_of(_st, t), do: head_refusal(t)
+  defp layout_of_b(%{total_layout: true}, {:word, _, _}, budget),
+    do: {:ok, :opaque, step_budget(budget)}
 
-  defp layout_of_app_var(st, t, name, args) do
+  defp layout_of_b(_st, {:word, _, _}, _budget), do: {:error, "c:unsupported"}
+  defp layout_of_b(%{total_layout: true}, _t, budget), do: {:ok, :opaque, step_budget(budget)}
+  defp layout_of_b(_st, t, _budget), do: head_refusal(t)
+
+  defp layout_of_app_var(st, t, name, args, budget) do
     case Map.fetch(st.spec_env, name) do
       {:ok, {:lay, lay}} ->
-        apply_data_args(st, lay, args)
+        apply_data_args(st, lay, args, step_budget(budget))
 
       {:ok, :opaque} ->
-        {:ok, :opaque}
+        {:ok, :opaque, step_budget(budget)}
 
       {:ok, {:val, _, _, _}} ->
-        layout_of_spec_expr(st, t)
+        layout_of_spec_expr(st, t, budget)
 
       :error ->
         cond do
           data?(st.book, name) ->
-            apply_data_args(st, {:data, name}, args)
+            apply_data_args(st, {:data, name}, args, step_budget(budget))
 
           Map.has_key?(st.all_specs, name) ->
-            layout_of_spec_expr(st, t)
+            layout_of_spec_expr(st, t, budget)
 
           true ->
-            {:ok, :opaque}
+            {:ok, :opaque, step_budget(budget)}
         end
     end
   end
 
-  defp apply_data_args(%{closures: true} = st, {:data, name}, args) when is_binary(name) do
-    with {:ok, lays} <- arg_lays(st, args) do
-      {:ok, {:data, name, lays}}
+  defp apply_data_args(%{closures: true} = st, {:data, name}, args, budget)
+       when is_binary(name) do
+    with {:ok, lays, b1} <- arg_lays(st, args, budget) do
+      {:ok, {:data, name, lays}, b1}
     end
   end
 
-  defp apply_data_args(%{closures: true} = st, {:data, name, prev}, args)
+  defp apply_data_args(%{closures: true} = st, {:data, name, prev}, args, budget)
        when is_binary(name) and is_list(prev) do
-    with {:ok, lays} <- arg_lays(st, args) do
-      {:ok, {:data, name, prev ++ lays}}
+    with {:ok, lays, b1} <- arg_lays(st, args, budget) do
+      {:ok, {:data, name, prev ++ lays}, b1}
     end
   end
 
-  defp apply_data_args(_st, lay, _args), do: {:ok, lay}
+  defp apply_data_args(_st, lay, _args, budget), do: {:ok, lay, budget}
 
-  defp arg_lays(st, args) do
+  defp apply_whnf_data_args(%{closures: true} = st, {:data, name}, args, budget)
+       when is_binary(name) and args != [] do
+    with {:ok, lays, b1} <- whnf_arg_lays(st, args, budget) do
+      {:ok, {:data, name, lays}, b1}
+    end
+  end
+
+  defp apply_whnf_data_args(%{closures: true} = st, {:data, name, prev}, args, budget)
+       when is_binary(name) and is_list(prev) and args != [] do
+    with {:ok, lays, b1} <- whnf_arg_lays(st, args, budget) do
+      {:ok, {:data, name, prev ++ lays}, b1}
+    end
+  end
+
+  defp apply_whnf_data_args(_st, lay, _args, budget), do: {:ok, lay, budget}
+
+  defp arg_lays(st, args, budget) do
     args
-    |> Enum.reduce_while({:ok, []}, fn arg, {:ok, acc} ->
-      case arg_lay(st, arg) do
-        {:ok, lay} -> {:cont, {:ok, [lay | acc]}}
+    |> Enum.reduce_while({:ok, [], budget}, fn arg, {:ok, acc, b} ->
+      case arg_lay_b(st, arg, b) do
+        {:ok, lay, b1} -> {:cont, {:ok, [lay | acc], b1}}
+        :budget_exhausted -> {:halt, :budget_exhausted}
         {:error, _} = err -> {:halt, err}
       end
     end)
     |> case do
-      {:ok, rev} -> {:ok, Enum.reverse(rev)}
-      err -> err
+      {:ok, rev, b1} -> {:ok, Enum.reverse(rev), b1}
+      other -> other
+    end
+  end
+
+  defp whnf_arg_lays(st, args, budget) do
+    args
+    |> Enum.reduce_while({:ok, [], budget}, fn {arg_t, arg_env, arg_seen}, {:ok, acc, b} ->
+      arg_st = %{st | spec_env: arg_env, spec_seen: arg_seen}
+
+      case arg_lay_b(arg_st, arg_t, b) do
+        {:ok, lay, b1} -> {:cont, {:ok, [lay | acc], b1}}
+        :budget_exhausted -> {:halt, :budget_exhausted}
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, rev, b1} -> {:ok, Enum.reverse(rev), b1}
+      other -> other
     end
   end
 
@@ -2072,7 +2117,7 @@ defmodule Muro.IR do
   # subset that gfold2 parameters use (while refusing F32-bearing aliases
   # under refuse_f32: true), so unrelated data wrappers (Opt32, PolyId,
   # etc.) stay opaque and in agreement across all backends.
-  defp layout_of_spec_expr(st, t) do
+  defp layout_of_spec_expr(st, t, budget) do
     cond do
       st.refuse_f32 and f32_dom?(st, t) ->
         {:error, "c:machine"}
@@ -2080,31 +2125,165 @@ defmodule Muro.IR do
       map_size(st.gfold2) > 0 ->
         case gfold2_alias_layout(t, st.book, st.all_specs, st.spec_env, st.closures) do
           {:ok, lay} ->
-            {:ok, lay}
+            {:ok, lay, step_budget(budget)}
 
           :none ->
             if not st.refuse_f32 do
-              eval_allowed_scalar_alias(st, t)
+              eval_allowed_alias_layout(st, t, budget)
             else
-              {:ok, :opaque}
+              {:ok, :opaque, step_budget(budget)}
             end
         end
 
       not st.refuse_f32 ->
-        eval_allowed_scalar_alias(st, t)
+        eval_allowed_alias_layout(st, t, budget)
 
       true ->
-        {:ok, :opaque}
+        {:ok, :opaque, step_budget(budget)}
     end
   end
 
-  defp eval_allowed_scalar_alias(st, t) do
-    case eval_scalar_alias_layout(t, st.all_specs, st.spec_env) do
-      {:ok, :f32} -> {:ok, :f32}
-      {:ok, lay} when st.scalar_aliases == :all -> {:ok, lay}
-      _ -> {:ok, :opaque}
+  defp eval_allowed_alias_layout(st, t, budget) do
+    top? = budget == nil
+    budget0 = budget || @whnf_layout_budget
+
+    case eval_whnf_layout(st, t, budget0) do
+      {:ok, lay, budget1} ->
+        if top? do
+          if st.scalar_aliases == :all or f32_bearing_lay?(lay, st) do
+            {:ok, lay, nil}
+          else
+            {:ok, :opaque, nil}
+          end
+        else
+          {:ok, lay, budget1}
+        end
+
+      :budget_exhausted ->
+        if top?, do: {:ok, :opaque, nil}, else: :budget_exhausted
+
+      {:error, _} = err ->
+        err
     end
   end
+
+  defp eval_whnf_layout(_st, _t, budget) when is_integer(budget) and budget <= 0,
+    do: :budget_exhausted
+
+  defp eval_whnf_layout(st, t, budget) do
+    case whnf_spec(t, st.spec_env, st.all_specs, st.spec_seen, st.spec_fuel) do
+      :out_of_fuel ->
+        :budget_exhausted
+
+      {:bound_opaque, _name, _args, _seen, _fuel} ->
+        {:ok, :opaque, budget - 1}
+
+      {:bound_lay, lay, args, seen1, fuel1} ->
+        st1 = %{st | spec_seen: seen1, spec_fuel: fuel1}
+        apply_whnf_data_args(st1, lay, args, budget - 1)
+
+      {:free, name, args, seen1, fuel1} ->
+        if data?(st.book, name) do
+          st1 = %{st | spec_seen: seen1, spec_fuel: fuel1}
+          apply_whnf_data_args(st1, {:data, name}, args, budget - 1)
+        else
+          {:ok, :opaque, budget - 1}
+        end
+
+      {:head, head, head_env, args, seen1, fuel1} ->
+        st1 = %{st | spec_env: head_env, spec_seen: seen1, spec_fuel: fuel1}
+
+        case layout_of_b(st1, head, budget - 1) do
+          {:ok, hl, b1} ->
+            apply_whnf_data_args(st1, hl, args, b1)
+
+          :budget_exhausted ->
+            :budget_exhausted
+
+          {:error, "c:unsupported"} ->
+            {:ok, :opaque, budget - 1}
+
+          {:error, _} = err ->
+            err
+        end
+    end
+  end
+
+  defp f32_bearing_lay?(lay, st), do: f32_bearing_lay?(lay, st, st.data_seen)
+
+  defp f32_bearing_lay?(:f32, _st, _data_seen), do: true
+  defp f32_bearing_lay?({:opt, a}, st, data_seen), do: f32_bearing_lay?(a, st, data_seen)
+
+  defp f32_bearing_lay?({:pair, a, b}, st, data_seen),
+    do: f32_bearing_lay?(a, st, data_seen) or f32_bearing_lay?(b, st, data_seen)
+
+  defp f32_bearing_lay?({:stream, a}, st, data_seen), do: f32_bearing_lay?(a, st, data_seen)
+
+  defp f32_bearing_lay?({:fn, a, b}, %{closures: true} = st, data_seen),
+    do: f32_bearing_lay?(a, st, data_seen) or f32_bearing_lay?(b, st, data_seen)
+
+  defp f32_bearing_lay?({:data, name}, st, data_seen) when is_binary(name),
+    do: data_has_f32?(st, name, data_seen)
+
+  defp f32_bearing_lay?({:data, name, _args}, st, data_seen) when is_binary(name),
+    do: data_has_f32?(st, name, data_seen)
+
+  defp f32_bearing_lay?(_, _st, _data_seen), do: false
+
+  defp data_has_f32?(st, name, data_seen) do
+    if MapSet.member?(data_seen, name) do
+      false
+    else
+      case Enum.find(st.book, &(Map.get(&1, :kind) == :data and &1.name == name)) do
+        nil ->
+          false
+
+        data ->
+          next_seen = MapSet.put(data_seen, name)
+
+          base_st = %{
+            st
+            | spec_env: data_param_spec_env(data),
+              spec_seen: MapSet.new(),
+              spec_fuel: @spec_whnf_fuel,
+              data_seen: next_seen,
+              scalar_aliases: :all,
+              total_layout: true
+          }
+
+          Enum.any?(Map.get(data, :ctors, []), fn ctor ->
+            ctor_fields_have_f32?(base_st, ctor.type, next_seen)
+          end)
+      end
+    end
+  end
+
+  defp data_param_spec_env(data) do
+    data
+    |> Map.get(:params, [])
+    |> Enum.reduce(%{}, fn
+      {_q, x, _a}, acc when is_binary(x) and x != "_" -> Map.put(acc, x, :opaque)
+      _, acc -> acc
+    end)
+  end
+
+  defp ctor_fields_have_f32?(st, {:pi, q, a, x, b}, data_seen) do
+    next_st = if is_binary(x) and x != "_", do: del_subst(st, x), else: st
+
+    live_has? =
+      if erased_qty?(q) do
+        false
+      else
+        case layout_of(st, a) do
+          {:ok, lay} -> f32_bearing_lay?(lay, st, data_seen)
+          {:error, _} -> false
+        end
+      end
+
+    live_has? or ctor_fields_have_f32?(next_st, b, data_seen)
+  end
+
+  defp ctor_fields_have_f32?(_st, _ret, _data_seen), do: false
 
   defp app_spine({:app, f, a}, acc), do: app_spine(f, [a | acc])
   defp app_spine({:ann, f, _}, acc), do: app_spine(f, acc)
@@ -2112,30 +2291,33 @@ defmodule Muro.IR do
   defp app_spine({:rwt, _, _, f}, acc), do: app_spine(f, acc)
   defp app_spine(head, acc), do: {head, acc}
 
-  defp arg_lay(st, t) do
-    case layout_of(st, t) do
-      {:ok, lay} ->
-        {:ok, lay}
+  defp arg_lay_b(st, t, budget) do
+    case layout_of_b(st, t, budget) do
+      {:ok, lay, b1} ->
+        {:ok, lay, b1}
+
+      :budget_exhausted ->
+        :budget_exhausted
 
       {:error, "c:machine"} ->
-        case whnf_spec(t, st.spec_env, st.all_specs) do
+        case whnf_spec(t, st.spec_env, st.all_specs, st.spec_seen, st.spec_fuel) do
           :out_of_fuel ->
-            if st.refuse_f32, do: {:error, "c:machine"}, else: {:ok, :opaque}
+            if st.refuse_f32, do: {:error, "c:machine"}, else: {:ok, :opaque, step_budget(budget)}
 
           {:head, :f32ty, _env, [], _seen, _fuel}
           when st.type_params or map_size(st.gfold2) > 0 ->
-            {:ok, :f32}
+            {:ok, :f32, step_budget(budget)}
 
           {:bound_lay, :f32, [], _seen, _fuel}
           when st.type_params or map_size(st.gfold2) > 0 ->
-            {:ok, :f32}
+            {:ok, :f32, step_budget(budget)}
 
           _ ->
-            {:ok, :opaque}
+            {:ok, :opaque, step_budget(budget)}
         end
 
       {:error, _} ->
-        {:ok, :opaque}
+        {:ok, :opaque, step_budget(budget)}
     end
   end
 

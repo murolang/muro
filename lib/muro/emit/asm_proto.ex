@@ -185,14 +185,14 @@ defmodule Muro.Emit.AsmProto do
 
   defp lay_needs_heap?({:pair, _, _}, _reps, _seen), do: true
   defp lay_needs_heap?(:opaque, _reps, _seen), do: true
-  defp lay_needs_heap?({:opt, _}, _reps, _seen), do: false
+  defp lay_needs_heap?({:opt, pay}, reps, seen), do: lay_needs_heap?(pay, reps, seen)
 
   defp lay_needs_heap?({:data, name}, reps, seen) do
     if MapSet.member?(seen, name) do
       true
     else
       case Map.get(reps, name) do
-        {:boxed, [{_ctor, fields}]} ->
+        {kind, [{_ctor, fields}]} when kind in [:value, :boxed] ->
           seen = MapSet.put(seen, name)
 
           Enum.any?(fields, fn

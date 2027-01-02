@@ -1692,13 +1692,22 @@ defmodule Muro.Emit.C do
   # through `uintptr_t`. A value that is already a slot passes through.
   defp slot_store(ex, :slot, _st), do: ex
   defp slot_store(ex, :string, _st), do: "#{g("slot_ptr")}(#{g("box_str")}(#{ex}))"
+  defp slot_store(ex, :slice, _st), do: "#{g("slot_ptr")}(#{g("box_slice")}(#{ex}))"
   defp slot_store(ex, :nat, _st), do: "(#{g("slot")})(#{ex})"
   defp slot_store(ex, :f32, _st), do: "(#{g("slot")})muro__f32_to_bits(#{ex})"
+  defp slot_store(ex, {:opt, :f32}, _st), do: "#{g("slot_opt_f32")}(#{ex})"
+
+  defp slot_store(ex, {:opt, pay}, _st),
+    do: "#{g("slot_ptr")}(#{g("box_opt_" <> lay_tag(pay))}(#{ex}))"
 
   defp slot_store(ex, lay, st) do
     cond do
       Rep.enum_lay?(st.book, lay) ->
         "(#{g("slot")})(uintptr_t)(#{ex})"
+
+      unboxed_data_lay?(st.book, lay) ->
+        {:data, name} = lay
+        "#{g("slot_ptr")}(#{g("box_d_" <> Name.encode(name))}(#{ex}))"
 
       word_lay?(lay) ->
         "(#{g("slot")})(uint64_t)(#{ex})"
@@ -1721,14 +1730,22 @@ defmodule Muro.Emit.C do
   end
 
   defp pack_void(ex, :string, _st), do: "#{g("box_str")}(#{ex})"
+  defp pack_void(ex, :slice, _st), do: "#{g("box_slice")}(#{ex})"
   defp pack_void(ex, :slot, _st), do: "#{g("slot_void")}(#{ex})"
   defp pack_void(ex, :f32, _st), do: "(void *)(uintptr_t)muro__f32_to_bits(#{ex})"
+  defp pack_void(ex, {:opt, pay}, _st), do: "#{g("box_opt_" <> lay_tag(pay))}(#{ex})"
 
   defp pack_void(ex, lay, st) do
-    if Rep.enum_lay?(st.book, lay) do
-      "(void *)(uintptr_t)(#{ex})"
-    else
-      ex
+    cond do
+      Rep.enum_lay?(st.book, lay) ->
+        "(void *)(uintptr_t)(#{ex})"
+
+      unboxed_data_lay?(st.book, lay) ->
+        {:data, name} = lay
+        "#{g("box_d_" <> Name.encode(name))}(#{ex})"
+
+      true ->
+        ex
     end
   end
 
@@ -1736,8 +1753,17 @@ defmodule Muro.Emit.C do
   defp as_str(ex, :slot), do: "*(#{g("str")} *)#{g("slot_void")}(#{ex})"
   defp as_str(ex, _lay), do: "*(#{g("str")} *)(#{ex})"
 
+  defp as_slice(ex, :slot), do: "*(#{g("slice")} *)#{g("slot_void")}(#{ex})"
+  defp as_slice(ex, _lay), do: "*(#{g("slice")} *)(#{ex})"
+
   defp word_lay?(lay) when lay in [:u8, :u32, :u64, :i64, :wbool], do: true
   defp word_lay?(_), do: false
+
+  defp unboxed_data_lay?(book, {:data, name}), do: Rep.unboxed?(book, name)
+  defp unboxed_data_lay?(_book, _lay), do: false
+
+  defp opt_lay?({:opt, _}), do: true
+  defp opt_lay?(_), do: false
 
   # Unpack only. Packing into a slot is `slot_store`, at the store site,
   # so a var read does not pack twice. Expect `void *` means "keep the
@@ -1752,6 +1778,9 @@ defmodule Muro.Emit.C do
       want == g("str") and lay != :string ->
         as_str(ex, lay)
 
+      want == g("slice") and lay != :slice ->
+        as_slice(ex, lay)
+
       want == g("nat") and lay == :slot ->
         "(#{g("nat")})(#{ex})"
 
@@ -1761,14 +1790,29 @@ defmodule Muro.Emit.C do
       lay == :slot and enum_scalar_ctype?(want, st) ->
         "(#{want})(uintptr_t)(#{ex})"
 
+      lay == :slot and unboxed_scalar_ctype?(want, st) ->
+        "*(#{want} *)#{g("slot_void")}(#{ex})"
+
       lay == :slot and want in ["uint8_t", "uint32_t", "uint64_t", "int64_t"] ->
         slot_word(want, ex)
 
       lay == :slot and want == "float" ->
         "muro__f32_from_bits((uint32_t)(#{ex}))"
 
+      lay == :slot and want == opt_name(:f32) ->
+        "#{g("unslot_opt_f32")}(#{ex})"
+
+      lay == :slot and String.starts_with?(want, g("opt") <> "_") ->
+        "*(#{want} *)#{g("slot_void")}(#{ex})"
+
       want == "float" and lay != :f32 ->
         "muro__f32_from_bits((uint32_t)(uintptr_t)(#{ex}))"
+
+      String.starts_with?(want, g("opt") <> "_") and not opt_lay?(lay) ->
+        "*(#{want} *)(#{ex})"
+
+      unboxed_scalar_ctype?(want, st) and not unboxed_data_lay?(st.book, lay) ->
+        "*(#{want} *)(#{ex})"
 
       # A polymorphic field is `void *`. An all-nullary value packed in
       # that word is restored when the expected type is the enum.
@@ -1793,11 +1837,23 @@ defmodule Muro.Emit.C do
       want == g("str") and lay != :string ->
         :string
 
+      want == g("slice") and lay != :slice ->
+        :slice
+
       want == g("nat") ->
         :nat
 
       want == "float" ->
         :f32
+
+      lay == :slot and want == opt_name(:f32) ->
+        {:opt, :f32}
+
+      String.starts_with?(want, g("opt") <> "_") and not opt_lay?(lay) ->
+        opt_lay_of_ctype(want, st)
+
+      unboxed_scalar_ctype?(want, st) and not unboxed_data_lay?(st.book, lay) ->
+        unboxed_lay_of_ctype(want, st) || lay
 
       enum_scalar_ctype?(want, st) and not Rep.enum_lay?(st.book, lay) ->
         enum_lay_of_ctype(want, st) || lay
@@ -1828,6 +1884,32 @@ defmodule Muro.Emit.C do
     end)
   end
 
+  defp unboxed_scalar_ctype?(ty, st) do
+    unboxed_lay_of_ctype(ty, st) != nil
+  end
+
+  defp unboxed_lay_of_ctype(ty, st) do
+    Enum.find_value(data_defs(st.book), fn d ->
+      if Rep.unboxed?(st.book, d.name) and struct_name(d.name, st.prefix) == ty do
+        {:data, d.name}
+      end
+    end)
+  end
+
+  defp opt_lay_of_ctype(ty, st) do
+    base =
+      Enum.find_value(
+        [:f32, :u8, :u32, :u64, :i64, :wbool, :nat, :unit, :slice, :string],
+        fn p -> if opt_name(p) == ty, do: {:opt, p} end
+      )
+
+    base ||
+      Enum.find_value(data_defs(st.book), fn d ->
+        if opt_name({:data, d.name}) == ty, do: {:opt, {:data, d.name}}
+      end) ||
+      {:opt, :opaque}
+  end
+
   defp bind_half_c(name, sname, field, lay, st) do
     lay = slot_lay(lay)
     "#{decl_ty(lay, st)}#{name} = #{load_slot("#{sname}->#{field}", lay, st)};"
@@ -1842,8 +1924,11 @@ defmodule Muro.Emit.C do
   # Read a `muro__slot`. A `Nat` or a word is the bits. A pointer is
   # unpacked. An unknown half stays a slot so a later use can cast it.
   defp load_slot(src, :string, _st), do: "*(#{g("str")} *)#{g("slot_void")}(#{src})"
+  defp load_slot(src, :slice, _st), do: "*(#{g("slice")} *)#{g("slot_void")}(#{src})"
   defp load_slot(src, :nat, _st), do: "(#{g("nat")})(#{src})"
   defp load_slot(src, :f32, _st), do: "muro__f32_from_bits((uint32_t)(#{src}))"
+  defp load_slot(src, {:opt, :f32}, _st), do: "#{g("unslot_opt_f32")}(#{src})"
+  defp load_slot(src, {:opt, pay}, _st), do: "*(#{opt_name(pay)} *)#{g("slot_void")}(#{src})"
   defp load_slot(src, :slot, _st), do: src
 
   defp load_slot(src, lay, st) do
@@ -1851,6 +1936,10 @@ defmodule Muro.Emit.C do
       Rep.enum_lay?(st.book, lay) ->
         ty = String.trim(ctype(lay, st.book, st.prefix))
         "(#{ty})(uintptr_t)(#{src})"
+
+      unboxed_data_lay?(st.book, lay) ->
+        ty = String.trim(ctype(lay, st.book, st.prefix))
+        "*(#{ty} *)#{g("slot_void")}(#{src})"
 
       lay == :i64 ->
         "(int64_t)(uint64_t)(#{src})"
@@ -2727,10 +2816,15 @@ defmodule Muro.Emit.C do
     {tmp, st} = news(st)
 
     pre =
-      if ty == opt_name(:string) do
-        "#{ty} #{tmp} = {.tag = 0, .val = #{g("str_empty")}()};"
-      else
-        "#{ty} #{tmp};\n#{tmp}.tag = 0;\n#{tmp}.val = 0;"
+      cond do
+        ty == opt_name(:string) ->
+          "#{ty} #{tmp} = {.tag = 0, .val = #{g("str_empty")}()};"
+
+        String.starts_with?(ty, g("opt_opt") <> "_") or ty == opt_name(:slice) ->
+          "#{ty} #{tmp} = {0};"
+
+        true ->
+          "#{ty} #{tmp};\n#{tmp}.tag = 0;\n#{tmp}.val = 0;"
       end
 
     {:ok, {pre, tmp, {:opt, :opaque}, st}}
@@ -3050,7 +3144,7 @@ defmodule Muro.Emit.C do
     end)
   end
 
-  defp opt_payloads({:opt, p} = lay), do: [lay | opt_payloads(p)]
+  defp opt_payloads({:opt, p} = lay), do: opt_payloads(p) ++ [lay]
   defp opt_payloads({:pair, a, b}), do: opt_payloads(a) ++ opt_payloads(b)
   defp opt_payloads({:stream, a}), do: opt_payloads(a)
   defp opt_payloads(_), do: []
@@ -3293,7 +3387,7 @@ defmodule Muro.Emit.C do
     |> String.trim()
   end
 
-  defp source(book, runs, sigs, funs, extras, stem, nm, _opts, bytes?, strings?, f32?, prefix) do
+  defp source(book, runs, sigs, funs, extras, stem, nm, opt_src, bytes?, strings?, f32?, prefix) do
     {funs, extras, helpers} = inline_hot(funs, extras, book, prefix)
 
     internals =
@@ -3301,13 +3395,25 @@ defmodule Muro.Emit.C do
       |> Enum.reject(& &1.export)
       |> Enum.map_join("\n", &"#{decl(&1)};")
 
+    all_code = Enum.join(helpers ++ extras ++ funs, "\n")
+
     f32_block =
       if f32? do
         inc = if(bytes? or strings?, do: "", else: "#include <string.h>\n")
-        inc <> f32_contract() <> "\n\n" <> f32_helpers()
+
+        opt_f32 =
+          if String.contains?(opt_src, opt_name(:f32)) and
+               (String.contains?(all_code, g("slot_opt_f32") <> "(") or
+                  String.contains?(all_code, g("unslot_opt_f32") <> "(")),
+             do: "\n\n" <> opt_f32_slot_helpers(),
+             else: ""
+
+        inc <> f32_contract() <> "\n\n" <> f32_helpers() <> opt_f32
       else
         ""
       end
+
+    box_block = slot_box_helpers(all_code, book, prefix)
 
     parts = [
       "/* generated by muro — do not edit */",
@@ -3319,6 +3425,7 @@ defmodule Muro.Emit.C do
       unit_helpers(),
       if(strings?, do: "#include <string.h>\n" <> string_helpers(bytes?), else: ""),
       f32_block,
+      box_block,
       pair_helpers(runs),
       stream_helpers(runs, stream_declared?(sigs, book)),
       data_ctors(book, nm, sigs, prefix),
@@ -3374,6 +3481,74 @@ defmodule Muro.Emit.C do
       _ ->
         false
     end)
+  end
+
+  defp opt_f32_slot_helpers do
+    slot = g("slot")
+    opt = opt_name(:f32)
+    pack = g("slot_opt_f32")
+    unpack = g("unslot_opt_f32")
+
+    """
+    __attribute__((unused)) static #{slot} #{pack}(#{opt} muro__o) {
+      return ((#{slot})(muro__o.tag != 0u) << 32) | (#{slot})muro__f32_to_bits(muro__o.val);
+    }
+
+    __attribute__((unused)) static #{opt} #{unpack}(#{slot} muro__s) {
+      #{opt} muro__o;
+      muro__o.tag = (uint8_t)((muro__s >> 32) != 0u);
+      muro__o.val = muro__f32_from_bits((uint32_t)muro__s);
+      return muro__o;
+    }
+    """
+    |> String.trim()
+  end
+
+  defp slot_box_helpers(code, book, prefix) do
+    alloc = g("ALLOC")
+
+    box_fn = fn box_name, ty ->
+      """
+      __attribute__((unused)) static #{ty} *#{box_name}(#{ty} muro__v) {
+        #{ty} *muro__p = #{alloc}(sizeof *muro__p);
+        if (muro__p == 0) abort();
+        *muro__p = muro__v;
+        return muro__p;
+      }
+      """
+      |> String.trim()
+    end
+
+    slice_h =
+      if String.contains?(code, g("box_slice") <> "(") do
+        [box_fn.(g("box_slice"), g("slice"))]
+      else
+        []
+      end
+
+    opt_prefix = Regex.escape(g("box_opt") <> "_")
+
+    opt_hs =
+      Regex.scan(~r/\b#{opt_prefix}([A-Za-z0-9_]+)\(/, code)
+      |> Enum.map(fn [_, tag] -> tag end)
+      |> Enum.uniq()
+      |> Enum.map(fn tag -> box_fn.(g("box_opt_" <> tag), g("opt_" <> tag)) end)
+
+    data_hs =
+      book
+      |> data_defs()
+      |> Enum.filter(&Rep.unboxed?(book, &1.name))
+      |> Enum.flat_map(fn d ->
+        bname = g("box_d_" <> Name.encode(d.name))
+
+        if String.contains?(code, bname <> "(") do
+          [box_fn.(bname, struct_name(d.name, prefix))]
+        else
+          []
+        end
+      end)
+
+    Enum.join(slice_h ++ opt_hs ++ data_hs, "\n\n")
   end
 
   defp f32_contract do
@@ -4168,8 +4343,14 @@ defmodule Muro.Emit.C do
 
   defp data_field_string?(book) do
     Enum.any?(book, fn
-      %{kind: :data, ctors: cs} -> Enum.any?(cs, &mentions_string_ty?(&1.type))
-      _ -> false
+      %{kind: :data, ctors: cs} ->
+        Enum.any?(cs, fn ctor ->
+          mentions_string_ty?(ctor.type) or
+            Enum.any?(Rep.live_layouts(book, ctor), &string_lay?/1)
+        end)
+
+      _ ->
+        false
     end)
   end
 
@@ -4286,6 +4467,7 @@ defmodule Muro.Emit.C do
   defp bytes_lay?(:slice), do: true
   defp bytes_lay?({:opt, a}), do: bytes_lay?(a)
   defp bytes_lay?({:pair, a, b}), do: bytes_lay?(a) or bytes_lay?(b)
+  defp bytes_lay?({:stream, a}), do: bytes_lay?(a)
   defp bytes_lay?(_), do: false
 
   defp ir_has_bytes?({:byt, _}), do: true
@@ -4305,10 +4487,22 @@ defmodule Muro.Emit.C do
 
   defp data_field_bytes?(book) do
     Enum.any?(book, fn
-      %{kind: :data, ctors: cs} -> Enum.any?(cs, &mentions_bytes_ty?(&1.type))
-      _ -> false
+      %{kind: :data, ctors: cs} ->
+        Enum.any?(cs, fn ctor ->
+          mentions_bytes_ty?(ctor.type) or
+            Enum.any?(Rep.live_layouts(book, ctor), &slice_lay?/1)
+        end)
+
+      _ ->
+        false
     end)
   end
+
+  defp slice_lay?(:slice), do: true
+  defp slice_lay?({:opt, a}), do: slice_lay?(a)
+  defp slice_lay?({:pair, a, b}), do: slice_lay?(a) or slice_lay?(b)
+  defp slice_lay?({:stream, a}), do: slice_lay?(a)
+  defp slice_lay?(_), do: false
 
   defp mentions_bytes_ty?(t) when t in [:bytes, :slice], do: true
 
@@ -6508,10 +6702,15 @@ defmodule Muro.Emit.C do
   defp data_field_stream?(book) do
     Enum.any?(data_defs(book), fn d ->
       Enum.any?(d.ctors, fn ctor ->
-        Enum.any?(Rep.live_layouts(book, ctor), &match?({:stream, _}, &1))
+        Enum.any?(Rep.live_layouts(book, ctor), &stream_lay?/1)
       end)
     end)
   end
+
+  defp stream_lay?({:stream, _}), do: true
+  defp stream_lay?({:opt, a}), do: stream_lay?(a)
+  defp stream_lay?({:pair, a, b}), do: stream_lay?(a) or stream_lay?(b)
+  defp stream_lay?(_), do: false
 
   defp stream_typedef(sigs, book) do
     stream = g("stream")

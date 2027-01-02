@@ -384,32 +384,19 @@ defmodule Muro.IR.Rep do
 
   # -- helpers --------------------------------------------------------------
 
-  defp unboxed_opt_fields?(book, %{kind: :data, ctors: ctors}) do
-    Enum.any?(ctors, fn ctor -> unboxed_opt_type?(book, ctor.type) end)
+  defp unboxed_opt_fields?(book, %{kind: :data, ctors: ctors} = decl) do
+    all_specs = IR.spec_defs(book)
+    env0 = data_param_env(decl)
+
+    Enum.any?(ctors, fn ctor ->
+      Enum.any?(fields_in(book, ctor, env0, all_specs), fn
+        {_x, lay, :live} -> contains_unboxed_opt?(book, lay)
+        _ -> false
+      end)
+    end)
   end
 
   defp unboxed_opt_fields?(_book, _decl), do: false
-
-  defp unboxed_opt_type?(book, {:pi, :erased, _, _, b}), do: unboxed_opt_type?(book, b)
-
-  defp unboxed_opt_type?(book, {:pi, _, a, _, b}) do
-    type_is_unboxed_opt?(book, a) or unboxed_opt_type?(book, b)
-  end
-
-  defp unboxed_opt_type?(_book, _ty), do: false
-
-  defp type_is_unboxed_opt?(book, {:word, :opt, [a]}) do
-    unboxed_type_name?(book, a) or type_is_unboxed_opt?(book, a)
-  end
-
-  defp type_is_unboxed_opt?(book, {:ann, e, _}), do: type_is_unboxed_opt?(book, e)
-  defp type_is_unboxed_opt?(_book, _ty), do: false
-
-  defp unboxed_type_name?(book, {:def, name}), do: unboxed_decl?(book, name)
-  defp unboxed_type_name?(book, {:var, name}) when is_binary(name), do: unboxed_decl?(book, name)
-  defp unboxed_type_name?(book, {:app, f, _}), do: unboxed_type_name?(book, f)
-  defp unboxed_type_name?(book, {:ann, e, _}), do: unboxed_type_name?(book, e)
-  defp unboxed_type_name?(_book, _ty), do: false
 
   defp unboxed_decl?(book, name) do
     Enum.any?(book, fn
