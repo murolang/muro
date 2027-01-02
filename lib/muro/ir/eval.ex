@@ -610,7 +610,10 @@ defmodule Muro.IR.Eval do
 
   defp buf!(v), do: throw({:ir_eval, {:type, :buf, v}})
 
-  defp f32_apply({:flit, bits}, []) when is_integer(bits), do: {:f32, bits}
+  defp f32_apply({:flit, bits}, [])
+       when is_integer(bits) and bits >= 0 and bits < 0x1_0000_0000,
+       do: {:f32, bits}
+
   defp f32_apply(:fneg, [{:f32, a}]), do: {:f32, F32.neg(a)}
   defp f32_apply(:frsqrt, [{:f32, a}]), do: {:f32, F32.rsqrt(a)}
   defp f32_apply(:fadd, [{:f32, a}, {:f32, b}]), do: {:f32, F32.add(a, b)}

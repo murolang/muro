@@ -435,9 +435,19 @@ defmodule Muro.Emit.AsmProto do
           throw(:asm_opt_bad)
       end
     catch
-      :asm_opt_bad -> throw({:scope, opt_sentence(p)})
-      :scope -> throw({:scope, opt_sentence(p)})
-      {:scope, _} -> throw({:scope, opt_sentence(p)})
+      :asm_opt_bad ->
+        throw({:scope, opt_sentence(p)})
+
+      :scope ->
+        throw({:scope, opt_sentence(p)})
+
+      {:scope, msg} ->
+        if not Map.get(ctx, :fpu?, false) and is_binary(msg) and
+             String.contains?(msg, "has no FPU") do
+          throw({:scope, msg})
+        else
+          throw({:scope, opt_sentence(p)})
+        end
     end
   end
 

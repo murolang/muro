@@ -277,7 +277,7 @@ defmodule Muro.Emit.NatPrim do
       ty ->
         if slot? do
           all_specs = Muro.IR.spec_defs(book)
-          {alays, aret} = sig_lays_norm(book, ty, [], %{}, all_specs)
+          {alays, aret} = sig_lays_norm(book, ty, [], %{}, all_specs, MapSet.new(), 4096)
           apply_sig_marks(fun, params, ret, alays, aret)
         else
           {alays, aret} = sig_lays_plain(book, ty, [], MapSet.new())
@@ -321,36 +321,53 @@ defmodule Muro.Emit.NatPrim do
     {acc, mark}
   end
 
-  defp sig_lays_norm(book, ty, acc, env, all_specs) do
-    case Muro.IR.whnf_spec(ty, env, all_specs, MapSet.new(), 4096, book) do
-      {:head, {:pi, q, a, x, b}, head_env, [], _seen, _fuel} ->
+  defp sig_lays_norm(_book, _ty, acc, _env, _all_specs, _seen, fuel) when fuel <= 0,
+    do: {acc, :keep}
+
+  defp sig_lays_norm(book, ty, acc, env, all_specs, seen, fuel) do
+    case Muro.IR.whnf_spec(ty, env, all_specs, seen, fuel, book) do
+      {:head, {:pi, q, a, x, b}, head_env, [], head_seen, rem_fuel} ->
         next_env = if is_binary(x) and x != "_", do: Map.put(head_env, x, :opaque), else: head_env
 
         if Grade.kernel_qty(q) == :erased do
-          sig_lays_norm(book, b, acc, next_env, all_specs)
+          sig_lays_norm(book, b, acc, next_env, all_specs, head_seen, rem_fuel)
         else
-          mark = boundary_mark_norm(book, a, head_env, all_specs)
-          sig_lays_norm(book, b, acc ++ [mark], next_env, all_specs)
+          mark = boundary_mark_norm(book, a, head_env, all_specs, head_seen, rem_fuel)
+          sig_lays_norm(book, b, acc ++ [mark], next_env, all_specs, head_seen, rem_fuel)
         end
 
       _ ->
-        {acc, boundary_mark_norm(book, ty, env, all_specs)}
+        {acc, boundary_mark_norm(book, ty, env, all_specs, seen, fuel)}
     end
   end
 
-  defp boundary_mark_norm(book, ty, env, all_specs) do
-    case Muro.IR.whnf_spec(ty, env, all_specs, MapSet.new(), 4096, book) do
+  defp boundary_mark_norm(_book, _ty, _env, _all_specs, _seen, fuel) when fuel <= 0, do: :keep
+
+  defp boundary_mark_norm(book, ty, env, all_specs, seen, fuel) do
+    case Muro.IR.whnf_spec(ty, env, all_specs, seen, fuel, book) do
       {:head, :nat, _env, [], _seen, _fuel} ->
         :nat
 
       {:free, "Nat", [], _seen, _fuel} ->
         :nat
 
+      {:head, {:pi, q, _a, x, b}, head_env, [], head_seen, rem_fuel} ->
+        if Grade.kernel_qty(q) == :erased do
+          next_env =
+            if is_binary(x) and x != "_", do: Map.put(head_env, x, :opaque), else: head_env
+
+          boundary_mark_norm(book, b, next_env, all_specs, head_seen, rem_fuel)
+        else
+          :keep
+        end
+
       {:bound_opaque, _name, [], _seen, _fuel} ->
         :slot
 
-      {:free, name, [], seen, _fuel} ->
-        if not MapSet.member?(seen, name) and type_param_name?(book, name), do: :slot, else: :keep
+      {:free, name, [], res_seen, _fuel} ->
+        if not MapSet.member?(res_seen, name) and type_param_name?(book, name),
+          do: :slot,
+          else: :keep
 
       _ ->
         :keep

@@ -558,6 +558,11 @@ defmodule Muro.Emit.AsmBcat do
     {:other, buf}
   end
 
+  defp analyze({:f32, _op, args}, env, by, info, reps, vis, d) when is_list(args) do
+    {_vs, buf} = analyze_list(args, env, by, info, reps, vis, d)
+    {:other, buf}
+  end
+
   defp analyze(_tm, _env, _by, _info, _reps, _vis, _d), do: {:other, 0}
 
   defp unroll_fold(_sfun, _cap_vs, acc, 0, total_buf, _by, _info, _reps, _vis, _d) do

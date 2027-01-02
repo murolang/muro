@@ -2581,7 +2581,7 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp pcopy(pairs, frame, st) do
     pairs = Enum.reject(pairs, fn {dst, src} -> dst == src end)
-    pcopy_loop(pairs, frame, st, [], 0)
+    pcopy_loop(pairs, frame, st, [], 0, length(pairs) + 8)
   end
 
   # A destination that is not also a source can be written now. A cycle
@@ -2589,16 +2589,16 @@ defmodule Muro.Emit.AsmAlloc do
   # destination of another pair: parking an outside source leaves the
   # cycle intact and the next step rewrites the pair to `{r7, r7}`.
   # Anything still stuck spills through an emergency slot.
-  defp pcopy_loop([], _frame, st, acc, _spins), do: {acc, st}
+  defp pcopy_loop([], _frame, st, acc, _spins, _limit), do: {acc, st}
 
-  defp pcopy_loop(pairs, frame, st, acc, spins) do
+  defp pcopy_loop(pairs, frame, st, acc, spins, limit) do
     pairs = Enum.reject(pairs, fn {dst, src} -> dst == src end)
 
     cond do
       pairs == [] ->
         {acc, st}
 
-      spins > length(pairs) + 8 ->
+      spins > limit ->
         raise "asm alloc copy did not finish"
 
       true ->
@@ -2614,16 +2614,17 @@ defmodule Muro.Emit.AsmAlloc do
               frame,
               st,
               acc ++ more,
-              spins
+              spins,
+              limit
             )
 
           nil ->
-            break_cycle(pairs, frame, st, acc, spins, src_regs)
+            break_cycle(pairs, frame, st, acc, spins, limit, src_regs)
         end
     end
   end
 
-  defp break_cycle(pairs, frame, st, acc, spins, src_regs) do
+  defp break_cycle(pairs, frame, st, acc, spins, limit, src_regs) do
     r7_busy? = {:reg, @scratch} in src_regs
 
     cycle =
@@ -2654,23 +2655,23 @@ defmodule Muro.Emit.AsmAlloc do
         rest = List.delete(pairs, pair)
         lines = [mov_rr(@scratch, rs)]
         st = %{st | base: nil}
-        pcopy_loop([{dst, {:reg, @scratch}} | rest], frame, st, acc ++ lines, spins + 1)
+        pcopy_loop([{dst, {:reg, @scratch}} | rest], frame, st, acc ++ lines, spins + 1, limit)
 
       {{:sreg, _} = dst, {:sreg, ss}} = pair ->
         rest = List.delete(pairs, pair)
         lines = ["  vmov r#{@scratch}, s#{ss}"]
         st = %{st | base: nil}
-        pcopy_loop([{dst, {:reg, @scratch}} | rest], frame, st, acc ++ lines, spins + 1)
+        pcopy_loop([{dst, {:reg, @scratch}} | rest], frame, st, acc ++ lines, spins + 1, limit)
 
       _ ->
-        break_slot(pairs, frame, st, acc, spins)
+        break_slot(pairs, frame, st, acc, spins, limit)
     end
   end
 
-  defp break_slot([{dst, src} | rest], frame, st, acc, spins) do
+  defp break_slot([{dst, src} | rest], frame, st, acc, spins, limit) do
     {off, st} = take_emerg(st, frame)
     {lines, st} = move({:abs, off}, src, frame, st)
-    pcopy_loop([{dst, {:abs, off}} | rest], frame, st, acc ++ lines, spins + 1)
+    pcopy_loop([{dst, {:abs, off}} | rest], frame, st, acc ++ lines, spins + 1, limit)
   end
 
   defp reg_in?({tag, _} = reg, src_regs) when tag in [:reg, :sreg], do: reg in src_regs

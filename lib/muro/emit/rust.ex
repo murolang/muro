@@ -1100,7 +1100,17 @@ defmodule Muro.Emit.Rust do
             end)
 
           call = step_call(step_name, cap_locals, clays, cap_lays, seed_lays, st)
-          expr = stream_expr(coerce(sex, slay, :opaque, st), call)
+
+          {sex1, slay1} =
+            case seed_lays do
+              [dlay] when dlay != :opaque ->
+                {coerce(sex, slay, dlay, st), dlay}
+
+              _ ->
+                {sex, slay}
+            end
+
+          expr = stream_expr(coerce(sex1, slay1, :opaque, st), call)
 
           lay =
             case seed_lays do
@@ -1239,17 +1249,33 @@ defmodule Muro.Emit.Rust do
 
     with {:ok, {cl, ces, clays, st}} <- emit_list(cap_terms, env, st),
          {:ok, {zl, ze, zlay, st}} <- emit_tm(z, env, st),
-         {:ok, {sl, se, _, st}} <- emit_tm(s, env, st) do
+         {:ok, {sl, se, slay, st}} <- emit_tm(s, env, st) do
       {acc, st} = local(st, nil)
       {cur, st} = local(st, nil)
       {byte, st} = local(st, nil)
       {rest, st} = local(st, nil)
       fname = Map.fetch!(st.step_names, step)
+      step_fun = Map.get(st.steps, step)
+
+      ret_lay =
+        case step_fun do
+          %{ret: r} -> r
+          _ -> zlay
+        end
+
+      step_cap_lays =
+        case step_fun do
+          %{params: ps} when length(ps) == length(ces) + 3 ->
+            ps |> Enum.take(length(ces)) |> Enum.map(&elem(&1, 1))
+
+          _ ->
+            clays
+        end
 
       borrowed =
-        case Map.fetch(st.steps, step) do
-          {:ok, fun} -> borrowed_params(fun, st)
-          :error -> []
+        case step_fun do
+          nil -> []
+          fun -> borrowed_params(fun, st)
         end
 
       borrowed =
@@ -1261,21 +1287,31 @@ defmodule Muro.Emit.Rust do
       # takes a reference; otherwise each step takes a clone of it: a
       # read that moves would be spent after one pass.
       {cap_binds, cap_args, st} =
-        [ces, clays, Enum.take(borrowed, length(ces))]
+        [ces, clays, step_cap_lays, Enum.take(borrowed, length(ces))]
         |> Enum.zip()
-        |> Enum.reduce({[], [], st}, fn {ce, clay, by_ref}, {binds, args, st} ->
+        |> Enum.reduce({[], [], st}, fn {ce, clay, want_lay, by_ref}, {binds, args, st} ->
           {loc, st} = local(st, g("c"))
+
+          {ce1, clay1} =
+            if not by_ref and want_lay != clay do
+              {coerce(ce, clay, want_lay, st), want_lay}
+            else
+              {ce, clay}
+            end
 
           arg =
             cond do
-              by_ref and clay == :slice -> "&#{loc}"
-              by_ref -> "&#{coerce("#{loc}.clone()", clay, :slice, st)}"
-              copy_value?(clay, st) -> loc
+              by_ref and clay1 == :slice -> "&#{loc}"
+              by_ref -> "&#{coerce("#{loc}.clone()", clay1, :slice, st)}"
+              copy_value?(clay1, st) -> loc
               true -> "#{loc}.clone()"
             end
 
-          {binds ++ ["let #{loc} = #{ce};"], args ++ [arg], st}
+          {binds ++ ["let #{loc} = #{ce1};"], args ++ [arg], st}
         end)
+
+      ze1 = coerce(ze, zlay, ret_lay, st)
+      se1 = coerce(se, slay, :slice, st)
 
       # The rest of the input is the loop's own view after the pop. A
       # step that borrows it reads it in place.
@@ -1288,8 +1324,8 @@ defmodule Muro.Emit.Rust do
 
       more =
         [
-          "let mut #{acc} = #{ze};",
-          "let mut #{cur} = #{se};",
+          "let mut #{acc} = #{ze1};",
+          "let mut #{cur} = #{se1};",
           "while let ::std::option::Option::Some(#{byte}) = #{g("slice_pop")}(&mut #{cur}) {"
         ] ++
           rest_bind ++
@@ -1298,7 +1334,7 @@ defmodule Muro.Emit.Rust do
             "}"
           ]
 
-      {:ok, {cl ++ cap_binds ++ zl ++ sl ++ more, acc, zlay, st}}
+      {:ok, {cl ++ cap_binds ++ zl ++ sl ++ more, acc, ret_lay, st}}
     end
   end
 
@@ -1364,7 +1400,7 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_tm({:f32, op, _}, _env, st) do
-    {:error, Muro.Emit.F32Refuse.line(:c, {Map.get(st, :f32_def, "run"), op})}
+    {:error, Muro.Emit.F32Refuse.line(:rust, {Map.get(st, :f32_def, "run"), op})}
   end
 
   defp emit_tm({:gfold2, plan}, _env, st) do

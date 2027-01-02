@@ -7084,6 +7084,412 @@ defmodule Muro.EmitScalarF32Test do
     end
   end
 
+  test "review regressions: recursive/eliminator spec normalization, nu streams, IR Check/Eval/Loop, and NatPrim" do
+    # 1. Recursive spec type family (eliminator clears `seen`) and closed mdata eliminator.
+    src_rec = """
+    data Tag : Type where
+      tF : Tag
+      tN : Tag
+
+    def Repeat : spec Π (n : Nat) → Π (A : Type) → Type :=
+      λ (n : Nat) → λ (A : Type) →
+        match n motive (λ _ → Type)
+          | 0 => A
+          | suc k => Repeat k A
+
+    def TyTag : spec Π (t : Tag) → Type :=
+      λ (t : Tag) →
+        match t motive (λ _ → Type)
+          | tF => F32
+          | tN => Nat
+
+    def addRep : run Π (x : Repeat 2 F32) → F32 :=
+      λ (x : Repeat 2 F32) → fadd x (f32 1.0)
+
+    def addTag : run Π (x : TyTag tF) → F32 :=
+      λ (x : TyTag tF) → fadd x (f32 2.0)
+    """
+
+    {:ok, book_rec} = Muro.Parser.parse(src_rec)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book_rec)) == :ok
+    assert {:ok, funs_rec} = Muro.IR.elaborate(book_rec, refuse_f32: false)
+    assert Enum.find(funs_rec, &(&1.name == "addRep")).params == [{"x", :f32, :affine}]
+    assert Enum.find(funs_rec, &(&1.name == "addTag")).params == [{"x", :f32, :affine}]
+    assert {:error, "c:machine" <> _} = Muro.IR.elaborate(book_rec, refuse_f32: true)
+
+    # 2. `Tensor F32` behind a spec alias stays refused under `refuse_f32: true`.
+    src_tens = """
+    def TensAlias : spec Type := Tensor F32 (toI64 4)
+    def dropTens : run Π (_ : TensAlias) → Nat := λ (_ : TensAlias) → 0
+    """
+
+    {:ok, book_tens} = Muro.Parser.parse(src_tens)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book_tens)) == :ok
+    assert {:error, "c:machine" <> _} = Muro.IR.elaborate(book_tens, refuse_f32: true)
+
+    # 3. `nu` stream with shadowed parameter name `X` resolves to `{:stream, :f32}`,
+    #    and non-stream `nu X . Step (Opt X) X` is rejected without leaking `:nu_self`.
+    book_nu = [
+      %{
+        name: "Step",
+        mode: :spec,
+        type: {:pi, :affine, :typ, "X", {:pi, :affine, :typ, "Y", :typ}},
+        body:
+          {:lam, :affine, :typ, "X",
+           {:lam, :affine, :typ, "Y", {:prod, {:var, "X"}, {:var, "Y"}}}}
+      },
+      %{
+        name: "GoodS",
+        mode: :spec,
+        type: :typ,
+        body: {:nu, "X", {:app, {:app, {:var, "Step"}, :f32ty}, {:var, "X"}}}
+      },
+      %{
+        name: "BadS",
+        mode: :spec,
+        type: :typ,
+        body:
+          {:nu, "X", {:app, {:app, {:var, "Step"}, {:word, :opt, [{:var, "X"}]}}, {:var, "X"}}}
+      }
+    ]
+
+    assert Muro.IR.type_layout(book_nu, {:var, "GoodS"}, %{}, nil) == {:stream, :f32}
+
+    bad_nu_lay = Muro.IR.type_layout(book_nu, {:var, "BadS"}, %{}, nil)
+    assert bad_nu_lay == :opaque
+    refute inspect(bad_nu_lay) =~ "nu_self"
+
+    # 4. `Muro.IR.Check` validates `:f32` ops/arities/operands/flit range, and `Eval` guards negative flit.
+    bad_funs = [
+      %{name: "bad_op", export: true, params: [], ret: :f32, body: {:f32, :bogus, []}},
+      %{name: "bad_lit", export: true, params: [], ret: :f32, body: {:f32, {:flit, -1}, []}},
+      %{
+        name: "bad_arg",
+        export: true,
+        params: [],
+        ret: :f32,
+        body: {:f32, :fadd, [:ze, {:f32, {:flit, 0}, []}]}
+      }
+    ]
+
+    for fun <- bad_funs do
+      assert {:error, [_ | _]} = Muro.IR.Check.check([fun])
+    end
+
+    assert {:error, {:stuck_f32, {:flit, -1}, []}} =
+             Muro.IR.Eval.eval([], {:f32, {:flit, -1}, []}, %{})
+
+    # 5. `Muro.IR.Check` normalizes constructor fields (unboxed alias in pair, Data wrapper over applied spec, Buf beta-redex).
+    src_unboxed_alias = """
+    unboxed data Vec2 : Type where
+      mkV2 : U32 → U32 → Vec2
+
+    def MyVec2 : spec Type := Vec2
+
+    data Holder : Type where
+      mkHolder : MyVec2 → Holder
+
+    def sneak : run Π (h : Holder) → Nat :=
+      λ (h : Holder) →
+        match h motive (λ _ → Nat)
+          | mkHolder v => let (a, b) = (v, 0) in b
+    """
+
+    {:ok, book_ua} = Muro.Parser.parse(src_unboxed_alias)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book_ua)) == :ok
+    assert {:error, msg_ua} = Muro.Emit.C.render(book_ua, "ua")
+    assert msg_ua =~ "c:unboxed"
+
+    src_data_wrap = """
+    def Id : spec Π (A : Type) → Type := λ (A : Type) → A
+
+    data Wrap : Type where
+      mkW : Id F32 → Wrap
+
+    def dup : run Π (+w : Wrap) → Wrap × Wrap := λ (+w : Wrap) → (w, w)
+    def useWrap : run Π (x : F32) → Wrap × Wrap := λ (x : F32) → dup (mkW x)
+    """
+
+    {:ok, book_dw} = Muro.Parser.parse(src_data_wrap)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book_dw)) == :ok
+    assert {:ok, {_h, _c}} = Muro.Emit.C.render(book_dw, "dw")
+
+    # 6. `Muro.IR.Loop.try_join` declines joining a `:reuse` F32 fold into an affine-field constructor.
+    src_join = """
+    data PairF : Type where
+      mkPF : F32 → F32 → PairF
+
+    def sqF : run Π (+x : F32) → F32 := λ (+x : F32) → fmul x x
+
+    def foldPair : run Π (+s : Slice) → PairF :=
+      λ (+s : Slice) →
+        mkPF
+          (sliceFold F32 (f32 1.0) (λ (b : U8) → λ (r : Slice) → λ (acc : F32) → sqF acc) s)
+          (sliceFold F32 (f32 0.0) (λ (b : U8) → λ (r : Slice) → λ (acc : F32) → fadd acc (f32 1.0)) s)
+    """
+
+    {:ok, book_join} = Muro.Parser.parse(src_join)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book_join)) == :ok
+    assert {:ok, {_h, _c}} = Muro.Emit.C.render(book_join, "join_f32")
+
+    reuse_loop_ir = [
+      %{
+        name: "reuseJoin",
+        export: true,
+        params: [{"s", :slice, :reuse}],
+        ret: {:data, "PairF"},
+        body:
+          {:con, "PairF", "mkPF",
+           [
+             {:loop, [], {"b", :u8, :affine}, {"r", :slice, :affine}, {"acc", :f32, :reuse},
+              {:f32, {:flit, 0x3F800000}, []}, {:var, "s"}, :none,
+              {:f32, :fmul, [{:var, "acc"}, {:var, "acc"}]}},
+             {:loop, [], {"b2", :u8, :affine}, {"r2", :slice, :affine}, {"acc2", :f32, :affine},
+              {:f32, {:flit, 0}, []}, {:var, "s"}, :none,
+              {:f32, :fadd, [{:var, "acc2"}, {:f32, {:flit, 0x3F800000}, []}]}}
+           ]}
+      }
+    ]
+
+    looped_reuse = Muro.IR.Loop.funs(reuse_loop_ir, book: book_join)
+    assert Muro.IR.Check.check(looped_reuse, book: book_join) == :ok
+
+    # 7. `NatPrim.refine_funs` terminates on cyclic `Pi` specs and peels erased `Pi` codomains.
+    cyclic_book = [
+      %{
+        name: "LoopPi",
+        mode: :spec,
+        type: :typ,
+        body: {:pi, :erased, :nat, "x", {:var, "LoopPi"}}
+      },
+      %{
+        name: "cycRun",
+        mode: :run,
+        type: {:var, "LoopPi"},
+        body: :ze
+      }
+    ]
+
+    assert [%{name: "cycRun"}] =
+             Muro.Emit.NatPrim.refine_funs(
+               [%{name: "cycRun", params: [], ret: :opaque, body: :ze}],
+               cyclic_book,
+               type_param: true
+             )
+
+    # 8. Stream `unfold` `coerce_opt_tm` compares `head` against `head_lay` (not full step pair).
+    src_unf_head = """
+    def optHeadStream : run Stream (Nat × Opt U8) :=
+      unfold (wsome (f32 1.0)) (λ (+s : Opt F32) → ((0, wnone), s))
+    """
+
+    {:ok, book_uh} = Muro.Parser.parse(src_unf_head)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book_uh)) == :ok
+    assert {:ok, funs_uh} = Muro.IR.elaborate(book_uh, refuse_f32: false)
+    step_uh = Enum.find(funs_uh, &(&1.name == "step0"))
+    refute inspect(step_uh.body) =~ "{:opt, :f32}"
+  end
+
+  test "review regressions: C and Rust dependent matches, fused F32 sliceFold, Opt streams, and nested Opt unpack" do
+    dir = tmp_dir!("c_rust_regressions")
+
+    src = """
+    data Bool : Type where
+      btrue : Bool
+      bfalse : Bool
+
+    data Box (A : Type) : Type where
+      box : A → Box A
+
+    def boxNestedF32 : run Π (b1 : Bool) → Π (b2 : Bool) → Box F32 :=
+      λ (b1 : Bool) → λ (b2 : Bool) →
+        box
+          (match b1 motive (λ _ → F32)
+            | btrue =>
+              (match b2 motive (λ _ → F32)
+                | btrue => f32 1.5
+                | bfalse => f32 2.5)
+            | bfalse => f32 3.5)
+
+    def boxNestedPoly : run Π (-A : Type) → Π (b1 : Bool) → Π (b2 : Bool) → Π (x : A) → Π (y : A) → Π (z : A) → A :=
+      λ (-A : Type) → λ (b1 : Bool) → λ (b2 : Bool) → λ (x : A) → λ (y : A) → λ (z : A) →
+        match b1 motive (λ _ → A)
+          | btrue =>
+            (match b2 motive (λ _ → A)
+              | btrue => x
+              | bfalse => y)
+          | bfalse => z
+
+    def drop : run Π (-A : Type) → Π (x : A) → Nat :=
+      λ (-A : Type) → λ (_ : A) → 0
+
+    def foldBoxDrop : run Π (b : Box F32) → Π (s : Slice) → Nat :=
+      λ (b : Box F32) → λ (s : Slice) →
+        match b motive (λ _ → Nat)
+          | box x => drop F32 (sliceFold F32 x (λ (u : U8) → λ (r : Slice) → λ (acc : F32) → acc) s)
+
+    def foldBoxSum : run Π (b : Box F32) → Π (s : Slice) → F32 :=
+      λ (b : Box F32) → λ (s : Slice) →
+        match b motive (λ _ → F32)
+          | box x => sliceFold F32 x (λ (u : U8) → λ (r : Slice) → λ (acc : F32) → fadd acc (f32 1.0)) s
+
+    def foldOptF32 : run Π (s : Slice) → F32 :=
+      λ (s : Slice) →
+        match sliceFold (Opt F32) wnone (λ (u : U8) → λ (r : Slice) → λ (acc : Opt F32) → wsome (f32 1.0)) s motive (λ _ → F32)
+          | wsome x => x
+          | wnone => f32 0.0
+
+    def optStream : run Stream (Opt F32) :=
+      unfold wnone (λ (+s : Opt F32) → (s, s))
+
+    def unwrapNestedOpt : run Π (b : Box (Opt (Opt F32))) → Opt (Opt F32) :=
+      λ (b : Box (Opt (Opt F32))) →
+        match b motive (λ _ → Opt (Opt F32))
+          | box o => o
+    """
+
+    {:ok, book} = Muro.Parser.parse(src)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book)) == :ok
+
+    # C compiles cleanly with -Wall -Wextra -Werror (and a minimal fold-only book still emits f32_block).
+    assert {:ok, {h_src, c_src}} = Muro.Emit.C.render(book, "creg")
+    File.write!(Path.join(dir, "creg.h"), h_src)
+    File.write!(Path.join(dir, "creg.c"), c_src)
+    cc = tool!("cc")
+
+    {out_c, rc_c} =
+      System.cmd(
+        cc,
+        [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          Path.join(dir, "creg.c"),
+          "-o",
+          Path.join(dir, "creg.o")
+        ],
+        stderr_to_stdout: true
+      )
+
+    assert rc_c == 0, "C compile failed:\n#{out_c}"
+
+    # Minimal book where F32 only appears in a fused sliceFold over Box F32 must still emit f32_block.
+    src_fold_only = """
+    data Box (A : Type) : Type where
+      box : A → Box A
+
+    def drop : run Π (-A : Type) → Π (x : A) → Nat :=
+      λ (-A : Type) → λ (_ : A) → 0
+
+    def foldBoxOnly : run Π (b : Box F32) → Π (s : Slice) → Nat :=
+      λ (b : Box F32) → λ (s : Slice) →
+        match b motive (λ _ → Nat)
+          | box x => drop F32 (sliceFold F32 x (λ (u : U8) → λ (r : Slice) → λ (acc : F32) → acc) s)
+    """
+
+    {:ok, book_fo} = Muro.Parser.parse(src_fold_only)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book_fo)) == :ok
+    assert {:ok, {h_fo, c_fo}} = Muro.Emit.C.render(book_fo, "fold_only")
+    assert c_fo =~ "muro__f32_from_bits"
+    File.write!(Path.join(dir, "fold_only.h"), h_fo)
+    File.write!(Path.join(dir, "fold_only.c"), c_fo)
+
+    {out_fo, rc_fo} =
+      System.cmd(
+        cc,
+        [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-c",
+          Path.join(dir, "fold_only.c"),
+          "-o",
+          Path.join(dir, "fold_only.o")
+        ],
+        stderr_to_stdout: true
+      )
+
+    assert rc_fo == 0, "fold-only C compile failed:\n#{out_fo}"
+
+    # Rust compiles cleanly with -F unsafe_code -D warnings.
+    assert {:ok, rs_src} = Muro.Emit.Rust.render(book, "rreg")
+    rs_path = Path.join(dir, "rreg.rs")
+    File.write!(rs_path, rs_src)
+
+    {out_rs, rc_rs} =
+      System.cmd(
+        rustc_bin!(),
+        [
+          "--edition=2021",
+          "--crate-type=lib",
+          "-F",
+          "unsafe_code",
+          "-D",
+          "warnings",
+          rs_path,
+          "-o",
+          Path.join(dir, "librreg.rlib")
+        ],
+        stderr_to_stdout: true
+      )
+
+    assert rc_rs == 0, "Rust compile failed:\n#{out_rs}"
+  end
+
+  test "review regressions: Cortex-M asm 10-cycle pcopy, AsmScope flit term, Opt F32 non-FPU hint, and AsmBcat f32" do
+    # 1. 4 GPR + 16 F32 pairwise-swapped call (10 disjoint 2-cycles) must not trip `pcopy_loop`.
+    src_swap = """
+    def callee : run
+      Π (u0 : U32) → Π (u1 : U32) → Π (u2 : U32) → Π (u3 : U32) →
+      Π (f0 : F32) → Π (f1 : F32) → Π (f2 : F32) → Π (f3 : F32) →
+      Π (f4 : F32) → Π (f5 : F32) → Π (f6 : F32) → Π (f7 : F32) →
+      Π (f8 : F32) → Π (f9 : F32) → Π (f10 : F32) → Π (f11 : F32) →
+      Π (f12 : F32) → Π (f13 : F32) → Π (f14 : F32) → Π (f15 : F32) → F32 :=
+      λ (_ : U32) → λ (_ : U32) → λ (_ : U32) → λ (_ : U32) →
+      λ (f0 : F32) → λ (_ : F32) → λ (_ : F32) → λ (_ : F32) →
+      λ (_ : F32) → λ (_ : F32) → λ (_ : F32) → λ (_ : F32) →
+      λ (_ : F32) → λ (_ : F32) → λ (_ : F32) → λ (_ : F32) →
+      λ (_ : F32) → λ (_ : F32) → λ (_ : F32) → λ (_ : F32) → f0
+
+    def caller : run
+      Π (u0 : U32) → Π (u1 : U32) → Π (u2 : U32) → Π (u3 : U32) →
+      Π (f0 : F32) → Π (f1 : F32) → Π (f2 : F32) → Π (f3 : F32) →
+      Π (f4 : F32) → Π (f5 : F32) → Π (f6 : F32) → Π (f7 : F32) →
+      Π (f8 : F32) → Π (f9 : F32) → Π (f10 : F32) → Π (f11 : F32) →
+      Π (f12 : F32) → Π (f13 : F32) → Π (f14 : F32) → Π (f15 : F32) → F32 :=
+      λ (u0 : U32) → λ (u1 : U32) → λ (u2 : U32) → λ (u3 : U32) →
+      λ (f0 : F32) → λ (f1 : F32) → λ (f2 : F32) → λ (f3 : F32) →
+      λ (f4 : F32) → λ (f5 : F32) → λ (f6 : F32) → λ (f7 : F32) →
+      λ (f8 : F32) → λ (f9 : F32) → λ (f10 : F32) → λ (f11 : F32) →
+      λ (f12 : F32) → λ (f13 : F32) → λ (f14 : F32) → λ (f15 : F32) →
+        callee u1 u0 u3 u2 f1 f0 f3 f2 f5 f4 f7 f6 f9 f8 f11 f10 f13 f12 f15 f14
+    """
+
+    {:ok, book_swap} = Muro.Parser.parse(src_swap)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book_swap)) == :ok
+    assert {:ok, asm_src} = Muro.Emit.Asm.render(book_swap, "swap20", cpu: :cortex_m4f)
+    assert asm_src =~ "caller:"
+
+    # 2. `AsmScope.term/1` handles IR `{:f32, {:flit, bits}, []}` without crashing.
+    assert Muro.Emit.AsmScope.term({:f32, {:flit, 0}, []}) ==
+             "an F32 literal has no Cortex-M0 lowering"
+
+    # 3. `Opt F32` on non-FPU targets preserves the FPU hint.
+    src_opt_f32 = """
+    def idOptF32 : run Π (x : Opt F32) → Opt F32 := λ (x : Opt F32) → x
+    """
+
+    {:ok, book_opt} = Muro.Parser.parse(src_opt_f32)
+    assert Muro.Check.check_sig(Muro.Prelude.for_check(book_opt)) == :ok
+    assert {:error, msg_m0} = Muro.Emit.Asm.render(book_opt, "opt_f32", cpu: :cortex_m0)
+    assert msg_m0 =~ "has no FPU; use --asm-cpu cortex-m4f or cortex-m7"
+  end
+
   defp maybe_gcc_fma do
     with bin when is_binary(bin) <- System.find_executable("gcc"),
          arch <- to_string(:erlang.system_info(:system_architecture)),

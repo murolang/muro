@@ -122,7 +122,7 @@ defmodule Muro.IR.Loop do
     fused =
       if Keyword.get(opts, :fuse, true) do
         by_name = Map.new(lowered, &{&1.name, &1})
-        Enum.map(lowered, fn f -> %{f | body: fuse_tm(f.body, by_name)} end)
+        Enum.map(lowered, fn f -> %{f | body: fuse_tm(f.body, by_name, book)} end)
       else
         lowered
       end
@@ -371,18 +371,18 @@ defmodule Muro.IR.Loop do
 
   @scalar [:u8, :u32, :u64, :i64, :f32, :nat, :unit, :wbool, :string, :slice, :atom]
 
-  defp fuse_tm({:gfold2, _} = t, _by_name), do: t
+  defp fuse_tm({:gfold2, _} = t, _by_name, _book), do: t
 
-  defp fuse_tm(t, by_name) do
-    t = fuse_children(t, by_name)
+  defp fuse_tm(t, by_name, book) do
+    t = fuse_children(t, by_name, book)
 
-    case fuse_here(t, by_name) do
+    case fuse_here(t, by_name, book) do
       {:ok, u} -> u
       :no -> t
     end
   end
 
-  defp fuse_here(t, by_name) do
+  defp fuse_here(t, by_name, book) do
     case try_carried(t, by_name) do
       {:ok, u} ->
         {:ok, u}
@@ -390,36 +390,39 @@ defmodule Muro.IR.Loop do
       :no ->
         case try_nested(t, by_name) do
           {:ok, u} -> {:ok, u}
-          :no -> try_join(t, by_name)
+          :no -> try_join(t, by_name, book)
         end
     end
   end
 
-  defp fuse_children({:loop, caps, o, r, a, z, s, stop, body}, by_name) do
-    caps = Enum.map(caps, fn {n, lay, g, tm} -> {n, lay, g, fuse_tm(tm, by_name)} end)
+  defp fuse_children({:loop, caps, o, r, a, z, s, stop, body}, by_name, book) do
+    caps = Enum.map(caps, fn {n, lay, g, tm} -> {n, lay, g, fuse_tm(tm, by_name, book)} end)
 
-    {:loop, caps, o, r, a, fuse_tm(z, by_name), fuse_tm(s, by_name), fuse_stop(stop, by_name),
-     fuse_tm(body, by_name)}
+    {:loop, caps, o, r, a, fuse_tm(z, by_name, book), fuse_tm(s, by_name, book),
+     fuse_stop(stop, by_name, book), fuse_tm(body, by_name, book)}
   end
 
-  defp fuse_children({:arm, c, ns, tm}, by_name), do: {:arm, c, ns, fuse_tm(tm, by_name)}
+  defp fuse_children({:arm, c, ns, tm}, by_name, book),
+    do: {:arm, c, ns, fuse_tm(tm, by_name, book)}
 
-  defp fuse_children({:with_buf, elem, len, init, bname, bgrade, body}, by_name)
+  defp fuse_children({:with_buf, elem, len, init, bname, bgrade, body}, by_name, book)
        when is_binary(bname) do
-    {:with_buf, elem, fuse_tm(len, by_name), fuse_tm(init, by_name), bname, bgrade,
-     fuse_tm(body, by_name)}
+    {:with_buf, elem, fuse_tm(len, by_name, book), fuse_tm(init, by_name, book), bname, bgrade,
+     fuse_tm(body, by_name, book)}
   end
 
-  defp fuse_children(t, by_name) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.map(&fuse_tm(&1, by_name)) |> List.to_tuple()
+  defp fuse_children(t, by_name, book) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&fuse_tm(&1, by_name, book)) |> List.to_tuple()
   end
 
-  defp fuse_children(t, by_name) when is_list(t), do: Enum.map(t, &fuse_tm(&1, by_name))
-  defp fuse_children(t, _by_name), do: t
+  defp fuse_children(t, by_name, book) when is_list(t),
+    do: Enum.map(t, &fuse_tm(&1, by_name, book))
 
-  defp fuse_stop(:none, _by_name), do: :none
-  defp fuse_stop({v, test}, by_name), do: {v, fuse_tm(test, by_name)}
-  defp fuse_stop(other, _by_name), do: other
+  defp fuse_children(t, _by_name, _book), do: t
+
+  defp fuse_stop(:none, _by_name, _book), do: :none
+  defp fuse_stop({v, test}, by_name, book), do: {v, fuse_tm(test, by_name, book)}
+  defp fuse_stop(other, _by_name, _book), do: other
 
   # Syntactic, like `stream?/1`: any `:abort` in a participating term,
   # including a dead arm, declines a join.
@@ -468,9 +471,10 @@ defmodule Muro.IR.Loop do
 
   # -- adjacent scalar folds ----------------------------------------------
 
-  defp try_join({:con, data, ctor, args}, by_name)
+  defp try_join({:con, data, ctor, args}, by_name, book)
        when is_binary(data) and is_list(args) and length(args) >= 2 do
     with true <- Enum.all?(args, &join_loop?/1),
+         true <- ctor_join_grades_ok?(book, data, ctor, args),
          slices <- Enum.map(args, fn {:loop, _, _, _, _, _, s, _, _} -> s end),
          true <- match?([_ | _], slices) and Enum.all?(slices, &(&1 == hd(slices))),
          true <- loops(hd(slices)) == 0,
@@ -482,7 +486,48 @@ defmodule Muro.IR.Loop do
     end
   end
 
-  defp try_join(_, _by_name), do: :no
+  defp try_join(_, _by_name, _book), do: :no
+
+  defp ctor_join_grades_ok?(nil, _data, _ctor, _loops), do: true
+
+  defp ctor_join_grades_ok?(book, data, ctor, loops) when is_list(book) do
+    case Enum.find(book, &(Map.get(&1, :kind) == :data and Map.get(&1, :name) == data)) do
+      %{ctors: cs} ->
+        case Enum.find(cs, &(&1.name == ctor)) do
+          %{type: ty} ->
+            fgrades = live_ctor_grades(ty, [])
+
+            length(fgrades) == length(loops) and
+              Enum.zip(loops, fgrades)
+              |> Enum.all?(fn {{:loop, _, _, _, {_, _, acc_g}, _, _, _, _}, fg} ->
+                join_grade_compatible?(acc_g, fg)
+              end)
+
+          _ ->
+            true
+        end
+
+      _ ->
+        true
+    end
+  end
+
+  defp ctor_join_grades_ok?(_, _data, _ctor, _loops), do: true
+
+  defp live_ctor_grades({:pi, q, _a, _x, b}, acc) do
+    if Muro.Grade.kernel_qty(q) == :erased do
+      live_ctor_grades(b, acc)
+    else
+      live_ctor_grades(b, [IR.live_grade(q) | acc])
+    end
+  end
+
+  defp live_ctor_grades(_ret, acc), do: Enum.reverse(acc)
+
+  defp join_grade_compatible?(_acc_g, :reuse), do: true
+  defp join_grade_compatible?(g, g), do: true
+  defp join_grade_compatible?(:linear, :affine), do: true
+  defp join_grade_compatible?(_, _), do: false
 
   defp join_loop?({:loop, caps, {_, :u8, _}, {_, :slice, _}, {_, lay, _}, _z, _s, :none, _b})
        when is_list(caps),

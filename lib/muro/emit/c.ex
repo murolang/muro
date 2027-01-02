@@ -398,7 +398,7 @@ defmodule Muro.Emit.C do
         bytes? = bytes_image?(funs) or data_field_bytes?(book)
         strings? = strings_image?(funs) or data_field_string?(book)
         kinds = buf_kinds(funs, book)
-        f32? = f32_image?(looped, book)
+        f32? = f32_image?(funs, book) or f32_image?(looped, book)
 
         with :ok <- Emit.refuse_may_fail(book),
              {:ok, opt_src, emitted_opts} <- opt_typedefs(funs, book, bytes?, prefix),
@@ -1343,8 +1343,9 @@ defmodule Muro.Emit.C do
   defp emit_ir0({:stream, seed, caps, step_name}, env, st, _expect) do
     with {:ok, step} <- fetch_step(st, step_name),
          {:ok, {seed_p, cap_ps}} <- ok_split(step.params, caps),
+         seed_want = seed_domain(seed_p, lay_of(seed, env, st)),
          {:ok, {pre, seed_ex, seed_lay, st}} <-
-           emit_ir(seed, env, st, ctype(lay_of(seed, env, st), st.book, st.prefix)) do
+           emit_ir(seed, env, st, ctype(seed_want, st.book, st.prefix)) do
       id = step_id(step_name)
       slots = capture_slots(caps, cap_ps, st.file_scope)
       pointer_lays = [seed_lay | Enum.map(slots, fn {_n, _f, _tm, lay} -> lay end)]
@@ -2092,7 +2093,7 @@ defmodule Muro.Emit.C do
       lay == :slot and String.starts_with?(want, g("opt") <> "_") and want != opt_name(:opaque) ->
         "*(#{want} *)#{g("slot_void")}(#{ex})"
 
-      want == "float" and lay != :f32 ->
+      lay == :opaque and want == "float" ->
         "muro__f32_from_bits((uint32_t)(uintptr_t)(#{ex}))"
 
       String.starts_with?(want, g("opt") <> "_") and want != opt_name(:opaque) and
@@ -2197,7 +2198,7 @@ defmodule Muro.Emit.C do
       Enum.find_value(data_defs(st.book), fn d ->
         if opt_name({:data, d.name}) == ty, do: {:opt, {:data, d.name}}
       end) ||
-      {:opt, :opaque}
+      {:opt_none, ty}
   end
 
   defp bind_half_c(name, sname, field, lay, st) do
@@ -2270,12 +2271,14 @@ defmodule Muro.Emit.C do
     trimmed = String.trim(expect)
 
     cond do
+      Map.get(st, :dest) != nil ->
+        expect
+
       trimmed == "void *" and not poly_opt_lay?(lay) ->
         ty = ctype(lay, st.book, st.prefix)
         if String.trim(ty) == "void *", do: expect, else: ty
 
-      trimmed == g("slot") and Map.get(st, :dest) != :return and not opaque_lay?(lay) and
-          not poly_opt_lay?(lay) ->
+      trimmed == g("slot") and not opaque_lay?(lay) and not poly_opt_lay?(lay) ->
         ty = ctype(lay, st.book, st.prefix)
         if String.trim(ty) in ["void *", g("slot")], do: expect, else: ty
 
@@ -3107,7 +3110,8 @@ defmodule Muro.Emit.C do
        when is_list(as) and is_list(bs) and length(as) == length(bs),
        do: {:data, n, Enum.zip_with(as, bs, &join_lay/2)}
 
-  defp join_lay(a, _b), do: a
+  defp join_lay(a, a), do: a
+  defp join_lay(_a, _b), do: :opaque
 
   defp field_lays(book, dname, cname) do
     data = find_data(book, dname)
@@ -4397,6 +4401,7 @@ defmodule Muro.Emit.C do
   defp f32_lay?({:stream, a}), do: f32_lay?(a)
   defp f32_lay?(_), do: false
 
+  defp ir_has_f32?(:f32), do: true
   defp ir_has_f32?({:f32, _, _}), do: true
   defp ir_has_f32?({:wrd, :f32, _, _}), do: true
   defp ir_has_f32?({:gfold2, _}), do: true

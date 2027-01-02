@@ -112,6 +112,7 @@ defmodule Muro.Emit.AsmScope do
     do: "a let of a pair has no Cortex-M0 lowering"
 
   def term({:lam, _, _, _, _}), do: "a lambda has no Cortex-M0 lowering"
+  def term({:f32, {:flit, _}, _}), do: "an F32 literal has no Cortex-M0 lowering"
   def term({:f32, op, _}), do: "F32 #{op} has no Cortex-M0 lowering"
   def term({:flit, _}), do: "an F32 literal has no Cortex-M0 lowering"
   def term({:with_buf, _, _, _, _, _, _}), do: "Buf"
