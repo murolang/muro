@@ -5166,6 +5166,28 @@ def qdMul-dist-l : evidence Π (x : QDyad) → Π (y : QDyad) → Π (z : QDyad)
                 y z)
       x
 
+def qdMul-dist-r : evidence Π (x : QDyad) → Π (y : QDyad) → Π (z : QDyad) →
+                            {qdMul (qdAdd x y) z ≡ qdAdd (qdMul x z) (qdMul y z) : (_ : I) → QDyad} :=
+  λ (x : QDyad) → λ (y : QDyad) → λ (z : QDyad) →
+    transP QDyad
+      (qdMul (qdAdd x y) z)
+      (qdMul z (qdAdd x y))
+      (qdAdd (qdMul x z) (qdMul y z))
+      (qdMul-comm (qdAdd x y) z)
+      (transP QDyad
+        (qdMul z (qdAdd x y))
+        (qdAdd (qdMul z x) (qdMul z y))
+        (qdAdd (qdMul x z) (qdMul y z))
+        (qdMul-dist-l z x y)
+        (transP QDyad
+          (qdAdd (qdMul z x) (qdMul z y))
+          (qdAdd (qdMul x z) (qdMul z y))
+          (qdAdd (qdMul x z) (qdMul y z))
+          (congP QDyad QDyad (λ (u : QDyad) → qdAdd u (qdMul z y))
+            (qdMul z x) (qdMul x z) (qdMul-comm z x))
+          (congP QDyad QDyad (qdAdd (qdMul x z))
+            (qdMul z y) (qdMul y z) (qdMul-comm z y))))
+
 -- Constructive quot, log2Bound, and dyadCeilExp bounds for mul-cauchy.
 
 def quotStepZeroEq : evidence

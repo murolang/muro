@@ -1029,6 +1029,7 @@ defmodule Muro.IRDiffTest do
   ]
 
   @cases 4
+  @shards 4
 
   defp corpus do
     @corpus
@@ -1036,13 +1037,22 @@ defmodule Muro.IRDiffTest do
     |> Enum.sort()
   end
 
+  defp shard_corpus(shard_idx) do
+    corpus()
+    |> Enum.with_index()
+    |> Enum.filter(fn {_path, idx} -> rem(idx, @shards) == shard_idx end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
   defp check_file(path) do
     case IRDiff.load(path) do
       {:ok, ctx} ->
         runs =
-          for name <- IRDiff.all_runs(ctx) do
-            {name, IRDiff.check_run(ctx, name, @cases)}
-          end
+          IRDiff.with_ref_worker(ctx, fn ctx ->
+            for name <- IRDiff.all_runs(ctx) do
+              {name, IRDiff.check_run(ctx, name, @cases)}
+            end
+          end)
 
         {path, {:ok, runs}}
 
@@ -1054,55 +1064,82 @@ defmodule Muro.IRDiffTest do
   defp agreed_on?({_, _, {:agree, ks}}, image), do: image in ks
   defp agreed_on?(_, _), do: false
 
-  test "every run of the corpus agrees with normalize on generated inputs" do
-    results =
-      corpus()
-      |> Task.async_stream(&check_file/1, timeout: :infinity, ordered: true)
-      |> Enum.map(fn {:ok, r} -> r end)
+  test "corpus shards partition every book and all allowlists match existing corpus files" do
+    all = corpus()
+    all_set = MapSet.new(all)
 
-    skipped = for {path, {:skip, reason}} <- results, do: {path, reason}
+    partitioned =
+      0..(@shards - 1)
+      |> Enum.flat_map(&shard_corpus/1)
+      |> Enum.sort()
 
-    assert Enum.sort(for {p, :does_not_check} <- skipped, do: p) == Enum.sort(@not_books)
-    assert Enum.sort(for {p, {:no_image, _}} <- skipped, do: p) == Enum.sort(@no_runs)
+    assert partitioned == all
+    assert Enum.all?(@not_books, &MapSet.member?(all_set, &1))
+    assert Enum.all?(@no_runs, &MapSet.member?(all_set, &1))
+    assert Enum.all?(@untied, fn {path, _name} -> MapSet.member?(all_set, path) end)
+  end
 
-    cases = for {path, {:ok, runs}} <- results, {name, cs} <- runs, c <- cs, do: {path, name, c}
-    mismatches = for {path, name, {:mismatch, d}} <- cases, do: {path, name, d}
-    assert mismatches == []
+  for shard <- 0..(@shards - 1) do
+    test "every run of corpus shard #{shard + 1}/#{@shards} agrees with normalize on generated inputs" do
+      shard_idx = unquote(shard)
+      paths = shard_corpus(shard_idx)
+      path_set = MapSet.new(paths)
 
-    # Every run is compared on at least one input. A skip is an input the
-    # reference does not reduce to a first-order value (an ill-typed
-    # generated index, for example) or that exhausts Eval's fuel.
-    runs = cases |> Enum.group_by(fn {p, n, _} -> {p, n} end)
+      results =
+        paths
+        |> Task.async_stream(&check_file/1, timeout: :infinity, ordered: true)
+        |> Enum.map(fn {:ok, r} -> r end)
 
-    never =
-      for {key, cs} <- runs, not Enum.any?(cs, &match?({_, _, {:agree, _}}, &1)), do: key
+      skipped = for {path, {:skip, reason}} <- results, do: {path, reason}
 
-    assert Enum.sort(never) == Enum.sort(@untied)
-    assert map_size(runs) >= 1000
+      expected_not_books = Enum.filter(@not_books, &MapSet.member?(path_set, &1))
+      expected_no_runs = Enum.filter(@no_runs, &MapSet.member?(path_set, &1))
 
-    # The rate is over runs that can produce a value. `@untied` is
-    # already required to skip every input, and a second importer of
-    # those monoid runs would otherwise move the rate.
-    untied = MapSet.new(@untied)
+      assert Enum.sort(for {p, :does_not_check} <- skipped, do: p) ==
+               Enum.sort(expected_not_books)
 
-    measurable =
-      Enum.reject(cases, fn {path, name, _} -> MapSet.member?(untied, {path, name}) end)
+      assert Enum.sort(for {p, {:no_image, _}} <- skipped, do: p) == Enum.sort(expected_no_runs)
 
-    agreed = Enum.count(measurable, &match?({_, _, {:agree, _}}, &1))
-    assert agreed >= 0.95 * length(measurable)
+      cases = for {path, {:ok, runs}} <- results, {name, cs} <- runs, c <- cs, do: {path, name, c}
+      mismatches = for {path, name, {:mismatch, d}} <- cases, do: {path, name, d}
+      assert mismatches == []
 
-    # The closure image is compared too: on runs only it elaborates
-    # (higher-order runs), and beside the default image everywhere else.
-    clos = Enum.count(cases, &agreed_on?(&1, :closures))
-    plain = Enum.count(cases, &agreed_on?(&1, :shared))
-    assert clos > 1000
-    assert plain > 1000
+      # Every run is compared on at least one input. A skip is an input the
+      # reference does not reduce to a first-order value (an ill-typed
+      # generated index, for example) or that exhausts Eval's fuel.
+      runs = cases |> Enum.group_by(fn {p, n, _} -> {p, n} end)
 
-    # Every image in A-normal form agrees wherever its source image does.
-    # So does the loop image C emits (`Muro.IR.Loop`), beside the shared
-    # image it lowers.
-    for {img, src} <- [anf: :plain, anf_shared: :shared, anf_closures: :closures, loop: :shared] do
-      assert Enum.count(cases, &agreed_on?(&1, img)) == Enum.count(cases, &agreed_on?(&1, src))
+      never =
+        for {key, cs} <- runs, not Enum.any?(cs, &match?({_, _, {:agree, _}}, &1)), do: key
+
+      expected_untied = Enum.filter(@untied, fn {p, _} -> MapSet.member?(path_set, p) end)
+      assert Enum.sort(never) == Enum.sort(expected_untied)
+      assert map_size(runs) >= 250
+
+      # The rate is over runs that can produce a value. `@untied` is
+      # already required to skip every input, and a second importer of
+      # those monoid runs would otherwise move the rate.
+      untied = MapSet.new(expected_untied)
+
+      measurable =
+        Enum.reject(cases, fn {path, name, _} -> MapSet.member?(untied, {path, name}) end)
+
+      agreed = Enum.count(measurable, &match?({_, _, {:agree, _}}, &1))
+      assert agreed >= 0.95 * length(measurable)
+
+      # The closure image is compared too: on runs only it elaborates
+      # (higher-order runs), and beside the default image everywhere else.
+      clos = Enum.count(cases, &agreed_on?(&1, :closures))
+      plain = Enum.count(cases, &agreed_on?(&1, :shared))
+      assert clos > 250
+      assert plain > 250
+
+      # Every image in A-normal form agrees wherever its source image does.
+      # So does the loop image C emits (`Muro.IR.Loop`), beside the shared
+      # image it lowers.
+      for {img, src} <- [anf: :plain, anf_shared: :shared, anf_closures: :closures, loop: :shared] do
+        assert Enum.count(cases, &agreed_on?(&1, img)) == Enum.count(cases, &agreed_on?(&1, src))
+      end
     end
   end
 

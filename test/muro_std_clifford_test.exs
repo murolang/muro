@@ -55,10 +55,15 @@ defmodule Muro.StdCliffordTest do
           RMV RMVEq rmvMul rmvMul-assoc rmv-sq RMVQ
           RClExpr RClStep RClRel RCl3 rcl3Rec RCl3HomSpec RCl3UniversalSpec rcl3Universal
           rcl3-univ-scal-to-units rcl3-univ-pw-to-ext rcl3-univ-ext-to-pw
-          rclToBlade rbladeToCl RCl3EquivSpec rcl3Equiv rcl3-equiv-retr-to-inj
+          rclToBlade rbladeToCl rclToBlade-bladeToCl rbladeToCl-clToBlade
+          RCl3EquivSpec rcl3Equiv rcl3-equiv-retr-to-inj
           RCl3GradeInvSpec rcl3GradeInvSpec RCl3RevSpec rcl3RevSpec
           RCl3VecNormSpec rcl3VecNormSpec rcl3-norm-sq-to-rev
-          RatQ ratqCommRingSpec RatDiag ratDiagCl30 ratDiagCl21 ratDiagCl12 ratDiagCl03 ratDiagDeg201
+          ratCommRingOps ratCommRingLaws
+          RatQ ratqCommRingSpec clScalQ mvqScalQ
+          RatQPathEq ratqPathCommRingOps ratqPathCommRingLaws ratqEuclidForm
+          RatQCl3 ratqCl3Equiv ratqCl3GradeInvSpec ratqCl3RevSpec ratqCl3VecNormSpec
+          RatDiag ratDiagCl30 ratDiagCl21 ratDiagCl12 ratDiagCl03 ratDiagDeg201
           mvMulDiag mvVecNormSqDiag Cl3Diag cl3DiagEquiv cl3DiagGradeInvSpec
           cl3DiagRevSpec cl3DiagVecNormSpec cl3DiagRunMulAgree
           check-e1-e2 check-e2-e1 check-e12-sq check-e123-sq
@@ -75,7 +80,7 @@ defmodule Muro.StdCliffordTest do
     # All spec and evidence quotient/proof definitions erase cleanly.
     for erased <- ~w(
           cl3Rec clToBlade bladeToCl clGradeInv clRev mvqMul mvqSq clPolarization
-          rcl3Rec rclToBlade rbladeToCl ratqAdd ratqMul cl3DiagEquiv
+          rcl3Rec rclToBlade rbladeToCl ratqAdd ratqMul ratqCl3Equiv cl3DiagEquiv
         ) do
       refute src =~ "def #{erased}", "erased symbol #{erased} leaked into Elixir emit"
     end

@@ -19754,6 +19754,74 @@ def ratqMul : evidence Π (x : RatQ) → Π (y : RatQ) → RatQ := rqMul Rat Rat
 def ratqCommRingSpec : evidence RQCommRingSpec Rat RatEq ratCommRingOps ratCommRingLaws :=
   rqCommRingSpec Rat RatEq ratCommRingOps ratCommRingLaws
 
+def RatQPathEq : spec Π (x : RatQ) → Π (y : RatQ) → Type :=
+  λ (x : RatQ) → λ (y : RatQ) → {x ≡ y : (_ : I) → RatQ}
+
+def ratqPathCommRingOpsTuple : evidence
+    (Unit → RatQ) ×
+    ((Unit → RatQ) ×
+     ((RatQ → RatQ → RatQ) ×
+      ((RatQ → RatQ → RatQ) ×
+       (RatQ → RatQ)))) :=
+  ((λ (_ : Unit) → ratqZero),
+    ((λ (_ : Unit) → ratqOne),
+      ((λ (a : RatQ) → λ (b : RatQ) → ratqAdd a b),
+        ((λ (a : RatQ) → λ (b : RatQ) → ratqMul a b),
+          (λ (a : RatQ) → ratqNeg a)))))
+
+def ratqPathCommRingOps : evidence CommRingOps RatQ :=
+  λ (_ : Unit) → ratqPathCommRingOpsTuple
+
+def ratqPathCommRingLaws : evidence CommRingLaws RatQ RatQPathEq ratqPathCommRingOps :=
+  λ (_ : Unit) →
+    ((λ (+a : RScal RatQ) → reflP RatQ (a tt)),
+      ((λ (+a : RScal RatQ) → λ (+b : RScal RatQ) → symP RatQ (a tt) (b tt)),
+        ((λ (+a : RScal RatQ) → λ (+b : RScal RatQ) → λ (+c : RScal RatQ) →
+            transP RatQ (a tt) (b tt) (c tt)),
+          ((λ (+a : RScal RatQ) → λ (+b : RScal RatQ) → congP RatQ RatQ ratqNeg (a tt) (b tt)),
+            ((λ (+a1 : RScal RatQ) → λ (+a2 : RScal RatQ) → λ (+b : RScal RatQ) →
+                congP RatQ RatQ (λ (u : RatQ) → ratqAdd u (b tt)) (a1 tt) (a2 tt)),
+              ((λ (+a : RScal RatQ) → λ (+b1 : RScal RatQ) → λ (+b2 : RScal RatQ) →
+                  congP RatQ RatQ (ratqAdd (a tt)) (b1 tt) (b2 tt)),
+                ((λ (+a1 : RScal RatQ) → λ (+a2 : RScal RatQ) → λ (+b : RScal RatQ) →
+                    congP RatQ RatQ (λ (u : RatQ) → ratqMul u (b tt)) (a1 tt) (a2 tt)),
+                  ((λ (+a : RScal RatQ) → λ (+b1 : RScal RatQ) → λ (+b2 : RScal RatQ) →
+                      congP RatQ RatQ (ratqMul (a tt)) (b1 tt) (b2 tt)),
+                    ((λ (+a : RScal RatQ) → λ (+b : RScal RatQ) → λ (+c : RScal RatQ) →
+                        rqAdd-assoc Rat RatEq ratCommRingOps ratCommRingLaws (a tt) (b tt) (c tt)),
+                      ((λ (+a : RScal RatQ) → λ (+b : RScal RatQ) →
+                          rqAdd-comm Rat RatEq ratCommRingOps ratCommRingLaws (a tt) (b tt)),
+                        ((λ (+a : RScal RatQ) →
+                            rqAdd-zero-l Rat RatEq ratCommRingOps ratCommRingLaws (a tt)),
+                          ((λ (+a : RScal RatQ) →
+                              rqAdd-neg-l Rat RatEq ratCommRingOps ratCommRingLaws (a tt)),
+                            ((λ (+a : RScal RatQ) → λ (+b : RScal RatQ) → λ (+c : RScal RatQ) →
+                                rqMul-assoc Rat RatEq ratCommRingOps ratCommRingLaws (a tt) (b tt) (c tt)),
+                              ((λ (+a : RScal RatQ) → λ (+b : RScal RatQ) →
+                                  rqMul-comm Rat RatEq ratCommRingOps ratCommRingLaws (a tt) (b tt)),
+                                ((λ (+a : RScal RatQ) →
+                                    rqMul-one-l Rat RatEq ratCommRingOps ratCommRingLaws (a tt)),
+                                  (λ (+a : RScal RatQ) → λ (+b : RScal RatQ) → λ (+c : RScal RatQ) →
+                                    rqMul-dist-l Rat RatEq ratCommRingOps ratCommRingLaws (a tt) (b tt) (c tt)))))))))))))))))
+
+def ratqEuclidForm : evidence DiagForm RatQ :=
+  diagEuclid RatQ ratqPathCommRingOps
+
+def RatQCl3 : spec Type :=
+  RCl3 RatQ RatQPathEq ratqPathCommRingOps ratqEuclidForm
+
+def ratqCl3Equiv : evidence RCl3EquivSpec RatQ RatQPathEq ratqPathCommRingOps ratqPathCommRingLaws ratqEuclidForm :=
+  rcl3Equiv RatQ RatQPathEq ratqPathCommRingOps ratqPathCommRingLaws ratqEuclidForm
+
+def ratqCl3GradeInvSpec : evidence RCl3GradeInvSpec RatQ RatQPathEq ratqPathCommRingOps ratqPathCommRingLaws ratqEuclidForm :=
+  rcl3GradeInvSpec RatQ RatQPathEq ratqPathCommRingOps ratqPathCommRingLaws ratqEuclidForm
+
+def ratqCl3RevSpec : evidence RCl3RevSpec RatQ RatQPathEq ratqPathCommRingOps ratqPathCommRingLaws ratqEuclidForm :=
+  rcl3RevSpec RatQ RatQPathEq ratqPathCommRingOps ratqPathCommRingLaws ratqEuclidForm
+
+def ratqCl3VecNormSpec : evidence RCl3VecNormSpec RatQ RatQPathEq ratqPathCommRingOps ratqPathCommRingLaws ratqEuclidForm :=
+  rcl3VecNormSpec RatQ RatQPathEq ratqPathCommRingOps ratqPathCommRingLaws ratqEuclidForm
+
 def ratDiagToForm : evidence Π (+d : RatDiag) → DiagForm Rat :=
   λ (+d : RatDiag) → λ (_ : Unit) →
     match d motive (λ _ → RScal Rat × (RScal Rat × RScal Rat))

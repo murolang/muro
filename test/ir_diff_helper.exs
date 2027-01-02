@@ -157,27 +157,38 @@ defmodule Muro.IRDiff do
 
   defp image(emit, opts) do
     runs = for d <- emit, run?(d), do: d.name
-    reach = reach_map(emit)
 
-    {ok, refused} =
-      Enum.reduce(runs, {[], %{}}, fn r, {ok, refused} ->
-        keep = closure([r], reach, MapSet.new())
+    if runs == [] do
+      {nil, %{}}
+    else
+      case IR.elaborate(emit, opts) do
+        {:ok, funs} ->
+          {funs, %{}}
 
-        case IR.elaborate(restrict(emit, keep), opts) do
-          {:ok, _} -> {[r | ok], refused}
-          {:error, reason} -> {ok, Map.put(refused, r, reason)}
-        end
-      end)
+        {:error, _} ->
+          reach = reach_map(emit)
 
-    keep = closure(ok, reach, MapSet.new())
+          {ok, refused} =
+            Enum.reduce(runs, {[], %{}}, fn r, {ok, refused} ->
+              keep = closure([r], reach, MapSet.new())
 
-    case ok do
-      [] ->
-        {nil, refused}
+              case IR.elaborate(restrict(emit, keep), opts) do
+                {:ok, _} -> {[r | ok], refused}
+                {:error, reason} -> {ok, Map.put(refused, r, reason)}
+              end
+            end)
 
-      _ ->
-        {:ok, funs} = IR.elaborate(restrict(emit, keep), opts)
-        {funs, refused}
+          keep = closure(ok, reach, MapSet.new())
+
+          case ok do
+            [] ->
+              {nil, refused}
+
+            _ ->
+              {:ok, funs} = IR.elaborate(restrict(emit, keep), opts)
+              {funs, refused}
+          end
+      end
     end
   end
 
@@ -382,7 +393,92 @@ defmodule Muro.IRDiff do
 
   defp arity_ok?(fun, vals), do: length(fun.params) == length(vals)
 
+  @doc """
+  Run `fun.(ctx)` with a reusable reference-normalizer process for `ctx` so
+  `ctx.db` and `ctx.book` are copied once per book instead of once per test
+  case. A timed-out or crashed worker is killed and respawned lazily.
+  """
+  def with_ref_worker(ctx, fun) do
+    key = {__MODULE__, :ref_worker, make_ref()}
+    ref_ctx = %{db: ctx.db, book: ctx.book, ref_fuel: Map.get(ctx, :ref_fuel, @ref_fuel)}
+    Process.put(key, {:idle, ref_ctx})
+
+    try do
+      fun.(Map.put(ctx, :ref_worker_key, key))
+    after
+      case Process.delete(key) do
+        {:running, pid, mon, _ref_ctx} ->
+          send(pid, :stop)
+          Process.demonitor(mon, [:flush])
+
+        _ ->
+          :ok
+      end
+    end
+  end
+
+  defp ref_worker_loop(owner, owner_mon, ref_ctx) do
+    receive do
+      {:norm, from, tag, ast} ->
+        send(from, {tag, reference_now(ref_ctx, ast)})
+        ref_worker_loop(owner, owner_mon, ref_ctx)
+
+      :stop ->
+        :ok
+
+      {:DOWN, ^owner_mon, :process, ^owner, _reason} ->
+        :ok
+    end
+  end
+
+  defp ensure_ref_worker(key) do
+    case Process.get(key) do
+      {:running, pid, mon, ref_ctx} ->
+        {pid, mon, ref_ctx}
+
+      {:idle, ref_ctx} ->
+        owner = self()
+
+        pid =
+          spawn(fn ->
+            owner_mon = Process.monitor(owner)
+            ref_worker_loop(owner, owner_mon, ref_ctx)
+          end)
+
+        mon = Process.monitor(pid)
+        Process.put(key, {:running, pid, mon, ref_ctx})
+        {pid, mon, ref_ctx}
+    end
+  end
+
   # The first-order value, or the first heads of a stream.
+  def reference(%{ref_worker_key: key}, ast) do
+    {pid, mon, ref_ctx} = ensure_ref_worker(key)
+    tag = make_ref()
+    send(pid, {:norm, self(), tag, ast})
+
+    receive do
+      {^tag, r} ->
+        r
+
+      {:DOWN, ^mon, :process, ^pid, _reason} ->
+        Process.put(key, {:idle, ref_ctx})
+        {:skip, :ref_error}
+    after
+      @ref_ms ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^mon, :process, ^pid, _reason} -> :ok
+        after
+          1_000 -> Process.demonitor(mon, [:flush])
+        end
+
+        Process.put(key, {:idle, ref_ctx})
+        {:skip, :ref_timeout}
+    end
+  end
+
   def reference(ctx, ast) do
     ref_ctx = %{db: ctx.db, book: ctx.book, ref_fuel: Map.get(ctx, :ref_fuel, @ref_fuel)}
     task = Task.async(fn -> reference_now(ref_ctx, ast) end)

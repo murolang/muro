@@ -227,6 +227,11 @@ defmodule Muro.RealsTest do
               (qdAdd-comm c qdZero) (qdAdd-zero-l c)))
           (qdMul-assoc a b c)
 
+    def qdyad-mul-dist-r-check : evidence
+        Π (a : QDyad) → Π (b : QDyad) → Π (c : QDyad) →
+        {qdMul (qdAdd a b) c ≡ qdAdd (qdMul a c) (qdMul b c) : (_ : I) → QDyad} :=
+      qdMul-dist-r
+
     def real-eqCauchy-dist-check : evidence
         Π (+x : Real) → Π (+y : Real) → Π (+z : Real) →
         EqCauchy (canonMul x (canonAdd y z)) (canonAdd (canonMul x y) (canonMul x z)) :=
