@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.64
+
+Fixes lookahead span preservation for parameterized `quotient` declarations, upfront grade-pair validation on Form B algebraic quotients, session `case` scrutinee/arm traversal in `Muro.Emit.QuotientRaw`, and contextual `quotient` boundary documentation.
+
+- **Span-safe `quotient_entry?/1` lookahead (`lib/muro/parser.ex`, `test/muro_quotient_sugar_test.exs`).** Wraps `parse_param_binders/1` inside `without_span/1` during `quotient_entry?/1` lookahead so a `def` immediately followed by a parameterized Form A or Form B `quotient` declaration (such as `mod2Step-invol` before `quotient BagH (B : Type) : Type where` in `examples/quotient_algebra.muro`) preserves its `body_span`, keeping LSP local-binder hover and `Muro.Explore` body dependency edge locations intact.
+- **Upfront Form B grade-pair validation (`lib/muro/quotient.ex`, `test/muro_quotient_sugar_test.exs`).** Validates Form B header `Type` parameters and non-recursive constructor/equation binders before desugaring, rejecting reusable or bounded-type-grade `Type` parameters and bounded computational/type grade-pair binders (`(0, ω)`, `(2, ω)`, `(0, 1)`, `([0, 1], [0, ω])`, etc.) at the declaration site instead of surfacing grade errors across generated internal helpers, while keeping unmarked affine, `-`, `+`, `(ω, ω)`, and `([0, ω], [0, ω])` binders accepted.
+- **Session `case` traversal in `Muro.Emit.QuotientRaw`, manual docs, pins, and digest (`lib/muro/emit/quotient_raw.ex`, `manual/limits.md`, `manual/grammar.md`, `mix.exs`, `README.md`, `AGENTS.md`, `llms.txt`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`).** Walks session `case` scrutinees (`:name`, 1-arg `:run`, multi-arg `:run`, raising on unhandled shapes) and binary arm labels in `Muro.Emit.QuotientRaw.walk_session_proto/3`, aligns `manual/limits.md` and `manual/grammar.md` with contextual `quotient <name> ... :` / `:=` entry boundaries, bumps package pins to `0.29.64` (keeping `muro_visor` at `0.5.2` with `muro ~> 0.29.64`), and regenerates `test/fixtures/emit-examples.digest`.
+
 ## 0.29.63
 
 Adds surface `quotient` declarations (`quotient Q ... := Carrier / Rel` and `quotient Q ... : Type where ...`), desugaring deterministically in Elixir into walled `spec` and `evidence` definitions over `Quot` without extending the kernel `Tm` AST or Trusted Computing Base (`agda/` unchanged, full `make agda-agree` parity).

@@ -1018,7 +1018,7 @@ defmodule Muro.Quotient do
   end
 
   defp check_algebraic_params(q_name, params, loc) do
-    Enum.reduce_while(params, :ok, fn {_q, x, ty}, :ok ->
+    Enum.reduce_while(params, :ok, fn {q, x, ty}, :ok ->
       cond do
         x == q_name ->
           {:halt,
@@ -1028,10 +1028,50 @@ defmodule Muro.Quotient do
         ty != :typ ->
           {:halt, {:error, loc, "algebraic quotient parameter #{x} must have type Type"}}
 
+        Muro.Grade.kernel_qty(q) == :reuse ->
+          {:halt,
+           {:error, loc,
+            "algebraic quotient parameter #{x}: reusable grade on Type parameter is not supported (Type is not copyable)"}}
+
+        match?({:grade, _, _}, q) and not unbounded_grade?(elem(q, 2)) ->
+          {:grade, _c, t} = q
+
+          {:halt,
+           {:error, loc,
+            "algebraic quotient parameter #{x}: bounded type grade #{Muro.Grade.show(t)} is not supported on algebraic quotient parameters"}}
+
         true ->
           {:cont, :ok}
       end
     end)
+  end
+
+  defp unbounded_grade?(:w), do: true
+  defp unbounded_grade?({:iv, 0, :w}), do: true
+  defp unbounded_grade?({:iv, :w, :w}), do: true
+  defp unbounded_grade?(_), do: false
+
+  defp bad_non_rec_qty?(q) do
+    case q do
+      :linear ->
+        true
+
+      {:grade, c, t} ->
+        Muro.Grade.kernel_qty(q) == :linear or not (unbounded_grade?(c) and unbounded_grade?(t))
+
+      _ ->
+        false
+    end
+  end
+
+  defp non_rec_qty_desc(:linear, x), do: "linear (%1) binder #{x}"
+
+  defp non_rec_qty_desc({:grade, c, t} = q, x) do
+    if Muro.Grade.kernel_qty(q) == :linear do
+      "linear grade on binder #{x}"
+    else
+      "bounded grade (#{Muro.Grade.show(c)}, #{Muro.Grade.show(t)}) on binder #{x}"
+    end
   end
 
   defp fixed_reserved_names(q_name) do
@@ -1344,9 +1384,9 @@ defmodule Muro.Quotient do
         rec? and q != :affine
       end)
 
-    bad_linear_field =
+    bad_non_rec_field =
       Enum.find(named_fields, fn {q, _x, _ty, rec?} ->
-        not rec? and Muro.Grade.kernel_qty(q) == :linear
+        not rec? and bad_non_rec_qty?(q)
       end)
 
     bad_field =
@@ -1369,16 +1409,11 @@ defmodule Muro.Quotient do
         {:error, clause.loc,
          "quotient constructor #{clause.name}: recursive #{q_name} fields must use an unmarked affine binder"}
 
-      bad_linear_field != nil ->
-        {q, fx, _ty, _rec?} = bad_linear_field
-
-        kind_desc =
-          if q == :linear,
-            do: "linear (%1) binder #{fx}",
-            else: "linear grade on binder #{fx}"
+      bad_non_rec_field != nil ->
+        {q, fx, _ty, _rec?} = bad_non_rec_field
 
         {:error, clause.loc,
-         "quotient constructor #{clause.name}: #{kind_desc} is not supported on quotient constructors (lifted constructors are evidence)"}
+         "quotient constructor #{clause.name}: #{non_rec_qty_desc(q, fx)} is not supported on quotient constructors (lifted constructors are evidence)"}
 
       bad_field != nil ->
         {:error, clause.loc,
@@ -1427,9 +1462,9 @@ defmodule Muro.Quotient do
           rec? and q != :affine
         end)
 
-      bad_linear_binder =
+      bad_non_rec_binder =
         Enum.find(named_binders, fn {q, _x, _ty, rec?} ->
-          not rec? and Muro.Grade.kernel_qty(q) == :linear
+          not rec? and bad_non_rec_qty?(q)
         end)
 
       bad_binder =
@@ -1457,17 +1492,12 @@ defmodule Muro.Quotient do
            {:error, eq.loc,
             "quotient equation #{eq.name}: binder #{bx} of type #{printed_self} must use an unmarked affine binder"}}
 
-        bad_linear_binder != nil ->
-          {q, bx, _, _} = bad_linear_binder
-
-          kind_desc =
-            if q == :linear,
-              do: "linear (%1) binder #{bx}",
-              else: "linear grade on binder #{bx}"
+        bad_non_rec_binder != nil ->
+          {q, bx, _, _} = bad_non_rec_binder
 
           {:halt,
            {:error, eq.loc,
-            "quotient equation #{eq.name}: #{kind_desc} is not supported on quotient equations (lifted equations are evidence)"}}
+            "quotient equation #{eq.name}: #{non_rec_qty_desc(q, bx)} is not supported on quotient equations (lifted equations are evidence)"}}
 
         bad_binder != nil ->
           {_, bx, _, _} = bad_binder
