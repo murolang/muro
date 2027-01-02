@@ -46,13 +46,15 @@ defmodule Muro.Emit.Core do
       String.length(str) > 255 ->
         {:error, "Core Erlang module name exceeds 255 characters"}
 
-      String.contains?(str, ["\n", "\r", <<0>>]) ->
+      str |> String.to_charlist() |> Enum.any?(&control_char?/1) ->
         {:error, "Core Erlang module name cannot contain control characters"}
 
       true ->
         :ok
     end
   end
+
+  defp control_char?(cp), do: cp < 32 or (cp >= 127 and cp <= 159)
 
   @doc """
   Render `raw_book` (a checked book from `Muro.Load.file/2`) as Core Erlang.

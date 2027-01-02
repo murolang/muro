@@ -1403,6 +1403,30 @@ defmodule Muro.EmitCoreValidateTest do
       end
     end
 
+    test "Core Erlang module overrides reject every control character" do
+      controls = Enum.concat(0..31, 127..159)
+
+      for cp <- controls do
+        name = "bad" <> <<cp::utf8>> <> "module"
+
+        assert Core.check_module_name(name) ==
+                 {:error, "Core Erlang module name cannot contain control characters"}
+      end
+
+      assert Core.check_module_name(:"bad\tmodule") ==
+               {:error, "Core Erlang module name cannot contain control characters"}
+
+      for name <- [
+            "custom_module",
+            "module with spaces",
+            "m" <> <<0xF3::utf8>> <> "dulo",
+            "~",
+            <<0xA0::utf8>>
+          ] do
+        assert Core.check_module_name(name) == :ok
+      end
+    end
+
     test "--module CLI flag and :core manifest module overrides work and validate inputs" do
       dir = tmp_dir()
       book_path = Path.join(dir, "half_ok.muro")
