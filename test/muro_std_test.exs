@@ -115,7 +115,8 @@ defmodule Muro.StdTest do
   end
 
   test "examples that import the standard library check" do
-    for name <- ~w(list.muro maybe.muro sort.muro higher_order.muro second_field.muro) do
+    for name <-
+          ~w(list.muro maybe.muro sort.muro higher_order.muro second_field.muro word_order.muro) do
       assert Muro.check_file(Path.join("examples", name)) == :ok
     end
 

@@ -30,14 +30,18 @@ defmodule Muro.WordLink do
   definitions. Otherwise `{:error, message}`.
   """
   def accept(book, hyp, goal) when is_list(book) do
+    accept(book, fn _ -> {:ok, nil} end, hyp, goal)
+  end
+
+  def accept(book, kind_of, hyp, goal) when is_list(book) and is_function(kind_of, 1) do
     case hyp do
-      {:idt, a, lhs, rhs} -> from_hyp(book, a, lhs, rhs, goal)
-      _ -> from_bound(book, hyp, goal)
+      {:idt, a, lhs, rhs} -> from_hyp(book, kind_of, a, lhs, rhs, goal)
+      _ -> from_bound(book, kind_of, hyp, goal)
     end
   end
 
   # fromHyp
-  defp from_hyp(book, a, lhs, rhs, goal) do
+  defp from_hyp(book, kind_of, a, lhs, rhs, goal) do
     cond do
       wrap?(lhs) ->
         {:error, @wrap}
@@ -46,24 +50,39 @@ defmodule Muro.WordLink do
         {:error, @unsigned}
 
       true ->
-        case {chk_side(lhs), opt_width(a), some?(rhs)} do
-          {{:ok, side, x, y}, {:ok, w}, {:ok, c}} ->
-            best(try_val(book, side, x, y, c, goal), try_fit(book, side, w, x, y, goal))
+        case chk_side(lhs) do
+          {:ok, side, x, y} ->
+            case {opt_width(a), some?(rhs)} do
+              {{:ok, w}, {:ok, c}} ->
+                best(try_val(book, side, x, y, c, goal), try_fit(book, side, w, x, y, goal))
 
-          _ ->
-            {:error, @shape}
+              _ ->
+                {:error, @shape}
+            end
+
+          :no ->
+            cond do
+              same_term?(a, wbool_ty()) ->
+                from_cmp_hyp(book, kind_of, lhs, rhs, goal)
+
+              same_term?(a, :nat) ->
+                from_nat_eq_hyp(book, kind_of, lhs, rhs, goal)
+
+              true ->
+                {:error, @shape}
+            end
         end
     end
   end
 
   # fromBound
-  defp from_bound(book, hyp, goal) do
+  defp from_bound(book, kind_of, hyp, goal) do
     case goal do
       {:idt, opt, lhs, rhs} ->
         cond do
           wrap?(lhs) -> {:error, @wrap}
           signed_opt?(opt) -> {:error, @unsigned}
-          true -> from_bound_chk(book, hyp, opt, lhs, rhs)
+          true -> from_bound_id(book, kind_of, hyp, opt, lhs, rhs)
         end
 
       _ ->
@@ -71,11 +90,8 @@ defmodule Muro.WordLink do
     end
   end
 
-  defp from_bound_chk(book, hyp, opt, lhs, rhs) do
+  defp from_bound_id(book, kind_of, hyp, opt, lhs, rhs) do
     case chk_side(lhs) do
-      :no ->
-        {:error, @shape}
-
       {:ok, side, x, y} ->
         case opt_width(opt) do
           :no ->
@@ -86,6 +102,13 @@ defmodule Muro.WordLink do
               :no -> {:error, @shape}
               {:ok, pay} -> from_of(book, hyp, side, w, x, y, pay)
             end
+        end
+
+      :no ->
+        if same_term?(opt, wbool_ty()) do
+          from_cmp_bound(book, kind_of, lhs, rhs, hyp)
+        else
+          {:error, @shape}
         end
     end
   end
@@ -120,11 +143,11 @@ defmodule Muro.WordLink do
     end
   end
 
-  defp val_shape(a, b, c, {:idt, :nat, gl, gr}) do
-    if gl == ton(c) do
+  defp val_shape(a, b, c, {:idt, ty, gl, gr}) do
+    if same_term?(ty, :nat) and ton_eq?(gl, c) do
       case binop(gr) do
         {:ok, name, x, y} ->
-          if x == ton(a) and y == ton(b), do: {:ok, name}, else: :shape
+          if ton_eq?(x, a) and ton_eq?(y, b), do: {:ok, name}, else: :shape
 
         :no ->
           :shape
@@ -157,7 +180,7 @@ defmodule Muro.WordLink do
 
   defp try_fit_sub(book, a, b, {:app, {:app, {:def, j}, x}, y}) do
     case expect_nat(book, j, "Le") do
-      :ok -> if x == ton(b) and y == ton(a), do: :ok, else: {:error, @shape}
+      :ok -> if ton_eq?(x, b) and ton_eq?(y, a), do: :ok, else: {:error, @shape}
       err -> err
     end
   end
@@ -169,7 +192,7 @@ defmodule Muro.WordLink do
       :ok ->
         case binop(body) do
           {:ok, name, x, y} ->
-            if x == ton(a) and y == ton(b), do: {:ok, name, mod}, else: :shape
+            if ton_eq?(x, a) and ton_eq?(y, b), do: {:ok, name, mod}, else: :shape
 
           :no ->
             :shape
@@ -186,7 +209,7 @@ defmodule Muro.WordLink do
   defp payload_bin(book, side, a, b, term) do
     case binop(term) do
       {:ok, name, x, y} ->
-        if x == ton(a) and y == ton(b) do
+        if ton_eq?(x, a) and ton_eq?(y, b) do
           case expect_nat(book, name, op_name(side)) do
             :ok -> :ok
             err -> err
@@ -205,7 +228,7 @@ defmodule Muro.WordLink do
       {:app, {:app, {:def, j}, {:su, body}}, mod} ->
         case expect_nat(book, j, "Le") do
           :ok ->
-            if body == bin(op_name(side), ton(a), ton(b)) do
+            if same_term?(body, bin(op_name(side), ton(a), ton(b))) do
               modulus_msg(w, mod)
             else
               {:error, op_or_shape(side, body)}
@@ -224,12 +247,243 @@ defmodule Muro.WordLink do
     case hyp do
       {:app, {:app, {:def, j}, x}, y} ->
         case expect_nat(book, j, "Le") do
-          :ok -> if x == ton(b) and y == ton(a), do: :ok, else: {:error, @shape}
+          :ok -> if ton_eq?(x, b) and ton_eq?(y, a), do: :ok, else: {:error, @shape}
           err -> err
         end
 
       _ ->
         {:error, @shape}
+    end
+  end
+
+  # Unsigned comparisons: lei, lti, and eqi vs Le and ≡ on toNat.
+  defp from_cmp_hyp(book, kind_of, lhs, rhs, goal) do
+    case {cmp_side(lhs), wbool_val(rhs)} do
+      {{:ok, cmp, a, b}, {:ok, bv}} ->
+        with {:ok, w} <- check_unsigned_pair(kind_of, a, b),
+             :ok <- check_unshadowed(book, w, cmp, bv) do
+          cmp_hyp_goal(book, kind_of, w, cmp, bv, a, b, goal)
+        end
+
+      _ ->
+        {:error, @shape}
+    end
+  end
+
+  defp cmp_hyp_goal(book, kind_of, w, :le, true, a, b, goal) do
+    case binop(goal) do
+      {:ok, j, gx, gy} ->
+        with :ok <- expect_nat(book, j, "Le"),
+             :ok <- ton_eq_w(kind_of, w, gx, a),
+             :ok <- ton_eq_w(kind_of, w, gy, b),
+             do: :ok
+
+      :no ->
+        {:error, @shape}
+    end
+  end
+
+  defp cmp_hyp_goal(book, kind_of, w, :le, false, a, b, goal) do
+    case binop(goal) do
+      {:ok, j, gx, gy} ->
+        with :ok <- expect_nat(book, j, "Le"),
+             :ok <- su_ton_eq_w(kind_of, w, gx, b),
+             :ok <- ton_eq_w(kind_of, w, gy, a),
+             do: :ok
+
+      :no ->
+        {:error, @shape}
+    end
+  end
+
+  defp cmp_hyp_goal(book, kind_of, w, :lt, true, a, b, goal) do
+    case binop(goal) do
+      {:ok, j, gx, gy} ->
+        with :ok <- expect_nat(book, j, "Le"),
+             :ok <- su_ton_eq_w(kind_of, w, gx, a),
+             :ok <- ton_eq_w(kind_of, w, gy, b),
+             do: :ok
+
+      :no ->
+        {:error, @shape}
+    end
+  end
+
+  defp cmp_hyp_goal(book, kind_of, w, :lt, false, a, b, goal) do
+    case binop(goal) do
+      {:ok, j, gx, gy} ->
+        with :ok <- expect_nat(book, j, "Le"),
+             :ok <- ton_eq_w(kind_of, w, gx, b),
+             :ok <- ton_eq_w(kind_of, w, gy, a),
+             do: :ok
+
+      :no ->
+        {:error, @shape}
+    end
+  end
+
+  defp cmp_hyp_goal(_book, kind_of, w, :eq, true, a, b, {:idt, b_ty, gx, gy}) do
+    if same_term?(b_ty, :nat) do
+      with :ok <- ton_eq_w(kind_of, w, gx, a),
+           :ok <- ton_eq_w(kind_of, w, gy, b),
+           do: :ok
+    else
+      {:error, @shape}
+    end
+  end
+
+  defp cmp_hyp_goal(_book, _kind_of, _w, :eq, _bv, _a, _b, _goal), do: {:error, @shape}
+
+  defp from_nat_eq_hyp(book, kind_of, lhs, rhs, {:idt, g_ty, glhs, grhs}) do
+    if same_term?(g_ty, wbool_ty()) do
+      case {cmp_side(glhs), wbool_val(grhs)} do
+        {{:ok, cmp, a, b}, {:ok, bv}} ->
+          with {:ok, w} <- check_unsigned_pair(kind_of, a, b),
+               :ok <- check_unshadowed(book, w, cmp, bv) do
+            nat_eq_to_cmp(kind_of, w, cmp, bv, a, b, lhs, rhs)
+          end
+
+        _ ->
+          {:error, @shape}
+      end
+    else
+      {:error, @shape}
+    end
+  end
+
+  defp from_nat_eq_hyp(_book, _kind_of, _lhs, _rhs, _goal), do: {:error, @shape}
+
+  defp nat_eq_to_cmp(kind_of, w, :eq, true, a, b, lhs, rhs) do
+    with :ok <- ton_eq_w(kind_of, w, lhs, a),
+         :ok <- ton_eq_w(kind_of, w, rhs, b),
+         do: :ok
+  end
+
+  defp nat_eq_to_cmp(_kind_of, _w, _cmp, _bv, _a, _b, _lhs, _rhs), do: {:error, @shape}
+
+  defp from_cmp_bound(book, kind_of, glhs, grhs, hyp) do
+    case {cmp_side(glhs), wbool_val(grhs)} do
+      {{:ok, cmp, a, b}, {:ok, bv}} ->
+        with {:ok, w} <- check_unsigned_pair(kind_of, a, b),
+             :ok <- check_unshadowed(book, w, cmp, bv) do
+          cmp_bound_hyp(book, kind_of, w, cmp, bv, a, b, hyp)
+        end
+
+      _ ->
+        {:error, @shape}
+    end
+  end
+
+  defp cmp_bound_hyp(book, kind_of, w, cmp, bv, a, b, hyp) do
+    case binop(hyp) do
+      {:ok, j, hx, hy} ->
+        with :ok <- expect_nat(book, j, "Le") do
+          cmp_bound_le(kind_of, w, cmp, bv, a, b, hx, hy)
+        end
+
+      :no ->
+        {:error, @shape}
+    end
+  end
+
+  defp cmp_bound_le(kind_of, w, :le, true, a, b, hx, hy) do
+    with :ok <- ton_eq_w(kind_of, w, hx, a),
+         :ok <- ton_eq_w(kind_of, w, hy, b),
+         do: :ok
+  end
+
+  defp cmp_bound_le(kind_of, w, :le, false, a, b, hx, hy) do
+    with :ok <- su_ton_eq_w(kind_of, w, hx, b),
+         :ok <- ton_eq_w(kind_of, w, hy, a),
+         do: :ok
+  end
+
+  defp cmp_bound_le(kind_of, w, :lt, true, a, b, hx, hy) do
+    with :ok <- su_ton_eq_w(kind_of, w, hx, a),
+         :ok <- ton_eq_w(kind_of, w, hy, b),
+         do: :ok
+  end
+
+  defp cmp_bound_le(kind_of, w, :lt, false, a, b, hx, hy) do
+    with :ok <- ton_eq_w(kind_of, w, hx, b),
+         :ok <- ton_eq_w(kind_of, w, hy, a),
+         do: :ok
+  end
+
+  defp cmp_bound_le(_kind_of, _w, :eq, _bv, _a, _b, _hx, _hy), do: {:error, @shape}
+
+  defp check_unshadowed(book, w, cmp, bv) do
+    names = [cmp_name(cmp), "toNat", wdt_name(w), "WBool", wbool_name(bv), "Nat"]
+
+    case Enum.find(names, &shadowed_in_book?(book, &1)) do
+      nil -> :ok
+      bad -> {:error, std_msg(bad)}
+    end
+  end
+
+  defp shadowed_in_book?(book, target) do
+    Enum.any?(book, fn
+      %{kind: :data, name: name, ctors: ctors} ->
+        name == target or Enum.any?(ctors, &(&1[:name] == target))
+
+      %{name: ^target, mode: _} ->
+        true
+
+      %{name: ^target, kind: k} when k in [:axiom, :param] ->
+        true
+
+      _ ->
+        false
+    end)
+  end
+
+  defp cmp_name(:le), do: "lei"
+  defp cmp_name(:lt), do: "lti"
+  defp cmp_name(:eq), do: "eqi"
+
+  defp wdt_name(:u8), do: "U8"
+  defp wdt_name(:u32), do: "U32"
+  defp wdt_name(:u64), do: "U64"
+
+  defp wbool_name(true), do: "wtrue"
+  defp wbool_name(false), do: "wfalse"
+
+  defp check_unsigned_pair(kind_of, a, b) do
+    with {:ok, ka} <- kind_of.(a),
+         {:ok, kb} <- kind_of.(b) do
+      cond do
+        ka == :i64 or kb == :i64 ->
+          {:error, @unsigned}
+
+        ka in [:u8, :u32, :u64] and kb in [:u8, :u32, :u64] ->
+          if ka == kb, do: {:ok, ka}, else: {:error, @width}
+
+        true ->
+          {:error, @shape}
+      end
+    end
+  end
+
+  defp ton_eq_w(kind_of, w, {:word, :ton, [y]}, x) do
+    if same_term?(y, x) do
+      :ok
+    else
+      ton_fail(kind_of, w, y)
+    end
+  end
+
+  defp ton_eq_w(_kind_of, _w, _t, _x), do: {:error, @shape}
+
+  defp su_ton_eq_w(kind_of, w, {:su, inner}, x), do: ton_eq_w(kind_of, w, inner, x)
+  defp su_ton_eq_w(_kind_of, _w, _t, _x), do: {:error, @shape}
+
+  defp ton_fail(kind_of, w, y) do
+    with {:ok, ky} <- kind_of.(y) do
+      cond do
+        ky == :i64 -> {:error, @unsigned}
+        ky in [:u8, :u32, :u64] and ky != w -> {:error, @width}
+        true -> {:error, @shape}
+      end
     end
   end
 
@@ -313,6 +567,17 @@ defmodule Muro.WordLink do
   end
 
   # Binder names are not part of the definition. De Bruijn indices are.
+  # Closed Peano numerals (:ze, {:su, ...}) and decimal {:nat, n} represent
+  # the same Agda Tm numeral.
+  defp bare(:ze), do: {:nat, 0}
+
+  defp bare({:su, t}) do
+    case bare(t) do
+      {:nat, n} when is_integer(n) and n >= 0 -> {:nat, n + 1}
+      other -> {:su, other}
+    end
+  end
+
   defp bare({:pi, q, a, _name, b}), do: {:pi, q, bare(a), bare(b)}
   defp bare({:lam, q, a, _name, t}), do: {:lam, q, bare(a), bare(t)}
 
@@ -322,6 +587,11 @@ defmodule Muro.WordLink do
 
   defp bare(terms) when is_list(terms), do: Enum.map(terms, &bare/1)
   defp bare(other), do: other
+
+  defp same_term?(u, v), do: bare(u) == bare(v)
+
+  defp ton_eq?({:word, :ton, [y]}, x), do: same_term?(y, x)
+  defp ton_eq?(_, _), do: false
 
   # opOrShape
   defp op_or_shape(side, term) do
@@ -409,6 +679,17 @@ defmodule Muro.WordLink do
   defp chk_side({:word, :csub, [a, b]}), do: {:ok, :sub, a, b}
   defp chk_side({:word, :cmul, [a, b]}), do: {:ok, :mul, a, b}
   defp chk_side(_), do: :no
+
+  defp cmp_side({:word, :le, [a, b]}), do: {:ok, :le, a, b}
+  defp cmp_side({:word, :lt, [a, b]}), do: {:ok, :lt, a, b}
+  defp cmp_side({:word, :eq, [a, b]}), do: {:ok, :eq, a, b}
+  defp cmp_side(_), do: :no
+
+  defp wbool_ty, do: {:word, :bool, []}
+
+  defp wbool_val({:word, true, []}), do: {:ok, true}
+  defp wbool_val({:word, false, []}), do: {:ok, false}
+  defp wbool_val(_), do: :no
 
   defp some?({:word, :some, [c]}), do: {:ok, c}
   defp some?(_), do: :no
