@@ -21,7 +21,7 @@ To manage generated Rust modules inside a Cargo crate, add a `[package.metadata.
 
 ```toml
 [package.metadata.muro]
-muro = "0.29.66"
+muro = "0.29.67"
 backend = "rust"
 
 [[package.metadata.muro.modules]]
@@ -82,7 +82,7 @@ See [Choreography](choreography.md#rust).
 
 ## Limits
 
-- `gfold2` runs from `std:gpu.muro` lower to nested `for` loops over `Vec F32 n` with `Muro.F32`-exact `f32` helpers (including canonical NaN `0x7FC00000`, signed-zero `fmin`/`fmax`, and binary64-rounded `frsqrt`). Other `F32` operator runs keep the refusal rules in [Machine numbers](machine.md#f32-and-tensor).
+- Scalar `F32` runs (type `F32`, literals `f32`, and all ten operators `fneg`, `frsqrt`, `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, `fmax`, `flt`, `fle`) and `gfold2` runs from `std:gpu.muro` emit `f32` (`Copy`) with the shared `Muro.F32`-exact helpers (canonical NaN `0x7FC00000`, signed-zero `fmin`/`fmax`, and binary64-rounded `frsqrt`), tested bit-exact against `Muro.F32` and `Muro.IR.Eval` with zero heap allocation in scalar `F32` runs (for real-time audio DSP callbacks). `Tensor F32`, `addt`, and `packI` stay refused (`c:machine: run <name>`), and unapplied GPU lambdas stay refused (`c:lambda: run <name>`). See [Machine numbers](machine.md#f32-and-tensor).
 - Repr codecs (`repr` declarations) are not emitted by `--backend rust`.
 - A meeting that marks a party `may fail` is refused with `c:mayfail`.
 - A choreography whose payload cannot be named in the emitted Rust module is omitted with a comment giving the reason; the book's runs and sessions are still emitted.

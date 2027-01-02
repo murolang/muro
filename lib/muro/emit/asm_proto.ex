@@ -77,7 +77,7 @@ defmodule Muro.Emit.AsmProto do
   alias Muro.Emit.{AsmBcat, AsmScope, NatPrim}
   alias Muro.IR.Rep
 
-  @helpers ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64 muro_scadd64 muro_scsub64 muro_scmul64 muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put muro_alloc muro_reset muro_arena_init muro_empty_bytes)
+  @helpers ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64 muro_scadd64 muro_scsub64 muro_scmul64 muro_f32_min muro_f32_max muro_f32_rsqrt muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put muro_alloc muro_reset muro_arena_init muro_empty_bytes)
 
   @doc "Labels this image may define. `Muro.Emit.Asm` reserves them."
   def helpers, do: @helpers
@@ -112,7 +112,20 @@ defmodule Muro.Emit.AsmProto do
   def compile(book, funs, names, opts \\ []) do
     reps = Rep.of_book(book)
     heap? = Keyword.get_lazy(opts, :heap?, fn -> needs_heap?(funs, reps) end)
-    ctx = %{reps: reps, names: names, sigs: %{}, faults: %{}, book: book, heap?: heap?}
+    cpu = Keyword.get(opts, :cpu, :cortex_m0)
+    fpu? = Muro.Emit.Asm.fpu?(cpu)
+
+    ctx = %{
+      reps: reps,
+      names: names,
+      sigs: %{},
+      faults: %{},
+      book: book,
+      heap?: heap?,
+      cpu: cpu,
+      fpu?: fpu?
+    }
+
     {ctx, first} = bind_sigs(funs, ctx)
 
     if first do
@@ -172,14 +185,14 @@ defmodule Muro.Emit.AsmProto do
 
   defp lay_needs_heap?({:pair, _, _}, _reps, _seen), do: true
   defp lay_needs_heap?(:opaque, _reps, _seen), do: true
-  defp lay_needs_heap?({:opt, _}, _reps, _seen), do: false
+  defp lay_needs_heap?({:opt, pay}, reps, seen), do: lay_needs_heap?(pay, reps, seen)
 
   defp lay_needs_heap?({:data, name}, reps, seen) do
     if MapSet.member?(seen, name) do
       true
     else
       case Map.get(reps, name) do
-        {:boxed, [{_ctor, fields}]} ->
+        {kind, [{_ctor, fields}]} when kind in [:value, :boxed] ->
           seen = MapSet.put(seen, name)
 
           Enum.any?(fields, fn
@@ -228,7 +241,7 @@ defmodule Muro.Emit.AsmProto do
     ctor_syms = if heap?, do: build_ctor_syms(ctx.reps, ctx.names, bcat), else: %{}
 
     ctx =
-      Map.merge(%{sigs: %{}, faults: %{}}, ctx)
+      Map.merge(%{sigs: %{}, faults: %{}, cpu: :cortex_m0, fpu?: false}, ctx)
       |> Map.put(:bcat, bcat)
       |> Map.put(:heap?, heap?)
       |> Map.put(:ctor_syms, ctor_syms)
@@ -388,10 +401,12 @@ defmodule Muro.Emit.AsmProto do
 
   # -- layouts ------------------------------------------------------------
 
-  # {words, align in bytes, class}. :r1 is r0, :r2 is r0/r1, :mem is a
-  # frame region.
+  # {words, align in bytes, class}. :r1 is r0, :r2 is r0/r1, :s1 is s0,
+  # :mem is a frame region.
   def shape(lay, _ctx) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
   def shape(k, _ctx) when k in [:u64, :i64, :nat], do: {2, 8, :r2}
+  def shape(:f32, %{fpu?: true}), do: {1, 4, :s1}
+  def shape(:f32, ctx), do: throw({:scope, AsmScope.f32_no_fpu(Map.get(ctx, :cpu, :cortex_m0))})
   def shape(:slice, _ctx), do: {2, 4, :r2}
   def shape({:opt, :opaque}, _ctx), do: {2, 4, :r2}
   def shape(:opaque, %{heap?: true}), do: {2, 8, :r2}
@@ -407,7 +422,7 @@ defmodule Muro.Emit.AsmProto do
       if opt_bad_payload?(p, ctx), do: throw(:asm_opt_bad)
 
       case shape(p, ctx) do
-        {1, _, :r1} ->
+        {1, _, cls} when cls in [:r1, :s1] ->
           {2, 4, :r2}
 
         # U64, I64, and Nat share this two-word register class. The pad
@@ -420,9 +435,19 @@ defmodule Muro.Emit.AsmProto do
           throw(:asm_opt_bad)
       end
     catch
-      :asm_opt_bad -> throw({:scope, opt_sentence(p)})
-      :scope -> throw({:scope, opt_sentence(p)})
-      {:scope, _} -> throw({:scope, opt_sentence(p)})
+      :asm_opt_bad ->
+        throw({:scope, opt_sentence(p)})
+
+      :scope ->
+        throw({:scope, opt_sentence(p)})
+
+      {:scope, msg} ->
+        if not Map.get(ctx, :fpu?, false) and is_binary(msg) and
+             String.contains?(msg, "has no FPU") do
+          throw({:scope, msg})
+        else
+          throw({:scope, opt_sentence(p)})
+        end
     end
   end
 
@@ -442,10 +467,14 @@ defmodule Muro.Emit.AsmProto do
 
       {kind, [{_ctor, _fields}]} when kind in [:value, :boxed] ->
         case struct_of(name, ctx) do
-          # A composite of 4 bytes or less is one register, in and out,
-          # as AAPCS passes and returns it.
-          {_fields, 1, 4} -> {1, 4, :r1}
-          {_fields, words, align} -> {words, align, :mem}
+          # A 1-float HFA (direct or nested single-constructor composite)
+          # passes and returns in s0..s15 on FPU targets. Any other
+          # 4-byte composite is r0.
+          {_fields, 1, 4} ->
+            if hfa_words({:data, name}, ctx) == 1, do: {1, 4, :s1}, else: {1, 4, :r1}
+
+          {_fields, words, align} ->
+            {words, align, :mem}
         end
 
       {kind, ctors} when kind in [:value, :boxed] ->
@@ -457,6 +486,51 @@ defmodule Muro.Emit.AsmProto do
   end
 
   def shape(lay, _ctx), do: throw({:scope, AsmScope.layout(lay)})
+
+  @doc false
+  # AAPCS-VFP single-precision CPRC / HFA width (1..4), or nil.
+  def hfa_words(lay, %{fpu?: true} = ctx) do
+    case hfa_count(lay, ctx, MapSet.new()) do
+      k when is_integer(k) and k >= 1 and k <= 4 -> k
+      _ -> nil
+    end
+  end
+
+  def hfa_words(_lay, _ctx), do: nil
+
+  defp hfa_count(:f32, _ctx, _seen), do: 1
+
+  defp hfa_count({:data, name}, ctx, seen) do
+    cond do
+      MapSet.member?(seen, name) ->
+        nil
+
+      heap_boxed?({:data, name}, ctx) ->
+        nil
+
+      true ->
+        case Map.get(ctx.reps, name) do
+          {kind, [{_ctor, fields}]} when kind in [:value, :boxed] and fields != [] ->
+            seen = MapSet.put(seen, name)
+
+            Enum.reduce_while(fields, 0, fn
+              {_f, flay, :live}, acc ->
+                case hfa_count(flay, ctx, seen) do
+                  n when is_integer(n) and acc + n <= 4 -> {:cont, acc + n}
+                  _ -> {:halt, nil}
+                end
+
+              _, _acc ->
+                {:halt, nil}
+            end)
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  defp hfa_count(_lay, _ctx, _seen), do: nil
 
   defp opt_bad_payload?({:pair, _, _}, _ctx), do: true
 
@@ -508,7 +582,7 @@ defmodule Muro.Emit.AsmProto do
 
   defp slot_ok!(lay, ctx, _seen) do
     case shape(lay, ctx) do
-      {w, _, cls} when w in [1, 2] and cls in [:r1, :r2] ->
+      {w, _, cls} when w in [1, 2] and cls in [:r1, :r2, :s1] ->
         :ok
 
       _ ->
@@ -840,7 +914,8 @@ defmodule Muro.Emit.AsmProto do
       throw({:scope, AsmBcat.non_bytes_reason()})
     end
 
-    hidden = class(ret, ctx) == :mem
+    hfa_ret = hfa_words(ret, ctx)
+    hidden = class(ret, ctx) == :mem and is_nil(hfa_ret)
     lays = Enum.map(params, &elem(&1, 1))
     uses_buf = bcat != nil and MapSet.member?(bcat.funs, fun.name)
 
@@ -852,6 +927,7 @@ defmodule Muro.Emit.AsmProto do
           params: params,
           ret: ret,
           hidden: hidden,
+          hfa_ret: hfa_ret,
           locs: locs,
           stack: stack,
           buf: :none,
@@ -869,6 +945,7 @@ defmodule Muro.Emit.AsmProto do
           params: params,
           ret: ret,
           hidden: hidden,
+          hfa_ret: hfa_ret,
           locs: locs,
           stack: stack,
           buf: :ptr,
@@ -886,6 +963,7 @@ defmodule Muro.Emit.AsmProto do
           params: params,
           ret: ret,
           hidden: false,
+          hfa_ret: nil,
           locs: locs,
           stack: stack,
           buf: :wrap,
@@ -901,6 +979,7 @@ defmodule Muro.Emit.AsmProto do
           params: params,
           ret: ret,
           hidden: false,
+          hfa_ret: nil,
           locs: locs,
           stack: stack,
           buf: :slice,
@@ -934,29 +1013,39 @@ defmodule Muro.Emit.AsmProto do
     end
   end
 
-  # Stage C of the AAPCS base standard: an 8-byte-aligned argument
-  # starts at an even register; an argument that fits goes in
-  # registers; one that starts in registers before any stack argument
-  # is split; the rest go on the stack, 8-byte aligned when needed.
+  # Stage C of AAPCS (plus VFP hard-float ABI on FPU targets):
+  # F32 and 1..4-float HFAs allocate sequentially from s0..s15
+  # (independent of r0..r3), overflowing to the stack once exhausted.
+  # All other arguments follow base AAPCS in r0..r3 and stack.
   defp aapcs(lays, ncrn0, ctx) do
-    {locs, {_ncrn, nsaa}} =
-      Enum.map_reduce(lays, {ncrn0, 0}, fn lay, {ncrn, nsaa} ->
-        {w, a, _} = shape(lay, ctx)
-        ncrn = if a == 8 and ncrn < 4, do: round_up(ncrn, 2), else: ncrn
+    {locs, {_ncrn, _nsrn, nsaa}} =
+      Enum.map_reduce(lays, {ncrn0, 0, 0}, fn lay, {ncrn, nsrn, nsaa} ->
+        case hfa_words(lay, ctx) do
+          k when is_integer(k) ->
+            if nsrn + k <= 16 do
+              {for(i <- 0..(k - 1), do: {:sreg, nsrn + i}), {ncrn, nsrn + k, nsaa}}
+            else
+              {for(i <- 0..(k - 1), do: {:stack, nsaa + 4 * i}), {ncrn, 16, nsaa + 4 * k}}
+            end
 
-        cond do
-          w <= 4 - ncrn ->
-            {for(i <- 0..(w - 1), do: {:reg, ncrn + i}), {ncrn + w, nsaa}}
+          nil ->
+            {w, a, _} = shape(lay, ctx)
+            ncrn = if a == 8 and ncrn < 4, do: round_up(ncrn, 2), else: ncrn
 
-          ncrn < 4 and nsaa == 0 ->
-            rn = 4 - ncrn
-            regs = for i <- 0..(rn - 1), do: {:reg, ncrn + i}
-            stack = for i <- 0..(w - rn - 1), do: {:stack, 4 * i}
-            {regs ++ stack, {4, 4 * (w - rn)}}
+            cond do
+              w <= 4 - ncrn ->
+                {for(i <- 0..(w - 1), do: {:reg, ncrn + i}), {ncrn + w, nsrn, nsaa}}
 
-          true ->
-            nsaa = if a == 8, do: round_up(nsaa, 8), else: nsaa
-            {for(i <- 0..(w - 1), do: {:stack, nsaa + 4 * i}), {4, nsaa + 4 * w}}
+              ncrn < 4 and nsaa == 0 ->
+                rn = 4 - ncrn
+                regs = for i <- 0..(rn - 1), do: {:reg, ncrn + i}
+                stack = for i <- 0..(w - rn - 1), do: {:stack, 4 * i}
+                {regs ++ stack, {4, nsrn, 4 * (w - rn)}}
+
+              true ->
+                nsaa = if a == 8, do: round_up(nsaa, 8), else: nsaa
+                {for(i <- 0..(w - 1), do: {:stack, nsaa + 4 * i}), {4, nsrn, nsaa + 4 * w}}
+            end
         end
       end)
 
@@ -1061,8 +1150,24 @@ defmodule Muro.Emit.AsmProto do
           {lines, st} = emit_into(body_tm, sig.ret, res, st)
           {lines ++ copy_out(st, rp, res, w), st}
 
+        sig.hfa_ret != nil and class(sig.ret, st.ctx) == :mem ->
+          k = sig.hfa_ret
+          {res, st} = alloc(st, k)
+          {lines, st} = emit_into(body_tm, sig.ret, res, st)
+
+          load_s =
+            Enum.flat_map(0..(k - 1), fn i ->
+              ldr("r0", off(st, res + i)) ++ ["  vmov s#{i}, r0"]
+            end)
+
+          {lines ++ load_s, st}
+
         stream? ->
           emit_stream_body(body_tm, st)
+
+        class(sig.ret, st.ctx) == :s1 ->
+          {lines, st} = emit_as(body_tm, sig.ret, st)
+          {lines ++ ["  vmov s0, r0"], st}
 
         true ->
           emit_as(body_tm, sig.ret, st)
@@ -1091,6 +1196,7 @@ defmodule Muro.Emit.AsmProto do
       |> Enum.with_index()
       |> Enum.flat_map(fn
         {{:reg, r}, i} -> str("r#{r}", off(st, slot + i))
+        {{:sreg, s}, i} -> ["  vmov r4, s#{s}"] ++ str("r4", off(st, slot + i))
         {{:stack, _}, _i} -> []
       end)
     end) ++
@@ -1099,7 +1205,7 @@ defmodule Muro.Emit.AsmProto do
         |> Enum.with_index()
         |> Enum.flat_map(fn
           {{:stack, s}, i} -> ldr("r4", frame + 20 + s) ++ str("r4", off(st, slot + i))
-          {{:reg, _}, _i} -> []
+          _ -> []
         end)
       end)
   end
@@ -1394,9 +1500,98 @@ defmodule Muro.Emit.AsmProto do
     {slot, lay} = lookup!(st, x)
 
     case shape(lay, st.ctx) do
-      {w, _, cls} when cls in [:r1, :r2] -> {load_regs(st, slot, w), st}
+      {w, _, cls} when cls in [:r1, :r2, :s1] -> {load_regs(st, slot, w), st}
       _ -> throw({:scope, "variable #{x} is a memory value"})
     end
+  end
+
+  defp emit0({:f32, op, _args}, %{ctx: %{fpu?: false} = ctx}) do
+    throw({:scope, AsmScope.f32_op_no_fpu(op, Map.get(ctx, :cpu, :cortex_m0))})
+  end
+
+  defp emit0({:f32, {:flit, bits}, []}, st) when is_integer(bits) do
+    {load32("r0", bits &&& 0xFFFFFFFF), st}
+  end
+
+  defp emit0({:f32, :fneg, [a]}, st) do
+    {la, st} = emit_as(a, :f32, st)
+    {la ++ ["  vmov s0, r0", "  vneg.f32 s0, s0", "  vmov r0, s0"], st}
+  end
+
+  defp emit0({:f32, :frsqrt, [a]}, st) do
+    {la, st} = emit_as(a, :f32, st)
+    {la ++ ["  vmov s0, r0", "  bl muro_f32_rsqrt", "  vmov r0, s0"], need(st, "muro_f32_rsqrt")}
+  end
+
+  defp emit0({:f32, op, [a, b]}, st) when op in [:fadd, :fsub, :fmul, :fdiv] do
+    {la, sa, _, st} = to_slots_as(a, :f32, st)
+    {lb, st} = emit_as(b, :f32, st)
+    {lok, st} = fresh(st)
+
+    mnem =
+      case op do
+        :fadd -> "vadd.f32"
+        :fsub -> "vsub.f32"
+        :fmul -> "vmul.f32"
+        :fdiv -> "vdiv.f32"
+      end
+
+    lines =
+      la ++
+        lb ++
+        ["  vmov s1, r0"] ++
+        ldr("r0", off(st, sa)) ++
+        [
+          "  vmov s0, r0",
+          "  #{mnem} s0, s0, s1",
+          "  vcmp.f32 s0, s0",
+          "  vmrs APSR_nzcv, FPSCR",
+          "  bvc #{lok}",
+          "  movw r0, #0",
+          "  movt r0, #0x7fc0",
+          "  vmov s0, r0",
+          "#{lok}:",
+          "  vmov r0, s0"
+        ]
+
+    {lines, st}
+  end
+
+  defp emit0({:f32, op, [a, b]}, st) when op in [:fmin, :fmax] do
+    helper = if op == :fmin, do: "muro_f32_min", else: "muro_f32_max"
+    {la, sa, _, st} = to_slots_as(a, :f32, st)
+    {lb, st} = emit_as(b, :f32, st)
+
+    lines =
+      la ++
+        lb ++
+        ["  vmov s1, r0"] ++
+        ldr("r0", off(st, sa)) ++
+        ["  vmov s0, r0", "  bl #{helper}", "  vmov r0, s0"]
+
+    {lines, need(st, helper)}
+  end
+
+  defp emit0({:f32, op, [a, b]}, st) when op in [:flt, :fle] do
+    cc = if op == :flt, do: "mi", else: "ls"
+    {la, sa, _, st} = to_slots_as(a, :f32, st)
+    {lb, st} = emit_as(b, :f32, st)
+
+    lines =
+      la ++
+        lb ++
+        ["  vmov s1, r0"] ++
+        ldr("r0", off(st, sa)) ++
+        [
+          "  vmov s0, r0",
+          "  movs r0, #0",
+          "  vcmp.f32 s0, s1",
+          "  vmrs APSR_nzcv, FPSCR",
+          "  it #{cc}",
+          "  mov#{cc} r0, #1"
+        ]
+
+    {lines, st}
   end
 
   defp emit0({:wrd, _k, true, []}, st), do: {["  movs r0, #1"], st}
@@ -1549,7 +1744,7 @@ defmodule Muro.Emit.AsmProto do
     _ = shape({:opt, play}, st.ctx)
 
     case class(play, st.ctx) do
-      :r1 ->
+      cls when cls in [:r1, :s1] ->
         {lt, st} = emit_as(t, play, st)
         {lt ++ ["  movs r1, r0", "  movs r0, #1"], st}
 
@@ -1572,7 +1767,7 @@ defmodule Muro.Emit.AsmProto do
         [arg] = args
 
         case shape({:data, data}, st.ctx) do
-          {1, 4, :r1} ->
+          {1, 4, cls} when cls in [:r1, :s1] ->
             {[{_f, flay, 0}], 1, 4} = struct_of(data, st.ctx)
             emit_as(arg, flay, st)
 
@@ -1617,7 +1812,10 @@ defmodule Muro.Emit.AsmProto do
 
   defp emit0({:call, f, args}, st) do
     sig = sig!(st, f)
-    if sig.hidden, do: throw({:scope, "call of #{f} returns a memory value"})
+
+    if sig.hidden or (sig.hfa_ret != nil and class(sig.ret, st.ctx) == :mem),
+      do: throw({:scope, "call of #{f} returns a memory value"})
+
     call(f, args, nil, st)
   end
 
@@ -2185,7 +2383,11 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp into0({:call, f, args}, _lay, base, st) do
-    unless sig!(st, f).hidden, do: throw({:scope, "call of #{f} returns a register value"})
+    sig = sig!(st, f)
+
+    unless sig.hidden or (sig.hfa_ret != nil and class(sig.ret, st.ctx) == :mem),
+      do: throw({:scope, "call of #{f} returns a register value"})
+
     call(f, args, base, st)
   end
 
@@ -2411,6 +2613,16 @@ defmodule Muro.Emit.AsmProto do
         end)
       end)
 
+    sregs =
+      Enum.flat_map(pairs, fn {locs, slot} ->
+        locs
+        |> Enum.with_index()
+        |> Enum.flat_map(fn
+          {{:sreg, s}, i} -> ldr("r4", off(st, slot + i)) ++ ["  vmov s#{s}, r4"]
+          _ -> []
+        end)
+      end)
+
     regs =
       Enum.flat_map(pairs, fn {locs, slot} ->
         locs
@@ -2430,7 +2642,22 @@ defmodule Muro.Emit.AsmProto do
       end
 
     hidden = if sig.hidden, do: addr("r0", off(st, dest)), else: []
-    {stack ++ regs ++ cur ++ hidden ++ ["  bl #{fname}"], st}
+
+    ret_unpack =
+      cond do
+        sig.hfa_ret != nil and class(sig.ret, st.ctx) == :mem ->
+          Enum.flat_map(0..(sig.hfa_ret - 1), fn i ->
+            ["  vmov r0, s#{i}"] ++ str("r0", off(st, dest + i))
+          end)
+
+        class(sig.ret, st.ctx) == :s1 ->
+          ["  vmov r0, s0"]
+
+        true ->
+          []
+      end
+
+    {stack ++ sregs ++ regs ++ cur ++ hidden ++ ["  bl #{fname}"] ++ ret_unpack, st}
   end
 
   # -- match --------------------------------------------------------------
@@ -2878,6 +3105,9 @@ defmodule Muro.Emit.AsmProto do
        when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
        do: k
 
+  defp lay_of({:f32, op, _}, _st) when op in [:flt, :fle], do: :wbool
+  defp lay_of({:f32, _, _}, _st), do: :f32
+
   defp lay_of({:con, d, _c, _}, _st), do: {:data, d}
 
   defp lay_of({:pair, a, b}, %{ctx: %{heap?: true}} = st),
@@ -2944,7 +3174,7 @@ defmodule Muro.Emit.AsmProto do
       ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64 muro_scadd64 muro_scsub64 muro_scmul64)
 
     tail =
-      ~w(muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put muro_alloc muro_reset muro_arena_init)
+      ~w(muro_f32_min muro_f32_max muro_f32_rsqrt muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put muro_alloc muro_reset muro_arena_init)
 
     take = fn names -> for h <- names, MapSet.member?(used, h), do: String.trim(helper(h)) end
 
@@ -3253,6 +3483,275 @@ defmodule Muro.Emit.AsmProto do
       str r4, [sp, #0]
       b .Ludiv_go
     .size muro_urem64, .-muro_urem64
+    """
+  end
+
+  # Binary32 min(s0, s1) -> s0, matching Muro.F32.min bit for bit
+  # (canonical NaN 0x7FC00000 when both NaN, non-NaN when one NaN, -0.0 < +0.0).
+  defp helper("muro_f32_min") do
+    """
+    .text
+    .align 1
+    .type muro_f32_min, %function
+    .thumb_func
+    muro_f32_min:
+      vmov r0, s0
+      vmov r1, s1
+      movw r2, #0
+      movt r2, #0x7f80
+      bic.w r3, r0, #0x80000000
+      cmp r3, r2
+      bhi .Lmuro_f32_min_a_nan
+      bic.w r3, r1, #0x80000000
+      cmp r3, r2
+      bhi .Lmuro_f32_min_ret_a
+      vcmp.f32 s0, s1
+      vmrs APSR_nzcv, FPSCR
+      bmi .Lmuro_f32_min_ret_a
+      bhi .Lmuro_f32_min_ret_b
+      tst.w r0, #0x80000000
+      bne .Lmuro_f32_min_ret_a
+    .Lmuro_f32_min_ret_b:
+      vmov.f32 s0, s1
+    .Lmuro_f32_min_ret_a:
+      bx lr
+    .Lmuro_f32_min_a_nan:
+      bic.w r3, r1, #0x80000000
+      cmp r3, r2
+      bls .Lmuro_f32_min_ret_b
+      movw r0, #0
+      movt r0, #0x7fc0
+      vmov s0, r0
+      bx lr
+    .size muro_f32_min, .-muro_f32_min
+    """
+  end
+
+  # Binary32 max(s0, s1) -> s0, matching Muro.F32.max bit for bit
+  # (canonical NaN 0x7FC00000 when both NaN, non-NaN when one NaN, +0.0 > -0.0).
+  defp helper("muro_f32_max") do
+    """
+    .text
+    .align 1
+    .type muro_f32_max, %function
+    .thumb_func
+    muro_f32_max:
+      vmov r0, s0
+      vmov r1, s1
+      movw r2, #0
+      movt r2, #0x7f80
+      bic.w r3, r0, #0x80000000
+      cmp r3, r2
+      bhi .Lmuro_f32_max_a_nan
+      bic.w r3, r1, #0x80000000
+      cmp r3, r2
+      bhi .Lmuro_f32_max_ret_a
+      vcmp.f32 s0, s1
+      vmrs APSR_nzcv, FPSCR
+      bhi .Lmuro_f32_max_ret_a
+      bmi .Lmuro_f32_max_ret_b
+      tst.w r0, #0x80000000
+      beq .Lmuro_f32_max_ret_a
+    .Lmuro_f32_max_ret_b:
+      vmov.f32 s0, s1
+    .Lmuro_f32_max_ret_a:
+      bx lr
+    .Lmuro_f32_max_a_nan:
+      bic.w r3, r1, #0x80000000
+      cmp r3, r2
+      bls .Lmuro_f32_max_ret_b
+      movw r0, #0
+      movt r0, #0x7fc0
+      vmov s0, r0
+      bx lr
+    .size muro_f32_max, .-muro_f32_max
+    """
+  end
+
+  # Binary32 rsqrt(s0) -> s0, matching Muro.F32.rsqrt bit for bit via
+  # exact 54-bit binary64 integer sqrt and division (no f64 FPU ops).
+  defp helper("muro_f32_rsqrt") do
+    """
+    .text
+    .align 1
+    .type muro_f32_rsqrt, %function
+    .thumb_func
+    muro_f32_rsqrt:
+      vmov r0, s0
+      bic.w r1, r0, #0x80000000
+      movw r2, #0
+      movt r2, #0x7f80
+      cmp r1, r2
+      bhi .Lrsq_nan
+      cmp r1, #0
+      beq .Lrsq_zero
+      tst.w r0, #0x80000000
+      bne .Lrsq_nan
+      cmp r1, r2
+      beq .Lrsq_inf
+      push {r4, r5, r6, r7, r8, r9, r10, lr}
+      lsrs r2, r0, #23
+      cmp r2, #0
+      beq .Lrsq_sub
+      subs r8, r2, #127
+      bfc r0, #23, #9
+      orr.w r0, r0, #0x800000
+      b .Lrsq_norm
+    .Lrsq_sub:
+      clz r2, r0
+      subs r2, r2, #8
+      lsls r0, r0, r2
+      adds r2, r2, #126
+      rsb.w r8, r2, #0
+    .Lrsq_norm:
+      tst.w r8, #1
+      beq .Lrsq_even
+      lsls r9, r0, #8
+      subs r8, r8, #1
+      asrs r8, r8, #1
+      b .Lrsq_sq_init
+    .Lrsq_even:
+      lsls r9, r0, #7
+      asrs r8, r8, #1
+    .Lrsq_sq_init:
+      movs r4, #0
+      movs r5, #0
+      movs r6, #0
+      movs r7, #0
+      movs r10, #54
+    .Lrsq_sq_loop:
+      lsrs r0, r9, #30
+      lsls r9, r9, #2
+      lsls r7, r7, #2
+      orr.w r7, r7, r6, lsr #30
+      lsls r6, r6, #2
+      orrs r6, r6, r0
+      lsls r3, r5, #2
+      orr.w r3, r3, r4, lsr #30
+      lsls r2, r4, #2
+      orr.w r2, r2, #1
+      lsls r5, r5, #1
+      orr.w r5, r5, r4, lsr #31
+      lsls r4, r4, #1
+      cmp r7, r3
+      blo .Lrsq_sq_next
+      bhi .Lrsq_sq_take
+      cmp r6, r2
+      blo .Lrsq_sq_next
+    .Lrsq_sq_take:
+      subs r6, r6, r2
+      sbcs r7, r7, r3
+      orr.w r4, r4, #1
+    .Lrsq_sq_next:
+      subs r10, r10, #1
+      bne .Lrsq_sq_loop
+      and.w r0, r4, #1
+      lsrs r4, r4, #1
+      orr.w r4, r4, r5, lsl #31
+      lsrs r5, r5, #1
+      adds r4, r4, r0
+      adcs r5, r5, #0
+      cmp r5, #0x200000
+      bne .Lrsq_div_chk
+      cmp r4, #0
+      bne .Lrsq_div_chk
+      lsrs r5, r5, #1
+      adds r8, r8, #1
+    .Lrsq_div_chk:
+      cmp r5, #0x100000
+      bne .Lrsq_div_start
+      cmp r4, #0
+      bne .Lrsq_div_start
+      rsb.w r0, r8, #127
+      lsls r0, r0, #23
+      b .Lrsq_done
+    .Lrsq_div_start:
+      adds r8, r8, #1
+      rsb.w r8, r8, #0
+      movs r6, #0
+      mov.w r7, #0x200000
+      movs r0, #0
+      movs r1, #0
+      movs r10, #54
+    .Lrsq_div_loop:
+      lsls r1, r1, #1
+      orr.w r1, r1, r0, lsr #31
+      lsls r0, r0, #1
+      cmp r7, r5
+      blo .Lrsq_div_no
+      bhi .Lrsq_div_yes
+      cmp r6, r4
+      blo .Lrsq_div_no
+    .Lrsq_div_yes:
+      subs r6, r6, r4
+      sbcs r7, r7, r5
+      orr.w r0, r0, #1
+    .Lrsq_div_no:
+      subs r10, r10, #1
+      beq .Lrsq_div_end
+      lsls r7, r7, #1
+      orr.w r7, r7, r6, lsr #31
+      lsls r6, r6, #1
+      b .Lrsq_div_loop
+    .Lrsq_div_end:
+      orr.w r2, r6, r7
+      and.w r3, r0, #1
+      lsrs r0, r0, #1
+      orr.w r0, r0, r1, lsl #31
+      lsrs r1, r1, #1
+      cmp r3, #0
+      beq .Lrsq_to32
+      cmp r2, #0
+      bne .Lrsq_dinc
+      tst.w r0, #1
+      beq .Lrsq_to32
+    .Lrsq_dinc:
+      adds r0, r0, #1
+      adcs r1, r1, #0
+      cmp r1, #0x200000
+      bne .Lrsq_to32
+      cmp r0, #0
+      bne .Lrsq_to32
+      lsrs r1, r1, #1
+      adds r8, r8, #1
+    .Lrsq_to32:
+      lsls r2, r1, #3
+      orr.w r2, r2, r0, lsr #29
+      bfc r0, #29, #3
+      mov.w r3, #0x10000000
+      cmp r0, r3
+      blo .Lrsq_pack
+      bhi .Lrsq_finc
+      tst.w r2, #1
+      beq .Lrsq_pack
+    .Lrsq_finc:
+      adds r2, r2, #1
+      cmp r2, #0x1000000
+      bne .Lrsq_pack
+      lsrs r2, r2, #1
+      adds r8, r8, #1
+    .Lrsq_pack:
+      adds r8, r8, #127
+      lsls r0, r8, #23
+      bfc r2, #23, #9
+      orrs r0, r0, r2
+    .Lrsq_done:
+      vmov s0, r0
+      pop {r4, r5, r6, r7, r8, r9, r10, pc}
+    .Lrsq_zero:
+      orr.w r0, r0, r2
+      vmov s0, r0
+      bx lr
+    .Lrsq_inf:
+      movs r0, #0
+      vmov s0, r0
+      bx lr
+    .Lrsq_nan:
+      movw r0, #0
+      movt r0, #0x7fc0
+      vmov s0, r0
+      bx lr
+    .size muro_f32_rsqrt, .-muro_f32_rsqrt
     """
   end
 

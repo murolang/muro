@@ -152,7 +152,21 @@ defmodule Muro.IRDiffTest do
   # `examples/real_hybrid.muro` import `real-comp.muro` and carry those same
   # `Real` runs; `bracketRootTwo` in `examples/real_hybrid.muro` evaluates
   # `sqrt` and `compare` at precision `1/32` and exceeds `@eval_fuel`.
+  # With structural spec normalization, `Trace := List Reward` in
+  # `examples/cshrl/lib/finder.muro` resolves to `List Nat`, so `trace-le`,
+  # `best-trace`, `find-policy`, `find-successor-policy`, `episode`, and
+  # `successor-episode` now elaborate on `closures: true` and agree across the
+  # CSHRL environments; in the four 4-action / 8-action books with `horizon` 4
+  # or 8 (`class_probe.muro`, `queens4.muro`, `queens8.muro`, and
+  # `synth_fresh_class.muro`), taking `@heads` stream steps of `episode` and
+  # `successor-episode` searches full horizon trees and exceeds `@eval_fuel`.
   @untied [
+    {"examples/cshrl/envs/class_probe.muro", "episode"},
+    {"examples/cshrl/envs/class_probe.muro", "successor-episode"},
+    {"examples/cshrl/envs/queens4.muro", "episode"},
+    {"examples/cshrl/envs/queens4.muro", "successor-episode"},
+    {"examples/cshrl/envs/queens8.muro", "episode"},
+    {"examples/cshrl/envs/queens8.muro", "successor-episode"},
     {"examples/clifford.muro", "certifiedCl3Mul"},
     {"examples/clifford.muro", "cl3Product"},
     {"examples/clifford.muro", "mvMul"},
@@ -196,7 +210,6 @@ defmodule Muro.IRDiffTest do
     {"examples/cross_backend_hello.muro", "or32"},
     {"examples/cross_backend_hello.muro", "or8"},
     {"examples/cross_backend_hello.muro", "stepLane"},
-    {"examples/cross_backend_hello.muro", "stepVec"},
     {"examples/cross_backend_hello.muro", "xor32"},
     {"examples/cross_backend_hello.muro", "xor8"},
     {"examples/gpu_kernels.muro", "add32"},
@@ -846,6 +859,8 @@ defmodule Muro.IRDiffTest do
     {"test/fixtures/f32_greduce.muro", "sumf"},
     {"test/fixtures/f32_greduce.muro", "xor32"},
     {"test/fixtures/f32_greduce.muro", "xor8"},
+    {"test/fixtures/synth_fresh_class.muro", "episode"},
+    {"test/fixtures/synth_fresh_class.muro", "successor-episode"},
     {"test/fixtures/verilog/gpu_fold.muro", "add32"},
     {"test/fixtures/verilog/gpu_fold.muro", "add8"},
     {"test/fixtures/verilog/gpu_fold.muro", "and32"},

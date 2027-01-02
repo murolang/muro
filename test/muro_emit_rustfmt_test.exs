@@ -377,7 +377,7 @@ defmodule Muro.EmitRustfmtTest do
       end
     end
 
-    # Also check a carried F32 book whose Rust output begins with `// c:machine in ...` banner comments.
+    # Also check a scalar F32 book whose Rust output includes the F32 helpers and emitted bump run.
     dir = tmp_dir()
     f32_path = Path.join(dir, "carried_f32.muro")
 
@@ -392,7 +392,8 @@ defmodule Muro.EmitRustfmtTest do
     {:ok, f32_book} = Muro.Load.file(f32_path, [])
     f32_erased = f32_book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
     assert {:ok, f32_src} = Muro.Emit.Rust.render(f32_erased, "carried_f32")
-    assert f32_src =~ "// c:machine in bump (fadd)"
+    assert f32_src =~ "pub fn bump(x: f32) -> f32"
+    assert f32_src =~ "fn muro__f32_add("
 
     for ed <- ["2021", "2024"] do
       assert_rustfmt_clean!(f32_src, ed, "carried_f32.muro")

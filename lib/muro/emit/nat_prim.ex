@@ -275,59 +275,104 @@ defmodule Muro.Emit.NatPrim do
         fun
 
       ty ->
-        {alays, aret} = sig_lays(book, ty, [], slot?, MapSet.new())
-
-        if length(alays) == length(params) do
-          params =
-            params
-            |> Enum.zip(alays)
-            |> Enum.map(fn {{n, lay, g}, mark} -> {n, host_lay(lay, mark), g} end)
-
-          %{fun | params: params, ret: host_lay(ret, aret)}
+        if slot? do
+          all_specs = Muro.IR.spec_defs(book)
+          {alays, aret} = sig_lays_norm(book, ty, [], %{}, all_specs, MapSet.new(), 4096)
+          apply_sig_marks(fun, params, ret, alays, aret)
         else
-          fun
+          {alays, aret} = sig_lays_plain(book, ty, [], MapSet.new())
+          apply_sig_marks(fun, params, ret, alays, aret)
         end
     end
   end
 
   defp refine_fun(fun, _book, _slot?), do: fun
 
+  defp apply_sig_marks(fun, params, ret, alays, aret) do
+    if length(alays) == length(params) do
+      params =
+        params
+        |> Enum.zip(alays)
+        |> Enum.map(fn {{n, lay, g}, mark} -> {n, host_lay(lay, mark), g} end)
+
+      %{fun | params: params, ret: host_lay(ret, aret)}
+    else
+      fun
+    end
+  end
+
   defp host_lay(_lay, :nat), do: :nat
   defp host_lay(:opaque, :slot), do: :slot
   defp host_lay(lay, _mark), do: lay
 
-  defp sig_lays(book, {:pi, q, a, x, b}, acc, slot?, bound) do
-    next_bound = if is_binary(x), do: MapSet.put(bound, x), else: bound
+  defp sig_lays_plain(book, {:pi, q, a, x, b}, acc, bound) do
+    next_bound = if is_binary(x) and x != "_", do: MapSet.put(bound, x), else: bound
 
     if Grade.kernel_qty(q) == :erased do
-      sig_lays(book, b, acc, slot?, next_bound)
+      sig_lays_plain(book, b, acc, next_bound)
     else
-      sig_lays(book, b, acc ++ [boundary_mark(book, a, slot?, bound)], slot?, next_bound)
+      mark = if nat_type?(book, a, MapSet.new(), bound), do: :nat, else: :keep
+      sig_lays_plain(book, b, acc ++ [mark], next_bound)
     end
   end
 
-  defp sig_lays(book, ret, acc, slot?, bound),
-    do: {acc, boundary_mark(book, ret, slot?, bound)}
+  defp sig_lays_plain(book, ret, acc, bound) do
+    mark = if nat_type?(book, ret, MapSet.new(), bound), do: :nat, else: :keep
+    {acc, mark}
+  end
 
-  defp boundary_mark(book, ty, slot?, bound) do
-    cond do
-      nat_type?(book, ty, MapSet.new(), bound) -> :nat
-      slot? and type_param?(book, ty, bound) -> :slot
-      true -> :keep
+  defp sig_lays_norm(_book, _ty, acc, _env, _all_specs, _seen, fuel) when fuel <= 0,
+    do: {acc, :keep}
+
+  defp sig_lays_norm(book, ty, acc, env, all_specs, seen, fuel) do
+    case Muro.IR.whnf_spec(ty, env, all_specs, seen, fuel, book) do
+      {:head, {:pi, q, a, x, b}, head_env, [], head_seen, rem_fuel} ->
+        next_env = if is_binary(x) and x != "_", do: Map.put(head_env, x, :opaque), else: head_env
+
+        if Grade.kernel_qty(q) == :erased do
+          sig_lays_norm(book, b, acc, next_env, all_specs, head_seen, rem_fuel)
+        else
+          mark = boundary_mark_norm(book, a, head_env, all_specs, head_seen, rem_fuel)
+          sig_lays_norm(book, b, acc ++ [mark], next_env, all_specs, head_seen, rem_fuel)
+        end
+
+      _ ->
+        {acc, boundary_mark_norm(book, ty, env, all_specs, seen, fuel)}
     end
   end
 
-  # A data parameter (`A`), not a spec alias and not a data type.
-  # C stores that value in a `muro__slot`.
-  defp type_param?(book, {:ann, e, _}, bound), do: type_param?(book, e, bound)
+  defp boundary_mark_norm(_book, _ty, _env, _all_specs, _seen, fuel) when fuel <= 0, do: :keep
 
-  defp type_param?(book, {:var, name}, bound),
-    do: MapSet.member?(bound, name) or type_param_name?(book, name)
+  defp boundary_mark_norm(book, ty, env, all_specs, seen, fuel) do
+    case Muro.IR.whnf_spec(ty, env, all_specs, seen, fuel, book) do
+      {:head, :nat, _env, [], _seen, _fuel} ->
+        :nat
 
-  defp type_param?(book, {:def, name}, bound),
-    do: MapSet.member?(bound, name) or type_param_name?(book, name)
+      {:free, "Nat", [], _seen, _fuel} ->
+        :nat
 
-  defp type_param?(_book, _ty, _bound), do: false
+      {:head, {:pi, q, _a, x, b}, head_env, [], head_seen, rem_fuel} ->
+        if Grade.kernel_qty(q) == :erased do
+          next_env =
+            if is_binary(x) and x != "_", do: Map.put(head_env, x, :opaque), else: head_env
+
+          boundary_mark_norm(book, b, next_env, all_specs, head_seen, rem_fuel)
+        else
+          :keep
+        end
+
+      {:bound_opaque, _name, [], _seen, _fuel} ->
+        :slot
+
+      {:free, name, [], res_seen, _fuel} ->
+        if not MapSet.member?(res_seen, name) and type_param_name?(book, name),
+          do: :slot,
+          else: :keep
+
+      _ ->
+        :keep
+    end
+  end
 
   defp type_param_name?(book, name) do
     not Enum.any?(book, fn d ->

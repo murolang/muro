@@ -1955,20 +1955,8 @@ defmodule Muro.Emit.C.Session do
     data = Map.fetch!(st.datas, dname)
     ctor = Enum.find(data.ctors, &(&1.name == cname))
     fun = Map.fetch!(st.nm.ctors, {dname, cname})
-    {fun, live_field_ctypes(ctor.type, st)}
+    {fun, C.ctor_field_ctypes(data, ctor, st.book, st.prefix)}
   end
-
-  defp live_field_ctypes(ty, st) do
-    ty
-    |> telescope([])
-    |> Enum.flat_map(fn
-      {:erased, _, _} -> []
-      {_, dom, _} -> [C.field_ctype(dom, st.book, st.prefix)]
-    end)
-  end
-
-  defp telescope({:pi, q, a, _x, b}, acc), do: telescope(b, [{q, a, nil} | acc])
-  defp telescope(_ty, acc), do: Enum.reverse(acc)
 
   defp label_src(st) do
     [end_of_src(st), label_fn(st), done_fn(st), exp_fn(st), fill_fn()]

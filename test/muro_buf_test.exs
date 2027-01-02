@@ -3296,8 +3296,17 @@ defmodule Muro.BufTest do
          def LeftBuf : spec Π (B : Type) → Type := TwoBox (Buf U32)
          def go : run Π (x : LeftBuf (Opt (Buf U8))) → U32 :=
            λ (_x : LeftBuf (Opt (Buf U8))) → toU32 0
-         """},
-        {"box_opt_wrap_pack", "c:unsupported: run mk: Opt in a polymorphic slot",
+         """}
+      ]
+
+      for {tag, expected, src} <- generic_refusal_cases do
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false)
+      end
+
+      monomorphic_opt_cases = [
+        {"box_opt_wrap_pack",
          """
          data WrapB : Type where
            mkWB : Π (b : Buf U32) → WrapB
@@ -3306,7 +3315,7 @@ defmodule Muro.BufTest do
          def mk : run internal Π (o : Opt WrapB) → Box (Opt WrapB) :=
            λ (o : Opt WrapB) → box o
          """},
-        {"box_opt_wrap_unpack", "c:unsupported: run go: Opt in a polymorphic slot",
+        {"box_opt_wrap_unpack",
          """
          data WrapB : Type where
            mkWB : Π (b : Buf U32) → WrapB
@@ -3315,21 +3324,21 @@ defmodule Muro.BufTest do
          def go : run Π (x : Box (Opt WrapB)) → Opt WrapB :=
            λ (x : Box (Opt WrapB)) → match x motive (λ _ → Opt WrapB) | box o => o
          """},
-        {"pair_opt_wrap_pack", "c:unsupported: run mk: Opt in a pair",
+        {"pair_opt_wrap_pack",
          """
          data WrapB : Type where
            mkWB : Π (b : Buf U32) → WrapB
          def mk : run internal Π (o : Opt WrapB) → Opt WrapB × U32 :=
            λ (o : Opt WrapB) → (o, toU32 1)
          """},
-        {"pair_opt_wrap_unpack", "c:unsupported: run go: Opt in a pair",
+        {"pair_opt_wrap_unpack",
          """
          data WrapB : Type where
            mkWB : Π (b : Buf U32) → WrapB
          def go : run Π (p : Opt WrapB × U32) → Opt WrapB :=
            λ (p : Opt WrapB × U32) → let (o, _n) = p in o
          """},
-        {"withbuf_opt_alias_mismatch", "c:unsupported: run go: mismatched Opt layout",
+        {"withbuf_opt_alias_norm",
          """
          def MyElem : spec Type := U32
          def go : run Π (+ n : U64) → Opt MyElem :=
@@ -3339,10 +3348,12 @@ defmodule Muro.BufTest do
          """}
       ]
 
-      for {tag, expected, src} <- generic_refusal_cases do
-        p = write_muro!(dir, "#{tag}.muro", src)
+      for {tag, src} <- monomorphic_opt_cases,
+          {mode, opts} <- [{"plain", [nif: false]}, {"pref", [nif: false, c_prefix: "p_"]}] do
+        p = write_muro!(dir, "#{tag}_#{mode}.muro", src)
         assert :ok = Muro.check_file(p)
-        assert {:error, ^expected} = Muro.emit_c(p, nif: false)
+        assert {:ok, [_hp, cp]} = Muro.emit_c(p, opts)
+        assert :ok = cc!(dir, ["-c", Path.basename(cp)], "#{tag}_#{mode}.o")
       end
 
       # Unpacking a boxed Buf-wrapper pair without constructing a pair compiles cleanly under -Werror.
@@ -3574,7 +3585,8 @@ defmodule Muro.BufTest do
     test "value_slot_scrut rejects Opt scrutinee from polymorphic slot, Haskell linear aligns with Grade.erase, and IR nu shadowing blocks all_specs" do
       dir = tmp_dir("nits_fix4")
 
-      # Nit 1: matching directly on Opt loaded from a polymorphic slot is refused cleanly.
+      # Nit 1: matching directly on monomorphic Opt loaded from a polymorphic slot unboxes and compiles cleanly,
+      # while matching on polymorphic Opt A stays refused.
       for {tag, src} <- [
             {"match_slot_opt_u32",
              """
@@ -3618,13 +3630,29 @@ defmodule Muro.BufTest do
                        | wsome _b => toU32 1
                        | wnone => toU32 0
              """}
-          ] do
-        p = write_muro!(dir, "#{tag}.muro", src)
+          ],
+          {mode, opts} <- [{"plain", [nif: false]}, {"pref", [nif: false, c_prefix: "p_"]}] do
+        p = write_muro!(dir, "#{tag}_#{mode}.muro", src)
         assert :ok = Muro.check_file(p)
-
-        assert {:error, "c:unsupported: run go: Opt in a polymorphic slot"} =
-                 Muro.emit_c(p, nif: false)
+        assert {:ok, [_hp, cp]} = Muro.emit_c(p, opts)
+        assert :ok = cc!(dir, ["-c", Path.basename(cp)], "#{tag}_#{mode}.o")
       end
+
+      poly_slot_opt_p =
+        write_muro!(dir, "match_slot_opt_poly.muro", """
+        data Box (A : Type) : Type where
+          box : A → Box A
+
+        def go : run Π (-A : Type) → Π (x : Box (Opt A)) → U32 :=
+          λ (-A : Type) → λ (x : Box (Opt A)) →
+            match x motive (λ _ → U32)
+              | box o => (λ (_y : Opt A) → toU32 0) o
+        """)
+
+      assert :ok = Muro.check_file(poly_slot_opt_p)
+
+      assert {:error, "c:unsupported: run go: Opt in a polymorphic slot"} =
+               Muro.emit_c(poly_slot_opt_p, nif: false)
 
       # Nit 2: Haskell linear mode keeps exact 1 as %1 -> and treats reusable grade pairs
       # consistently with Grade.erase/1.
@@ -4427,10 +4455,11 @@ defmodule Muro.BufTest do
         assert {"", 0} = System.cmd(bin, [], stderr_to_stdout: true)
       end
 
-      # Part 3: negative tests verifying genuinely mismatched Opt types, polymorphic pair/stream
-      # Opt wrappers (Nit 2), polymorphic Opt slots, and non-Data / escaping withBuf arms remain refused.
-      for {name, expected, src} <- [
-            {"mismatch_opt_alias_match", "c:unsupported: run go: mismatched Opt layout",
+      # Part 3: monomorphic Opt aliases, slot boxing, and pair boxing compile cleanly, while
+      # genuinely mismatched Opt types, polymorphic pair/stream Opt wrappers (Nit 2),
+      # polymorphic Opt slots, and non-Data / escaping withBuf arms remain refused.
+      for {name, src} <- [
+            {"norm_opt_alias_match",
              """
              def MyElem : spec Type := U32
 
@@ -4440,7 +4469,7 @@ defmodule Muro.BufTest do
                    | wtrue => wnone
                    | wfalse => wsome x
              """},
-            {"mismatch_opt_alias_var_arg", "c:unsupported: run go: mismatched Opt layout",
+            {"norm_opt_alias_var_arg",
              """
              def MyElem : spec Type := U32
 
@@ -4453,7 +4482,7 @@ defmodule Muro.BufTest do
              def go : run Π (o : Opt MyElem) → U32 :=
                λ (o : Opt MyElem) → takeOpt o
              """},
-            {"slot_box_wnone_match", "c:unsupported: run go: Opt in a polymorphic slot",
+            {"slot_box_wnone_match",
              """
              data Box (A : Type) : Type where
                box : A → Box A
@@ -4464,7 +4493,7 @@ defmodule Muro.BufTest do
                    | wtrue => wnone
                    | wfalse => wsome x)
              """},
-            {"slot_box_wnone_only_match", "c:unsupported: run go: Opt in a polymorphic slot",
+            {"slot_box_wnone_only_match",
              """
              data Box (A : Type) : Type where
                box : A → Box A
@@ -4475,14 +4504,23 @@ defmodule Muro.BufTest do
                    | wtrue => wnone
                    | wfalse => wnone)
              """},
-            {"pair_wnone_match", "c:unsupported: run go: Opt in a pair",
+            {"pair_wnone_match",
              """
              def go : run Π (b : WBool) → Π (x : U32) → Opt U32 × U32 :=
                λ (b : WBool) → λ (x : U32) →
                  (match b motive (λ _ → Opt U32)
                    | wtrue => wnone
                    | wfalse => wsome x, toU32 1)
-             """},
+             """}
+          ],
+          {mode, opts} <- [{"plain", [nif: false]}, {"pref", [nif: false, c_prefix: "p_"]}] do
+        p = write_muro!(dir, "#{name}_#{mode}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:ok, [_hp, cp]} = Muro.emit_c(p, opts)
+        assert :ok = cc!(dir, ["-c", Path.basename(cp)], "#{name}_#{mode}.o")
+      end
+
+      for {name, expected, src} <- [
             {"nit2_wrappo_unused", "c:unsupported: type WrapPO: Opt of polymorphic payload",
              """
              data WrapPO (A : Type) : Type where
@@ -4970,29 +5008,6 @@ defmodule Muro.BufTest do
              match b motive (λ _ → PairU)
                | box p => bytesFold PairU p (λ (_c : U8) → λ (_r : Slice) → λ (acc : PairU) → acc) s
          """},
-        {"l4_box_opt_z", "c:unsupported: run go: Opt in a polymorphic slot",
-         """
-         data Box (A : Type) : Type where
-           box : A → Box A
-
-         def go : run Π (b : Box (Opt U32)) → Π (+ s : Slice) → Opt U32 :=
-           λ (b : Box (Opt U32)) → λ (+ s : Slice) →
-             match b motive (λ _ → Opt U32)
-               | box o => sliceFold (Opt U32) o (λ (_c : U8) → λ (_r : Slice) → λ (acc : Opt U32) → acc) s
-         """},
-        {"u3_loop_body_unpack_opt", "c:unsupported: run go: Opt in a polymorphic slot",
-         """
-         data Box (A : Type) : Type where
-           box : A → Box A
-
-         def unpack : run Π (-A : Type) → Π (b : Box A) → A :=
-           λ (-A : Type) → λ (b : Box A) → match b motive (λ _ → A) | box x => x
-
-         def go : run Π (+ b : Box (Opt U32)) → Π (+ s : Slice) → Opt U32 :=
-           λ (+ b : Box (Opt U32)) → λ (+ s : Slice) →
-             sliceFold (Opt U32) wnone
-               (λ (_c : U8) → λ (_r : Slice) → λ (_acc : Opt U32) → unpack (Opt U32) b) s
-         """},
         {"u4_loop_z_unpack_buf", "c:unboxed: run go: buffer in a polymorphic slot",
          """
          data Box (A : Type) : Type where
@@ -5080,26 +5095,6 @@ defmodule Muro.BufTest do
            λ (-A : Type) → λ (b : Box (Opt A)) →
              match b motive (λ _ → U32)
                | box o => (λ (_x : Opt A) → toU32 0) o
-         """},
-        {"bug2_match_opt_word32", "c:unsupported: run badMatch: Opt of polymorphic payload",
-         """
-         def Word32 : spec Type := U32
-
-         def badMatch : run Π (o : Opt Word32) → U32 :=
-           λ (o : Opt Word32) →
-             match o motive (λ _ → U32)
-               | wsome v => v
-               | wnone => toU32 0
-         """},
-        {"bug2_direct_wb_opt_word32", "c:unsupported: run badWb: Opt of polymorphic payload",
-         """
-         def Word32 : spec Type := U32
-
-         def badWb : run U32 :=
-           match (withBuf U32 (toU64 2) (toU32 0) (Opt Word32) (λ (_b : Buf U32) → wnone))
-             motive (λ _ → U32)
-             | wsome v => v
-             | wnone => toU32 77
          """}
       ]
 
@@ -5108,6 +5103,58 @@ defmodule Muro.BufTest do
         assert :ok = Muro.check_file(p)
         assert {:error, ^expected} = Muro.emit_c(p, nif: false)
         assert {:error, ^expected} = Muro.emit_c(p, nif: false, c_prefix: "p_")
+      end
+
+      for {name, src} <- [
+            {"l4_box_opt_z",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def go : run Π (b : Box (Opt U32)) → Π (+ s : Slice) → Opt U32 :=
+               λ (b : Box (Opt U32)) → λ (+ s : Slice) →
+                 match b motive (λ _ → Opt U32)
+                   | box o => sliceFold (Opt U32) o (λ (_c : U8) → λ (_r : Slice) → λ (acc : Opt U32) → acc) s
+             """},
+            {"u3_loop_body_unpack_opt",
+             """
+             data Box (A : Type) : Type where
+               box : A → Box A
+
+             def unpack : run Π (-A : Type) → Π (b : Box A) → A :=
+               λ (-A : Type) → λ (b : Box A) → match b motive (λ _ → A) | box x => x
+
+             def go : run Π (+ b : Box (Opt U32)) → Π (+ s : Slice) → Opt U32 :=
+               λ (+ b : Box (Opt U32)) → λ (+ s : Slice) →
+                 sliceFold (Opt U32) wnone
+                   (λ (_c : U8) → λ (_r : Slice) → λ (_acc : Opt U32) → unpack (Opt U32) b) s
+             """},
+            {"bug2_match_opt_word32",
+             """
+             def Word32 : spec Type := U32
+
+             def okMatch : run Π (o : Opt Word32) → U32 :=
+               λ (o : Opt Word32) →
+                 match o motive (λ _ → U32)
+                   | wsome v => v
+                   | wnone => toU32 0
+             """},
+            {"bug2_direct_wb_opt_word32",
+             """
+             def Word32 : spec Type := U32
+
+             def okWb : run U32 :=
+               match (withBuf U32 (toU64 2) (toU32 0) (Opt Word32) (λ (_b : Buf U32) → wnone))
+                 motive (λ _ → U32)
+                 | wsome v => v
+                 | wnone => toU32 77
+             """}
+          ],
+          {mode, opts} <- [{"plain", [nif: false]}, {"pref", [nif: false, c_prefix: "p_"]}] do
+        p = write_muro!(dir, "#{name}_#{mode}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:ok, [_hp, cp]} = Muro.emit_c(p, opts)
+        assert :ok = cc!(dir, ["-c", Path.basename(cp)], "#{name}_#{mode}.o")
       end
     end
 

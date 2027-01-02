@@ -61,23 +61,32 @@ defmodule Muro.IR.Rep do
   @doc "Every data type of `book`, by name, to its representation."
   @spec of_book(list()) :: %{String.t() => rep()}
   def of_book(book) when is_list(book) do
+    all_specs = IR.spec_defs(book)
+
     book
     |> data_defs()
-    |> Map.new(fn d -> {d.name, of_data(book, d)} end)
+    |> Map.new(fn d -> {d.name, of_data(book, d, all_specs)} end)
   end
 
   @doc "The representation of the data declaration `d` of `book`."
   @spec of_data(list(), map()) :: rep()
   def of_data(book, d) when is_list(book) and is_map(d) do
+    of_data(book, d, IR.spec_defs(book))
+  end
+
+  defp of_data(book, d, all_specs) do
+    env0 = data_param_env(d)
+
     cond do
       enum_data?(d) ->
         {:enum, Enum.map(d.ctors, & &1.name)}
 
       unboxed_data?(d) ->
-        {:value, Enum.map(d.ctors, &{&1.name, fields(book, &1)})}
+        {:value, Enum.map(d.ctors, &{&1.name, fields_in(book, &1, env0, all_specs)})}
 
       true ->
-        {:boxed, Enum.map(Map.get(d, :ctors, []), &{&1.name, fields(book, &1)})}
+        {:boxed,
+         Enum.map(Map.get(d, :ctors, []), &{&1.name, fields_in(book, &1, env0, all_specs)})}
     end
   end
 
@@ -96,17 +105,57 @@ defmodule Muro.IR.Rep do
   @doc "The fields of a constructor, erased ones included, in order."
   @spec fields(list(), map()) :: [field()]
   def fields(book, ctor) do
-    ctor.type
-    |> telescope()
-    |> Enum.map(fn {q, a, x} ->
-      {x, type_layout(book, a), if(q == :erased, do: :erased, else: :live)}
-    end)
+    fields_in(book, ctor, owner_param_env(book, ctor), IR.spec_defs(book))
+  end
+
+  defp fields_in(book, ctor, env0, all_specs) do
+    {rev, _env} =
+      ctor.type
+      |> telescope()
+      |> Enum.reduce({[], env0}, fn {q, a, x}, {acc, env} ->
+        field =
+          {x, type_layout(book, a, env, all_specs),
+           if(Muro.Grade.kernel_qty(q) == :erased, do: :erased, else: :live)}
+
+        next_env = if is_binary(x) and x != "_", do: Map.put(env, x, :opaque), else: env
+        {[field | acc], next_env}
+      end)
+
+    Enum.reverse(rev)
   end
 
   @doc "The layouts of the live fields of a constructor, in order."
   def live_layouts(book, ctor) do
     for {_x, lay, :live} <- fields(book, ctor), do: lay
   end
+
+  @doc false
+  def live_layouts(book, ctor, env0) when is_list(book) and is_map(ctor) and is_map(env0) do
+    for {_x, lay, :live} <- fields_in(book, ctor, env0, IR.spec_defs(book)), do: lay
+  end
+
+  @doc false
+  def data_param_env(d) when is_map(d) do
+    d
+    |> Map.get(:params, [])
+    |> Enum.reduce(%{}, fn
+      {_q, name, _ty}, acc when is_binary(name) and name != "_" -> Map.put(acc, name, :opaque)
+      _, acc -> acc
+    end)
+  end
+
+  @doc false
+  def owner_param_env(book, %{name: cname}) when is_list(book) and is_binary(cname) do
+    case Enum.find(book, fn
+           %{kind: :data, ctors: cs} -> Enum.any?(cs, &(&1.name == cname))
+           _ -> false
+         end) do
+      nil -> %{}
+      d -> data_param_env(d)
+    end
+  end
+
+  def owner_param_env(_book, _ctor), do: %{}
 
   # -- classification -----------------------------------------------------
 
@@ -203,87 +252,12 @@ defmodule Muro.IR.Rep do
 
   @doc """
   The `Muro.IR` layout of a field or parameter type, as the C emitter
-  stores it. A name that is not a data type is `:opaque`.
+  stores it. Delegates to `Muro.IR.type_layout/4` so layout resolution
+  uses the same capture-avoiding `whnf_spec` normalizer as elaboration.
   """
-  def type_layout(_book, :bytes), do: :slice
-  def type_layout(_book, :slice), do: :slice
-  def type_layout(_book, :string), do: :string
-  def type_layout(_book, :nat), do: :nat
-  def type_layout(_book, :unit), do: :unit
-  def type_layout(_book, :atom), do: {:data, "Atom"}
-  def type_layout(book, {:stream, a}), do: {:stream, type_layout(book, a)}
-
-  def type_layout(book, {:nu, x, {:prod, a, {:var, x}}}),
-    do: {:stream, type_layout(book, a)}
-
-  def type_layout(book, {:var, name}) do
-    if data?(book, name) do
-      {:data, name}
-    else
-      case IR.buf_alias_layout_in(book, {:var, name}) do
-        {:ok, lay} -> lay
-        :none -> :opaque
-      end
-    end
+  def type_layout(book, term, env \\ %{}, all_specs \\ nil) when is_list(book) do
+    IR.type_layout(book, term, env, all_specs)
   end
-
-  def type_layout(book, {:def, name}), do: type_layout(book, {:var, name})
-
-  # `List Nat` stays `{:data, "List"}`. An application keeps its arguments
-  # only when one of them mentions a buffer, so `Box (Buf U32)` is not
-  # the same layout as an uninstantiated `Box`.
-  def type_layout(book, {:app, _, _} = t) do
-    {head, args} = app_spine(t, [])
-
-    case head do
-      {tag, name} when tag in [:var, :def] and is_binary(name) ->
-        if data?(book, name) do
-          arg_lays = Enum.map(args, &type_layout(book, &1))
-
-          if Enum.any?(arg_lays, &Check.contains_buf_lay?(&1, %{book: book})) do
-            {:data, name, arg_lays}
-          else
-            {:data, name}
-          end
-        else
-          case IR.buf_alias_layout_in(book, t) do
-            {:ok, lay} -> lay
-            :none -> :opaque
-          end
-        end
-
-      _ ->
-        case IR.buf_alias_layout_in(book, t) do
-          {:ok, lay} -> lay
-          :none -> :opaque
-        end
-    end
-  end
-
-  def type_layout(book, {:prod, a, b}) do
-    {:pair, type_layout(book, a), type_layout(book, b)}
-  end
-
-  def type_layout(book, {:ann, e, _}), do: type_layout(book, e)
-  def type_layout(_book, :i64), do: :i64
-  def type_layout(_book, {:word, {:ty, :u8}, []}), do: :u8
-  def type_layout(_book, {:word, {:ty, :u32}, []}), do: :u32
-  def type_layout(_book, {:word, {:ty, :u64}, []}), do: :u64
-  def type_layout(_book, {:word, :bool, []}), do: :wbool
-  def type_layout(_book, {:word, {:optk, :u8}, []}), do: {:opt, :u8}
-  def type_layout(_book, {:word, {:optk, :u32}, []}), do: {:opt, :u32}
-  def type_layout(_book, {:word, {:optk, :u64}, []}), do: {:opt, :u64}
-  def type_layout(_book, {:word, {:optk, :i64}, []}), do: {:opt, :i64}
-  def type_layout(book, {:word, :opt, [a]}), do: {:opt, type_layout(book, a)}
-
-  def type_layout(book, {:bufty, _} = t) do
-    case IR.buf_alias_layout_in(book, t) do
-      {:ok, lay} -> lay
-      :none -> :opaque
-    end
-  end
-
-  def type_layout(_book, _), do: :opaque
 
   # -- c:unboxed ------------------------------------------------------------
 
@@ -549,35 +523,19 @@ defmodule Muro.IR.Rep do
 
   # -- helpers --------------------------------------------------------------
 
-  defp unboxed_opt_fields?(book, %{kind: :data, ctors: ctors}) do
-    Enum.any?(ctors, fn ctor -> unboxed_opt_type?(book, ctor.type) end)
+  defp unboxed_opt_fields?(book, %{kind: :data, ctors: ctors} = decl) do
+    all_specs = IR.spec_defs(book)
+    env0 = data_param_env(decl)
+
+    Enum.any?(ctors, fn ctor ->
+      Enum.any?(fields_in(book, ctor, env0, all_specs), fn
+        {_x, lay, :live} -> contains_unboxed_opt?(book, lay)
+        _ -> false
+      end)
+    end)
   end
 
   defp unboxed_opt_fields?(_book, _decl), do: false
-
-  defp unboxed_opt_type?(book, {:pi, q, a, _, b}) do
-    if Muro.Grade.kernel_qty(q) == :erased do
-      unboxed_opt_type?(book, b)
-    else
-      type_is_unboxed_opt?(book, a) or contains_unboxed_opt?(book, type_layout(book, a)) or
-        unboxed_opt_type?(book, b)
-    end
-  end
-
-  defp unboxed_opt_type?(_book, _ty), do: false
-
-  defp type_is_unboxed_opt?(book, {:word, :opt, [a]}) do
-    unboxed_type_name?(book, a) or type_is_unboxed_opt?(book, a)
-  end
-
-  defp type_is_unboxed_opt?(book, {:ann, e, _}), do: type_is_unboxed_opt?(book, e)
-  defp type_is_unboxed_opt?(_book, _ty), do: false
-
-  defp unboxed_type_name?(book, {:def, name}), do: unboxed_decl?(book, name)
-  defp unboxed_type_name?(book, {:var, name}) when is_binary(name), do: unboxed_decl?(book, name)
-  defp unboxed_type_name?(book, {:app, f, _}), do: unboxed_type_name?(book, f)
-  defp unboxed_type_name?(book, {:ann, e, _}), do: unboxed_type_name?(book, e)
-  defp unboxed_type_name?(_book, _ty), do: false
 
   defp unboxed_decl?(book, name) do
     Enum.any?(book, fn
@@ -672,21 +630,19 @@ defmodule Muro.IR.Rep do
 
   defp stream_with_buf?(_, _ctx), do: false
 
-  defp buf_opt_fields?(book, %{kind: :data, ctors: ctors}) do
-    Enum.any?(ctors, fn ctor -> buf_opt_type?(book, ctor.type) end)
+  defp buf_opt_fields?(book, %{kind: :data, ctors: ctors} = decl) do
+    all_specs = IR.spec_defs(book)
+    env0 = data_param_env(decl)
+
+    Enum.any?(ctors, fn ctor ->
+      Enum.any?(fields_in(book, ctor, env0, all_specs), fn
+        {_x, lay, :live} -> contains_buf_opt?(lay)
+        _ -> false
+      end)
+    end)
   end
 
   defp buf_opt_fields?(_book, _), do: false
-
-  defp buf_opt_type?(book, {:pi, q, a, _, b}) do
-    if Muro.Grade.kernel_qty(q) == :erased do
-      buf_opt_type?(book, b)
-    else
-      contains_buf_opt?(type_layout(book, a)) or buf_opt_type?(book, b)
-    end
-  end
-
-  defp buf_opt_type?(_book, _), do: false
 
   defp contains_buf_opt?({:opt, {:buf, _}}), do: true
   defp contains_buf_opt?({:opt, pay}), do: contains_buf_opt?(pay)
@@ -698,7 +654,7 @@ defmodule Muro.IR.Rep do
   defp contains_buf_opt?(_), do: false
 
   defp nullary_ctor?(ctor) do
-    ctor.type |> telescope() |> Enum.all?(fn {q, _, _} -> q == :erased end)
+    ctor.type |> telescope() |> Enum.all?(fn {q, _, _} -> Muro.Grade.kernel_qty(q) == :erased end)
   end
 
   defp telescope(t), do: telescope(t, [])
@@ -712,13 +668,4 @@ defmodule Muro.IR.Rep do
   end
 
   defp find_data(_book, _name), do: nil
-
-  defp app_spine({:app, f, a}, acc), do: app_spine(f, [a | acc])
-  defp app_spine(head, acc), do: {head, acc}
-
-  defp data?(book, name) when is_list(book) do
-    Enum.any?(book, &(Map.get(&1, :kind) == :data and &1.name == name))
-  end
-
-  defp data?(_book, _name), do: false
 end

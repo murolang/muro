@@ -49,15 +49,24 @@ defmodule Muro.EmitF32Test do
     assert {:ok, ^book, []} = Muro.Emit.F32Refuse.prepare(book, :c)
   end
 
-  test "a type-only F32 run keeps the machine refusal" do
+  test "a type-only F32 run emits on C, Rust, and Cortex-M4F, and keeps refusal on non-FPU and other backends" do
     {:ok, loaded} = Muro.Load.file("examples/real_proj.muro")
     book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
     path = "examples/real_proj.muro"
 
-    assert {:error, "c:machine: run hold"} = Muro.Emit.C.prepare(book, "real_proj")
-    assert {:error, "c:machine: run hold"} = Muro.Emit.Rust.render(book, "real_proj")
+    assert {:ok, h, c, _} = Muro.Emit.C.prepare(book, "real_proj")
+    assert h =~ "float hold(float f);"
+    assert c =~ "float hold(float f)"
+    assert {:ok, rs} = Muro.Emit.Rust.render(book, "real_proj")
+    assert rs =~ "pub fn hold(f: f32) -> f32"
+    assert {:ok, asm_m4f} = Muro.Emit.Asm.render(book, "real_proj", cpu: :cortex_m4f)
+    assert asm_m4f =~ ".global hold"
+
+    assert {:error,
+            "asm:scope: run hold: parameter f has layout F32 (target cortex-m0 has no FPU; use --asm-cpu cortex-m4f or cortex-m7)"} =
+             Muro.Emit.Asm.render(book, "real_proj")
+
     assert {:error, "c:machine: run hold"} = Muro.Emit.Zig.render(book, "real_proj")
-    assert {:error, "c:machine: run hold"} = Muro.Emit.Asm.render(book, "real_proj")
 
     assert {:error, "c:machine in hold (F32)"} =
              Muro.Emit.JS.render(book, "real_proj", path: path)
@@ -82,13 +91,15 @@ defmodule Muro.EmitF32Test do
     assert {:error, "c:lambda: run saxpy"} = Muro.Emit.C.prepare(book, "gpu_kernels")
   end
 
-  test "c, rust, and zig name the operator", %{pure: book} do
+  test "gpu lambda F32 book refuses with lambda on c and rust, and names the operator on zig and js",
+       %{pure: book} do
+    assert {:error, "c:lambda: run saxpy"} = Muro.Emit.C.render(book, "pure")
+    assert {:error, "c:lambda: run saxpy"} = Muro.Emit.Rust.render(book, "pure")
+    assert {:error, "c:lambda: run saxpy"} = Muro.Emit.C.outline(book, "pure")
+    assert {:error, "c:lambda: run saxpy"} = Muro.Emit.Rust.outline(book, "pure")
+
     line = "c:machine in saxpy (fadd)"
-    assert {:error, ^line} = Muro.Emit.C.render(book, "pure")
-    assert {:error, ^line} = Muro.Emit.Rust.render(book, "pure")
     assert {:error, ^line} = Muro.Emit.Zig.render(book, "pure")
-    assert {:error, ^line} = Muro.Emit.C.outline(book, "pure")
-    assert {:error, ^line} = Muro.Emit.Rust.outline(book, "pure")
     assert {:error, ^line} = Muro.Emit.Zig.outline(book, "pure")
     assert {:error, ^line} = Muro.Emit.JS.outline(book, "pure")
   end
@@ -105,12 +116,9 @@ defmodule Muro.EmitF32Test do
     assert {:error, "go: machine in saxpy (fadd)"} = Muro.Emit.Go.Pure.outline(book)
   end
 
-  test "assembly omits the run and does not emit a float instruction", %{pure: book} do
-    assert {:ok, src} = Muro.Emit.Asm.render(book, "pure")
-    assert src == "@ asm: machine in saxpy (fadd)\n"
-    refute src =~ "vadd"
-    refute src =~ "vcvt"
-    refute_float(src)
+  test "assembly refuses the unapplied lambda in a gpu kernel book", %{pure: book} do
+    assert {:error, "c:lambda: run saxpy"} = Muro.Emit.Asm.render(book, "pure")
+    assert {:error, "c:lambda: run saxpy"} = Muro.Emit.Asm.render(book, "pure", cpu: :cortex_m4f)
   end
 
   test "elixir omits the run", %{pure: book} do
@@ -127,11 +135,24 @@ defmodule Muro.EmitF32Test do
   end
 
   test "a session in the same file is still emitted", %{mixed: book, mixed_path: path} do
+    # C, Rust, and Cortex-M4F emit both the scalar F32 run and the session.
     assert {:ok, header, source, _sigs} = Muro.Emit.C.prepare(book, "mixed", path: path)
-    assert_kept(header <> source, "/* c:machine in add1 (fadd) */")
+    assert header =~ "float add1(float x);"
+    assert source =~ "muro__sess_ping"
 
     assert {:ok, rust} = Muro.Emit.Rust.render(book, "mixed")
-    assert_kept(rust, "// c:machine in add1 (fadd)")
+    assert rust =~ "pub fn add1(x: f32) -> f32"
+    assert rust =~ "ping"
+
+    assert {:ok, asm_m4f} = Muro.Emit.Asm.render(book, "mixed", cpu: :cortex_m4f)
+    assert asm_m4f =~ ".global add1"
+    assert asm_m4f =~ "muro_sess_ping_init"
+
+    # Cortex-M0 refuses add1 (no FPU); skipping the only run in the book reports nothing to emit.
+    assert {:error, "asm:scope: run add1:" <> _} = Muro.Emit.Asm.render(book, "mixed")
+
+    assert {:error, "asm: nothing to emit"} =
+             Muro.Emit.Asm.render(book, "mixed", skip_unsupported: true)
 
     # Zig emits runs and not sessions. The operator is a comment, and
     # the session does not become an error.
@@ -153,11 +174,6 @@ defmodule Muro.EmitF32Test do
 
     assert {:ok, v} = Muro.Emit.V.render(book, path, [])
     assert_kept(v, "// v: machine in add1 (fadd)")
-
-    assert {:ok, asm} = Muro.Emit.Asm.render(book, "mixed")
-    assert_kept(asm, "@ asm: machine in add1 (fadd)")
-    refute asm =~ "vadd"
-    refute asm =~ "vcvt"
   end
 
   test "elixir still returns a module when a session is present", %{mixed: book} do
@@ -245,15 +261,27 @@ defmodule Muro.EmitF32Test do
     refute Muro.Emit.F32Refuse.carry?(book)
     assert Muro.Emit.F32Refuse.any_carried?(book)
 
-    # Assembly emits the kept run and the session after both comments.
-    assert {:ok, asm} = Muro.Emit.Asm.render(book, "entry")
-    assert asm =~ "@ asm: machine in add1 (fadd)\n@ asm: machine in widen (fadd)\n"
+    # C, Rust, and Cortex-M4F emit both scalar F32 runs alongside keepme and ping.
+    assert {:ok, {h, _c}} = Muro.Emit.C.render(book, "entry")
+    assert h =~ "float add1(float x);"
+    assert h =~ "float widen(float x);"
+    assert {:ok, rs} = Muro.Emit.Rust.render(book, "entry")
+    assert rs =~ "pub fn add1(x: f32) -> f32"
+    assert rs =~ "pub fn widen(x: f32) -> f32"
+    assert {:ok, asm_m4f} = Muro.Emit.Asm.render(book, "entry", cpu: :cortex_m4f)
+    assert asm_m4f =~ ".global add1"
+    assert asm_m4f =~ ".global widen"
+    assert asm_m4f =~ ".global keepme"
+    assert asm_m4f =~ "muro_sess_ping_init"
+
+    # Cortex-M0 with skip_unsupported skips the F32 runs and emits keepme and the session.
+    assert {:ok, asm} = Muro.Emit.Asm.render(book, "entry", skip_unsupported: true)
+    assert asm =~ "@ skipped: widen:"
+    assert asm =~ "@ skipped: add1:"
     assert asm =~ ".global keepme"
     assert asm =~ "muro_sess_ping_init"
 
     # The backends that refuse an uncarried run name the imported one.
-    assert {:error, "c:machine in widen (fadd)"} = Muro.Emit.C.render(book, "entry")
-    assert {:error, "c:machine in widen (fadd)"} = Muro.Emit.Rust.render(book, "entry")
     assert {:error, "c:machine in widen (fadd)"} = Muro.Emit.Zig.render(book, "entry")
     assert {:error, "c:machine in widen (fadd)"} = Muro.Emit.JS.render(book, "entry", path: path)
     assert {:error, "go: machine in widen (fadd)"} = Muro.Emit.Go.render(book, path, [])
@@ -293,9 +321,12 @@ defmodule Muro.EmitF32Test do
     refute Muro.Emit.F32Refuse.carry?(book)
     assert Muro.Emit.F32Refuse.any_carried?(book)
 
-    # Assembly would emit the kept caller, so it is refused by the caller.
+    # F32Refuse keeps its asm caller refusal; Cortex-M0 refuses with asm:scope (no FPU),
+    # while Cortex-M4F emits the scalar caller.
     assert {:error, "asm: machine in caller (fadd)"} = Muro.Emit.F32Refuse.prepare(book, :asm)
-    assert {:error, "asm: machine in caller (fadd)"} = Muro.Emit.Asm.render(book, "entry")
+    assert {:error, "asm:scope: run add1:" <> _} = Muro.Emit.Asm.render(book, "entry")
+    assert {:ok, asm_m4f} = Muro.Emit.Asm.render(book, "entry", cpu: :cortex_m4f)
+    assert asm_m4f =~ ".global caller"
 
     # Elixir names the caller too.
     assert {:error, "c:machine in caller (fadd)"} = Muro.emit_file(path, MuroF32PartialCaller)
@@ -323,7 +354,9 @@ defmodule Muro.EmitF32Test do
     assert Muro.Emit.F32Refuse.carry?(book)
     assert {:error, "c:machine in use (fadd)"} = Muro.Emit.F32Refuse.prepare(book, :c)
     assert {:error, "c:machine in use (fadd)"} = Muro.emit_file(path, MuroF32Use)
-    assert {:error, "asm: machine in use (fadd)"} = Muro.Emit.Asm.render(book, "call")
+    assert {:error, "asm:scope: run add1:" <> _} = Muro.Emit.Asm.render(book, "call")
+    assert {:ok, asm_m4f} = Muro.Emit.Asm.render(book, "call", cpu: :cortex_m4f)
+    assert asm_m4f =~ ".global use"
 
     src = Muro.Emit.emit_module(MuroF32Use, book)
     assert src =~ "# c:machine in use (fadd)"
@@ -351,8 +384,9 @@ defmodule Muro.EmitF32Test do
     assert {:error, "c:machine in add1 (fadd)"} = Muro.Emit.F32Refuse.prepare(book, :c)
     assert {:error, "c:machine in use (fadd)"} = Muro.Emit.F32Refuse.prepare(book, :elixir)
 
-    assert {:ok, src} = Muro.Emit.Asm.render(book, "open")
-    assert src == "@ asm: machine in add1 (fadd)\n"
+    assert {:error, "asm:scope: run add1:" <> _} = Muro.Emit.Asm.render(book, "open")
+    assert {:ok, src} = Muro.Emit.Asm.render(book, "open", cpu: :cortex_m4f)
+    assert src =~ ".global use"
   end
 
   test "a missing file is not the same file as another missing file" do

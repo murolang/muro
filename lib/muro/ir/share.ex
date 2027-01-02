@@ -498,6 +498,11 @@ defmodule Muro.IR.Share do
     work(s, ctx) + worst
   end
 
+  defp work({:match, s, _lay, arms}, ctx) when is_list(arms) do
+    worst = arms |> Enum.map(fn {:arm, _, _, tm} -> work(tm, ctx) end) |> Enum.max(fn -> 0 end)
+    work(s, ctx) + worst
+  end
+
   defp work(t, ctx) do
     node_work(t) + Enum.reduce(children(t), 0, &(&2 + work(&1, ctx)))
   end
@@ -540,6 +545,13 @@ defmodule Muro.IR.Share do
   end
 
   defp work_at({:match, s, arms}, ctx) do
+    worst =
+      arms |> Enum.map(fn {:arm, _, _, tm} -> work_at(tm, ctx) end) |> Enum.max(fn -> 0 end)
+
+    work_at(s, ctx) + worst
+  end
+
+  defp work_at({:match, s, _lay, arms}, ctx) when is_list(arms) do
     worst =
       arms |> Enum.map(fn {:arm, _, _, tm} -> work_at(tm, ctx) end) |> Enum.max(fn -> 0 end)
 
@@ -870,10 +882,26 @@ defmodule Muro.IR.Share do
   defp binder_counts(t, acc) do
     own =
       case t do
-        {:let, x, _, _, _, _} -> [x]
-        {:letp, a, b, _, _} -> [a, b]
-        {:match, _, arms} -> Enum.flat_map(arms, fn {:arm, _, ns, _} -> ns end)
-        _ -> []
+        {:let, x, _, _, _, _} ->
+          [x]
+
+        {:letp, a, b, _, _} ->
+          [a, b]
+
+        {:match, _, arms} ->
+          Enum.flat_map(arms, fn {:arm, _, ns, _} -> ns end)
+
+        {:match, _, _, arms} when is_list(arms) ->
+          Enum.flat_map(arms, fn {:arm, _, ns, _} -> ns end)
+
+        {:lam, name, _, _, _} when is_binary(name) ->
+          [name]
+
+        {:with_buf, _, _, _, bname, _, _} when is_binary(bname) ->
+          [bname]
+
+        _ ->
+          []
       end
 
     acc = Enum.reduce(own, acc, fn x, a -> Map.update(a, x, 1, &(&1 + 1)) end)
@@ -937,6 +965,18 @@ defmodule Muro.IR.Share do
      Enum.map(arms, fn {:arm, c, names, tm} ->
        {:arm, c, names, selective(tm, Map.drop(lays, names), want, ctx, seen)}
      end)}
+  end
+
+  defp selective({:match, scrut, lay, arms}, lays, want, ctx, seen)
+       when is_list(arms) and not is_list(lay) do
+    {:match, selective(scrut, lays, want, ctx, seen), lay,
+     Enum.map(arms, fn {:arm, c, names, tm} ->
+       {:arm, c, names, selective(tm, Map.drop(lays, names), want, ctx, seen)}
+     end)}
+  end
+
+  defp selective({:lam, name, lay, g, body}, lays, want, ctx, seen) when is_binary(name) do
+    {:lam, name, lay, g, selective(body, Map.put(lays, name, lay), want, ctx, seen)}
   end
 
   defp selective(t, lays, want, ctx, seen),
@@ -1333,6 +1373,18 @@ defmodule Muro.IR.Share do
      end)}
   end
 
+  defp propagate({:match, scrut, lay, arms}, lays, ctx)
+       when is_list(arms) and not is_list(lay) do
+    {:match, propagate(scrut, lays, ctx), lay,
+     Enum.map(arms, fn {:arm, c, names, tm} ->
+       {:arm, c, names, propagate(tm, Map.drop(lays, names), ctx)}
+     end)}
+  end
+
+  defp propagate({:lam, name, lay, g, body}, lays, ctx) when is_binary(name) do
+    {:lam, name, lay, g, propagate(body, Map.put(lays, name, lay), ctx)}
+  end
+
   defp propagate(t, lays, ctx), do: map_children(t, &propagate(&1, lays, ctx))
 
   defp rebinds?(t, y), do: MapSet.member?(binders(t), y)
@@ -1356,6 +1408,18 @@ defmodule Muro.IR.Share do
      end)}
   end
 
+  defp subst_var({:match, scrut, lay, arms}, x, y)
+       when is_list(arms) and not is_list(lay) do
+    {:match, subst_var(scrut, x, y), lay,
+     Enum.map(arms, fn {:arm, c, names, tm} = arm ->
+       if x in names, do: arm, else: {:arm, c, names, subst_var(tm, x, y)}
+     end)}
+  end
+
+  defp subst_var({:lam, name, lay, g, body} = t, x, y) when is_binary(name) do
+    if name == x, do: t, else: {:lam, name, lay, g, subst_var(body, x, y)}
+  end
+
   defp subst_var(t, x, y), do: map_children(t, &subst_var(&1, x, y))
 
   # ------------------------------------------------- cost and specialise
@@ -1376,6 +1440,22 @@ defmodule Muro.IR.Share do
 
       {:match, scrut, arms} ->
         pass_match(scrut, arms, lays, facts, want, ctx, seen, inl)
+
+      {:match, scrut, lay, arms} when is_list(arms) and not is_list(lay) ->
+        scrut = pass(scrut, lays, facts, want, ctx, seen, inl)
+
+        arms =
+          Enum.map(arms, fn {:arm, c, names, tm} ->
+            lays2 = Map.drop(lays, names)
+            facts2 = arm_facts(scrut, c, names, facts, lays, :enter)
+            {:arm, c, names, pass(tm, lays2, facts2, want, ctx, seen, inl)}
+          end)
+
+        {:match, scrut, lay, arms}
+
+      {:lam, name, lay, g, body} when is_binary(name) ->
+        {:lam, name, lay, g,
+         pass(body, Map.put(lays, name, lay), scrub(facts, [name]), want, ctx, seen, inl)}
 
       _ ->
         pass_node(t, lays, facts, want, ctx, seen, inl)
@@ -2116,6 +2196,32 @@ defmodule Muro.IR.Share do
     {:match, scrut, arms}
   end
 
+  defp subst_sim({:match, scrut, lay, arms}, map, ctx)
+       when is_list(arms) and not is_list(lay) do
+    scrut = subst_sim(scrut, map, ctx)
+
+    arms =
+      Enum.map(arms, fn {:arm, c, names, tm} ->
+        inner = Enum.reduce(names, map, &Map.delete(&2, &1))
+
+        {names, tm} =
+          Enum.map_reduce(names, tm, fn name, tm ->
+            {name2, tm, _map} = avoid_capture(name, tm, inner, ctx)
+            {name2, tm}
+          end)
+
+        {:arm, c, names, subst_sim(tm, inner, ctx)}
+      end)
+
+    {:match, scrut, lay, arms}
+  end
+
+  defp subst_sim({:lam, name, lay, g, body}, map, ctx) when is_binary(name) do
+    inner = Map.delete(map, name)
+    {name2, body, _map} = avoid_capture(name, body, inner, ctx)
+    {:lam, name2, lay, g, subst_sim(body, inner, ctx)}
+  end
+
   defp subst_sim(tm, map, ctx), do: map_children(tm, &subst_sim(&1, map, ctx))
 
   defp avoid_capture(z, body, map, ctx) do
@@ -2300,6 +2406,10 @@ defmodule Muro.IR.Share do
         [a, b] = kids
         {:seq, a, b}
 
+      {:appv, _, _} ->
+        [f, a] = kids
+        {:appv, f, a}
+
       _ ->
         t
     end
@@ -2332,6 +2442,18 @@ defmodule Muro.IR.Share do
     {:match, share_inside(scrut, ctx),
      Enum.map(arms, fn {:arm, c, names, tm} -> {:arm, c, names, share(tm, ctx)} end)}
   end
+
+  defp share_inside({:match, scrut, lay, arms}, ctx)
+       when is_list(arms) and not is_list(lay) do
+    {:match, share_inside(scrut, ctx), lay,
+     Enum.map(arms, fn {:arm, c, names, tm} -> {:arm, c, names, share(tm, ctx)} end)}
+  end
+
+  defp share_inside({:lam, name, lay, g, body}, ctx) when is_binary(name),
+    do: {:lam, name, lay, g, share(body, ctx)}
+
+  defp share_inside({:with_buf, elem, len, init, bname, g, body}, ctx) when is_binary(bname),
+    do: {:with_buf, elem, share(len, ctx), share(init, ctx), bname, g, share(body, ctx)}
 
   defp share_inside(t, ctx), do: map_children(t, &share_inside(&1, ctx))
 
@@ -2425,6 +2547,29 @@ defmodule Muro.IR.Share do
     MapSet.union(strict(scrut, bound), arms_strict)
   end
 
+  defp strict({:match, scrut, _lay, arms}, bound) when is_list(arms) do
+    per_arm =
+      Enum.map(arms, fn {:arm, _, names, tm} ->
+        strict(tm, MapSet.union(bound, MapSet.new(names)))
+      end)
+
+    arms_strict =
+      case per_arm do
+        [] -> MapSet.new()
+        [s | ss] -> Enum.reduce(ss, s, &MapSet.intersection/2)
+      end
+
+    MapSet.union(strict(scrut, bound), arms_strict)
+  end
+
+  defp strict({:lam, _name, _lay, _g, _body}, _bound), do: MapSet.new()
+
+  defp strict({:with_buf, _, len, init, bname, _, body}, bound) when is_binary(bname) do
+    strict(len, bound)
+    |> MapSet.union(strict(init, bound))
+    |> MapSet.union(strict(body, MapSet.put(bound, bname)))
+  end
+
   defp strict(t, bound) do
     t
     |> children()
@@ -2458,6 +2603,32 @@ defmodule Muro.IR.Share do
          do: arm,
          else: {:arm, c, names, replace(tm, key, v, fv)}
      end)}
+  end
+
+  defp replace({:match, scrut, lay, arms}, key, v, fv)
+       when is_list(arms) and not is_list(lay) do
+    {:match, replace(scrut, key, v, fv), lay,
+     Enum.map(arms, fn {:arm, c, names, tm} = arm ->
+       if Enum.any?(names, &MapSet.member?(fv, &1)),
+         do: arm,
+         else: {:arm, c, names, replace(tm, key, v, fv)}
+     end)}
+  end
+
+  defp replace({:lam, name, lay, g, body} = t, key, v, fv) when is_binary(name) do
+    if MapSet.member?(fv, name),
+      do: t,
+      else: {:lam, name, lay, g, replace(body, key, v, fv)}
+  end
+
+  defp replace({:with_buf, elem, len, init, bname, g, body}, key, v, fv)
+       when is_binary(bname) do
+    len = replace(len, key, v, fv)
+    init = replace(init, key, v, fv)
+
+    if MapSet.member?(fv, bname),
+      do: {:with_buf, elem, len, init, bname, g, body},
+      else: {:with_buf, elem, len, init, bname, g, replace(body, key, v, fv)}
   end
 
   defp replace(t, key, v, fv), do: map_children(t, &replace(&1, key, v, fv))

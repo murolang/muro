@@ -29,7 +29,20 @@ defmodule Muro.Emit.AsmSel do
       when is_list(book) and is_list(funs) and is_map(names) and is_list(opts) do
     reps = Rep.of_book(book)
     heap? = Keyword.get_lazy(opts, :heap?, fn -> AsmProto.needs_heap?(funs, reps) end)
-    ctx = %{reps: reps, names: names, sigs: %{}, faults: %{}, book: book, heap?: heap?}
+    cpu = Keyword.get(opts, :cpu, :cortex_m0)
+    fpu? = Muro.Emit.Asm.fpu?(cpu)
+
+    ctx = %{
+      reps: reps,
+      names: names,
+      sigs: %{},
+      faults: %{},
+      book: book,
+      heap?: heap?,
+      cpu: cpu,
+      fpu?: fpu?
+    }
+
     {ctx, first} = AsmProto.bind_sigs(funs, ctx)
 
     if first do
@@ -257,9 +270,26 @@ defmodule Muro.Emit.AsmSel do
           st = into(body, sig.ret, {:ptr, rp, 0, w}, st)
           push(st, {:ret, [{rp, 0}]})
 
+        sig.hfa_ret != nil and class(sig.ret, st) == :mem ->
+          k = sig.hfa_ret
+          {id, st} = alloc_mem(st, k, 4)
+          st = into(body, sig.ret, {:mem, id, 0, k}, st)
+
+          {fvs, st} =
+            Enum.reduce(0..(k - 1), {[], st}, fn idx, {acc, st} ->
+              {fv, st} = fresh_f(st)
+              {acc ++ [fv], push(st, {:mldr, fv, id, idx})}
+            end)
+
+          push(st, {:ret, Enum.with_index(fvs, fn fv, idx -> {fv, {:sreg, idx}} end)})
+
         stream? ->
           {vs, st} = emit_stream_body(body, st)
           push(st, {:ret, Enum.with_index(vs)})
+
+        class(sig.ret, st) == :s1 ->
+          {[fv], st} = go_sc_as(body, sig.ret, st)
+          push(st, {:ret, [{fv, {:sreg, 0}}]})
 
         true ->
           {vs, st} = go_sc_as(body, sig.ret, st)
@@ -277,6 +307,7 @@ defmodule Muro.Emit.AsmSel do
       env: %{},
       ops: [],
       v: 0,
+      fvars: MapSet.new(),
       mems: [],
       prefix: prefix,
       nlab: 0,
@@ -300,7 +331,7 @@ defmodule Muro.Emit.AsmSel do
       if cls == :mem do
         param_parts(locs, st)
       else
-        {vs, st} = bind_locs(locs, st)
+        {vs, st} = bind_locs(locs, cls == :s1, st)
         {{:sc, vs}, st}
       end
     end)
@@ -314,7 +345,8 @@ defmodule Muro.Emit.AsmSel do
       ops: Enum.reverse(st.ops),
       mems: Enum.reverse(st.mems),
       out_bytes: out,
-      known: known_labels(ctx)
+      known: known_labels(ctx),
+      fvars: st.fvars
     }
 
     {:ok, text} = AsmAlloc.lower(spec)
@@ -332,22 +364,26 @@ defmodule Muro.Emit.AsmSel do
     MapSet.new(Map.values(ctx.names) ++ extra)
   end
 
-  defp bind_locs(locs, st) do
+  defp bind_locs(locs, float?, st) do
     Enum.map_reduce(locs, st, fn loc, st ->
-      {v, st} = fresh(st)
+      case loc do
+        {:sreg, k} ->
+          {v, st} = fresh_f(st)
+          {v, push(st, {:bind, v, {:sreg, k}})}
 
-      src =
-        case loc do
-          {:reg, n} -> {:reg, n}
-          {:stack, off} -> {:in, off}
-        end
+        {:reg, n} ->
+          {v, st} = fresh(st)
+          {v, push(st, {:bind, v, {:reg, n}})}
 
-      {v, push(st, {:bind, v, src})}
+        {:stack, off} ->
+          {v, st} = if float?, do: fresh_f(st), else: fresh(st)
+          {v, push(st, {:bind, v, {:in, off}})}
+      end
     end)
   end
 
-  # Register words are saved before anything clobbers r0-r3. Stack words
-  # stay incoming offsets. An unused word is never loaded.
+  # Register words are saved before anything clobbers r0-r3 or s0-s15.
+  # Stack words stay incoming offsets. An unused word is never loaded.
   defp param_parts(locs, st) do
     {srcs, st} =
       Enum.map_reduce(locs, st, fn loc, st ->
@@ -355,6 +391,10 @@ defmodule Muro.Emit.AsmSel do
           {:reg, n} ->
             {v, st} = fresh(st)
             {{:v, v}, push(st, {:bind, v, {:reg, n}})}
+
+          {:sreg, k} ->
+            {v, st} = fresh_f(st)
+            {{:v, v}, push(st, {:bind, v, {:sreg, k}})}
 
           {:stack, off} ->
             {{:in, off}, st}
@@ -364,21 +404,40 @@ defmodule Muro.Emit.AsmSel do
     {{:parts, srcs}, st}
   end
 
-  defp store_through(st, rs, rp, off) when off <= 124 do
-    push(
-      st,
-      {:op, [], [rs, rp], 0, fn [], [rd, rb], [] -> ["  str r#{rd}, [r#{rb}, ##{off}]"] end}
-    )
-  end
-
   defp store_through(st, rs, rp, off) do
-    push(
-      st,
-      {:op, [], [rs, rp], 1,
-       fn [], [rd, rb], [t] ->
-         AsmAlloc.load32(t, off) ++ ["  adds r#{t}, r#{t}, r#{rb}", "  str r#{rd}, [r#{t}]"]
-       end}
-    )
+    if MapSet.member?(st.fvars, rs) do
+      if off <= 1020 do
+        push(
+          st,
+          {:fop, [], [rs], [], [rp], 0,
+           fn [], [sf], [], [rb], [] -> ["  vstr.32 s#{sf}, [r#{rb}, ##{off}]"] end}
+        )
+      else
+        push(
+          st,
+          {:fop, [], [rs], [], [rp], 1,
+           fn [], [sf], [], [rb], [t] ->
+             AsmAlloc.load32(t, off) ++
+               ["  adds r#{t}, r#{t}, r#{rb}", "  vstr.32 s#{sf}, [r#{t}]"]
+           end}
+        )
+      end
+    else
+      if off <= 124 do
+        push(
+          st,
+          {:op, [], [rs, rp], 0, fn [], [rd, rb], [] -> ["  str r#{rd}, [r#{rb}, ##{off}]"] end}
+        )
+      else
+        push(
+          st,
+          {:op, [], [rs, rp], 1,
+           fn [], [rd, rb], [t] ->
+             AsmAlloc.load32(t, off) ++ ["  adds r#{t}, r#{t}, r#{rb}", "  str r#{rd}, [r#{t}]"]
+           end}
+        )
+      end
+    end
   end
 
   # -- values -------------------------------------------------------------
@@ -449,6 +508,14 @@ defmodule Muro.Emit.AsmSel do
 
     case vs do
       [w0] ->
+        {w0, st} =
+          if MapSet.member?(st.fvars, w0) do
+            {g0, st} = fresh(st)
+            {g0, push(st, {:mov, g0, w0})}
+          else
+            {w0, st}
+          end
+
         {z, st} = imm(0, st)
         {[w0, z], st}
 
@@ -460,12 +527,35 @@ defmodule Muro.Emit.AsmSel do
   defp coerce_sc(vs, :opaque, want_lay, st) do
     AsmProto.slot_ok!(want_lay, st.ctx)
 
-    case words(want_lay, st) do
-      1 ->
+    case shape(want_lay, st) do
+      {1, _, :s1} ->
+        [w0, _w1] = two(vs, "unpack")
+        {vf, st} = fresh_f(st)
+        {[vf], push(st, {:mov, vf, w0})}
+
+      {1, _, _} ->
         [w0, _w1] = two(vs, "unpack")
         {[w0], st}
 
-      2 ->
+      {2, _, _} ->
+        {vs, st}
+    end
+  end
+
+  defp coerce_sc([v] = vs, have_lay, want_lay, st) do
+    want_s? = class(want_lay, st) == :s1
+    have_s? = MapSet.member?(st.fvars, v)
+
+    cond do
+      want_s? and not have_s? ->
+        {vf, st} = fresh_f(st)
+        {[vf], push(st, {:mov, vf, v})}
+
+      not want_s? and have_s? and class(have_lay, st) == :s1 ->
+        {vg, st} = fresh(st)
+        {[vg], push(st, {:mov, vg, v})}
+
+      true ->
         {vs, st}
     end
   end
@@ -476,10 +566,126 @@ defmodule Muro.Emit.AsmSel do
     {val, lay} = lookup!(st, x)
 
     if width(val) == words(lay, st) do
-      materialize_words(val, st)
+      materialize_words_as(val, lay, st)
     else
       raise "asm sel: #{x} is #{inspect(val)}"
     end
+  end
+
+  defp go_sc({:f32, op, _args}, %{ctx: %{fpu?: false} = ctx}) do
+    throw({:scope, AsmScope.f32_op_no_fpu(op, Map.get(ctx, :cpu, :cortex_m0))})
+  end
+
+  defp go_sc({:f32, {:flit, bits}, []}, st) when is_integer(bits) do
+    {vd, st} = fresh_f(st)
+
+    st =
+      push(
+        st,
+        {:fop, [vd], [], [], [], 1,
+         fn [sd], [], [], [], [rt] -> movw_movt(rt, bits) ++ ["  vmov s#{sd}, r#{rt}"] end}
+      )
+
+    {[vd], st}
+  end
+
+  defp go_sc({:f32, :fneg, [a]}, st) do
+    {[fa], st} = go_sc_as(a, :f32, st)
+    {vd, st} = fresh_f(st)
+
+    st =
+      push(
+        st,
+        {:fop, [vd], [fa], [], [], 0,
+         fn [sd], [sa], [], [], [] -> ["  vneg.f32 s#{sd}, s#{sa}"] end}
+      )
+
+    {[vd], st}
+  end
+
+  defp go_sc({:f32, :frsqrt, [a]}, st) do
+    {[fa], st} = go_sc_as(a, :f32, st)
+    {vd, st} = fresh_f(st)
+
+    st =
+      st
+      |> need("muro_f32_rsqrt")
+      |> push({:call, "muro_f32_rsqrt", [{fa, {:sreg, 0}}], [{vd, {:sreg, 0}}]})
+
+    {[vd], st}
+  end
+
+  defp go_sc({:f32, op, [a, b]}, st) when op in [:fadd, :fsub, :fmul, :fdiv] do
+    {[fa], st} = go_sc_as(a, :f32, st)
+    {[fb], st} = go_sc_as(b, :f32, st)
+    {vd, st} = fresh_f(st)
+    {[lok], st} = elabs(st, 1)
+
+    mnem =
+      case op do
+        :fadd -> "vadd.f32"
+        :fsub -> "vsub.f32"
+        :fmul -> "vmul.f32"
+        :fdiv -> "vdiv.f32"
+      end
+
+    st =
+      push(
+        st,
+        {:fop, [vd], [fa, fb], [], [], 1,
+         fn [sd], [sa, sb], [], [], [rt] ->
+           [
+             "  #{mnem} s#{sd}, s#{sa}, s#{sb}",
+             "  vcmp.f32 s#{sd}, s#{sd}",
+             "  vmrs APSR_nzcv, FPSCR",
+             "  bvc #{lok}",
+             "  movw r#{rt}, #0",
+             "  movt r#{rt}, #0x7fc0",
+             "  vmov s#{sd}, r#{rt}",
+             "#{lok}:"
+           ]
+         end}
+      )
+
+    {[vd], st}
+  end
+
+  defp go_sc({:f32, op, [a, b]}, st) when op in [:fmin, :fmax] do
+    helper = if op == :fmin, do: "muro_f32_min", else: "muro_f32_max"
+    {[fa], st} = go_sc_as(a, :f32, st)
+    {[fb], st} = go_sc_as(b, :f32, st)
+    {vd, st} = fresh_f(st)
+
+    st =
+      st
+      |> need(helper)
+      |> push({:call, helper, [{fa, {:sreg, 0}}, {fb, {:sreg, 1}}], [{vd, {:sreg, 0}}]})
+
+    {[vd], st}
+  end
+
+  defp go_sc({:f32, op, [a, b]}, st) when op in [:flt, :fle] do
+    cc = if op == :flt, do: "mi", else: "ls"
+    {[fa], st} = go_sc_as(a, :f32, st)
+    {[fb], st} = go_sc_as(b, :f32, st)
+    {vd, st} = fresh(st)
+
+    st =
+      push(
+        st,
+        {:fop, [], [fa, fb], [vd], [], 0,
+         fn [], [sa, sb], [rd], [], [] ->
+           [
+             "  movs r#{rd}, #0",
+             "  vcmp.f32 s#{sa}, s#{sb}",
+             "  vmrs APSR_nzcv, FPSCR",
+             "  it #{cc}",
+             "  mov#{cc} r#{rd}, #1"
+           ]
+         end}
+      )
+
+    {[vd], st}
   end
 
   defp go_sc({:wrd, _, bool, []}, st) when bool in [true, false] do
@@ -647,6 +853,14 @@ defmodule Muro.Emit.AsmSel do
         {tag, st} = imm(1, st)
         {[tag, v], st}
 
+      :s1 ->
+        {vs, st} = go_sc_as(t, play, st)
+        [vf] = one_list(vs, "wsome")
+        {v, st} = fresh(st)
+        st = push(st, {:mov, v, vf})
+        {tag, st} = imm(1, st)
+        {[tag, v], st}
+
       _ ->
         throw({:scope, "wsome payload is not a one-word value"})
     end
@@ -671,7 +885,7 @@ defmodule Muro.Emit.AsmSel do
         [arg] = args
 
         case shape({:data, data}, st) do
-          {1, 4, :r1} ->
+          {1, 4, cls} when cls in [:r1, :s1] ->
             {[{_f, flay, 0}], 1, 4} = AsmProto.struct_of(data, st.ctx)
             go_sc_as(arg, flay, st)
 
@@ -717,9 +931,11 @@ defmodule Muro.Emit.AsmSel do
 
   defp go_sc({:call, f, args}, st) do
     sig = sig!(st, f)
-    if sig.hidden, do: throw({:scope, "call of #{f} returns a memory value"})
-    w = words(sig.ret, st)
-    {rets, st} = fresh_n(w, st)
+
+    if sig.hidden or (sig.hfa_ret != nil and class(sig.ret, st) == :mem),
+      do: throw({:scope, "call of #{f} returns a memory value"})
+
+    {rets, st} = fresh_for_lay(sig.ret, st)
     {vals, st} = eval_params(args, sig.params, st)
     {rets, emit_call_vals(f, vals, nil, rets, st)}
   end
@@ -1144,7 +1360,7 @@ defmodule Muro.Emit.AsmSel do
 
     st =
       if a != b and AsmProto.uses_var?(body, a) do
-        {avs, st} = materialize_words({:ptr, ptr_v, 0, words(la, st)}, st)
+        {avs, st} = materialize_words_as({:ptr, ptr_v, 0, words(la, st)}, la, st)
         bind(st, a, {:sc, avs}, la)
       else
         st
@@ -1152,7 +1368,7 @@ defmodule Muro.Emit.AsmSel do
 
     st =
       if AsmProto.uses_var?(body, b) do
-        {bvs, st} = materialize_words({:ptr, ptr_v, 2, words(lb, st)}, st)
+        {bvs, st} = materialize_words_as({:ptr, ptr_v, 2, words(lb, st)}, lb, st)
         bind(st, b, {:sc, bvs}, lb)
       else
         st
@@ -1237,9 +1453,21 @@ defmodule Muro.Emit.AsmSel do
 
   defp into0({:call, f, args}, _lay, dest, st) do
     sig = sig!(st, f)
-    unless sig.hidden, do: throw({:scope, "call of #{f} returns a register value"})
-    {vals, st} = eval_params(args, sig.params, st)
-    emit_call_vals(f, vals, dest, [], st)
+
+    cond do
+      sig.hidden ->
+        {vals, st} = eval_params(args, sig.params, st)
+        emit_call_vals(f, vals, dest, [], st)
+
+      sig.hfa_ret != nil and class(sig.ret, st) == :mem ->
+        {vals, st} = eval_params(args, sig.params, st)
+        {rets, st} = fresh_f_n(sig.hfa_ret, st)
+        st = emit_call_vals(f, vals, nil, rets, st)
+        store_words_at(rets, dest, 0, st)
+
+      true ->
+        throw({:scope, "call of #{f} returns a register value"})
+    end
   end
 
   defp into0({:let, x, lay, _g, val, {:var, x}}, rlay, dest, st) do
@@ -1460,7 +1688,7 @@ defmodule Muro.Emit.AsmSel do
 
     pairs = Enum.zip(words, locs)
 
-    # Register words first, at most four of them, then one stack word
+    # Register words first (r0-r3 and s0-s15), then one stack word
     # at a time. Each stack temporary dies at its store, before the call
     # writes the return buffer.
     {reg_args, st} =
@@ -1468,6 +1696,10 @@ defmodule Muro.Emit.AsmSel do
         {src, {:reg, n}}, st ->
           {v, st} = source_virtual(src, st)
           {{v, {:reg, n}}, st}
+
+        {src, {:sreg, k}}, st ->
+          {v, st} = source_virtual_f(src, st)
+          {{v, {:sreg, k}}, st}
 
         {_src, {:stack, _off}}, st ->
           {nil, st}
@@ -1479,7 +1711,7 @@ defmodule Muro.Emit.AsmSel do
           {v, st} = source_virtual(src, st)
           push(st, {:sout, v, off})
 
-        {_src, {:reg, _n}}, st ->
+        {_src, {tag, _n}}, st when tag in [:reg, :sreg] ->
           st
       end)
 
@@ -1502,7 +1734,8 @@ defmodule Muro.Emit.AsmSel do
         {args, st}
       end
 
-    ret_pairs = Enum.with_index(rets, fn v, i -> {v, {:reg, i}} end)
+    ret_tag = if sig.hfa_ret != nil, do: :sreg, else: :reg
+    ret_pairs = Enum.with_index(rets, fn v, i -> {v, {ret_tag, i}} end)
     push(st, {:call, fname, args, ret_pairs})
   end
 
@@ -1563,7 +1796,7 @@ defmodule Muro.Emit.AsmSel do
       else
         {zvs, st} = go_sc_as(z, lay, st)
         if length(zvs) != aw, do: raise("asm sel: fold acc")
-        {acc, st} = fresh_n(aw, st)
+        {acc, st} = fresh_for_lay(lay, st)
         {acc, copy_to(acc, zvs, st)}
       end
 
@@ -1589,10 +1822,17 @@ defmodule Muro.Emit.AsmSel do
         [{:sc, [byte]}, {:sc, [p, n]}] ++ if(cls == :mem, do: [dest], else: [{:sc, acc}])
 
     st =
-      if cls == :mem do
-        emit_call_vals(step, arg_vals, dest, [], st)
-      else
-        emit_call_vals(step, arg_vals, nil, acc, st)
+      cond do
+        sig.hidden ->
+          emit_call_vals(step, arg_vals, dest, [], st)
+
+        sig.hfa_ret != nil and cls == :mem ->
+          {rets, st} = fresh_f_n(sig.hfa_ret, st)
+          st = emit_call_vals(step, arg_vals, nil, rets, st)
+          store_words_at(rets, dest, 0, st)
+
+        true ->
+          emit_call_vals(step, arg_vals, nil, acc, st)
       end
 
     st = push(st, {:br, :al, lloop})
@@ -1633,7 +1873,17 @@ defmodule Muro.Emit.AsmSel do
           {2, _, :r2} ->
             {vs, st} = go_sc_as(s, olay, st)
             [tag, payload] = two(vs, "opt")
-            st = bind_wsome(st, arms, {:sc, [payload]}, opt_payload(olay))
+            play = opt_payload(olay)
+
+            {pval, st} =
+              if class(play, st) == :s1 do
+                {fv, st} = fresh_f(st)
+                {{:sc, [fv]}, push(st, {:mov, fv, payload})}
+              else
+                {{:sc, [payload]}, st}
+              end
+
+            st = bind_wsome(st, arms, pval, play)
             dispatch(tag, arms, &opt_index/1, mode, st)
 
           {4, 8, :mem} ->
@@ -1756,7 +2006,7 @@ defmodule Muro.Emit.AsmSel do
         if class(flay, st) == :mem do
           bind(st, b, {:ptr, ptr_v, foff, fw}, flay)
         else
-          {vs, st} = materialize_words({:ptr, ptr_v, foff, fw}, st)
+          {vs, st} = materialize_words_as({:ptr, ptr_v, foff, fw}, flay, st)
           bind(st, b, {:sc, vs}, flay)
         end
       else
@@ -1871,8 +2121,7 @@ defmodule Muro.Emit.AsmSel do
   end
 
   defp phi_of({:sc, lay}, st) do
-    w = words(lay, st)
-    {phi, st} = fresh_n(w, st)
+    {phi, st} = fresh_for_lay(lay, st)
     {st, phi}
   end
 
@@ -2141,6 +2390,60 @@ defmodule Muro.Emit.AsmSel do
     end)
   end
 
+  defp materialize_words_as(val, lay, st) do
+    if class(lay, st) == :s1 do
+      [src] = word_sources(val)
+      {fv, st} = source_virtual_f(src, st)
+      {[fv], st}
+    else
+      materialize_words(val, st)
+    end
+  end
+
+  defp source_virtual_f({:v, v}, st) do
+    if MapSet.member?(st.fvars, v) do
+      {v, st}
+    else
+      {fv, st} = fresh_f(st)
+      {fv, push(st, {:mov, fv, v})}
+    end
+  end
+
+  defp source_virtual_f({:in, off}, st) do
+    {fv, st} = fresh_f(st)
+    {fv, push(st, {:bind, fv, {:in, off}})}
+  end
+
+  defp source_virtual_f({:mem, id, word}, st) do
+    {fv, st} = fresh_f(st)
+    {fv, push(st, {:mldr, fv, id, word})}
+  end
+
+  defp source_virtual_f({:ptr, rp, word}, st) do
+    {fv, st} = fresh_f(st)
+    off = 4 * word
+
+    st =
+      if off <= 1020 do
+        push(
+          st,
+          {:fop, [fv], [], [], [rp], 0,
+           fn [sd], [], [], [rb], [] -> ["  vldr.32 s#{sd}, [r#{rb}, ##{off}]"] end}
+        )
+      else
+        push(
+          st,
+          {:fop, [fv], [], [], [rp], 1,
+           fn [sd], [], [], [rb], [t] ->
+             AsmAlloc.load32(t, off) ++
+               ["  adds r#{t}, r#{t}, r#{rb}", "  vldr.32 s#{sd}, [r#{t}]"]
+           end}
+        )
+      end
+
+    {fv, st}
+  end
+
   defp source_virtual({:v, v}, st), do: {v, st}
 
   defp source_virtual({:in, off}, st) do
@@ -2229,6 +2532,9 @@ defmodule Muro.Emit.AsmSel do
   defp lay_of({:wrd, k, op, _}, _st)
        when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
        do: k
+
+  defp lay_of({:f32, op, _}, _st) when op in [:flt, :fle], do: :wbool
+  defp lay_of({:f32, _, _}, _st), do: :f32
 
   defp lay_of({:con, d, _c, _}, _st), do: {:data, d}
 
@@ -2390,14 +2696,38 @@ defmodule Muro.Emit.AsmSel do
       do: raise("asm sel: copy width #{length(dsts)} != #{length(srcs)}")
 
     Enum.reduce(Enum.zip(dsts, srcs), st, fn {d, s}, st ->
-      push(
-        st,
-        {:op, [d], [s], 0,
-         fn [rd], [rs], [] ->
-           if rd == rs, do: [], else: [AsmAlloc.mov_rr(rd, rs)]
-         end}
-      )
+      if MapSet.member?(st.fvars, d) or MapSet.member?(st.fvars, s) do
+        push(st, {:mov, d, s})
+      else
+        push(
+          st,
+          {:op, [d], [s], 0,
+           fn [rd], [rs], [] ->
+             if rd == rs, do: [], else: [AsmAlloc.mov_rr(rd, rs)]
+           end}
+        )
+      end
     end)
+  end
+
+  defp movw_movt(rt, bits) do
+    u = bits &&& 0xFFFFFFFF
+    lo = u &&& 0xFFFF
+    hi = u >>> 16 &&& 0xFFFF
+
+    cond do
+      u == 0 ->
+        ["  movs r#{rt}, #0"]
+
+      hi == 0 ->
+        ["  movw r#{rt}, #0x#{Integer.to_string(lo, 16)}"]
+
+      true ->
+        [
+          "  movw r#{rt}, #0x#{Integer.to_string(lo, 16)}",
+          "  movt r#{rt}, #0x#{Integer.to_string(hi, 16)}"
+        ]
+    end
   end
 
   defp copy_fresh(vs, st) do
@@ -2435,6 +2765,26 @@ defmodule Muro.Emit.AsmSel do
   end
 
   defp fresh(st), do: {st.v, %{st | v: st.v + 1}}
+
+  defp fresh_f(st), do: {st.v, %{st | v: st.v + 1, fvars: MapSet.put(st.fvars, st.v)}}
+
+  defp fresh_f_n(0, st), do: {[], st}
+
+  defp fresh_f_n(n, st) when n > 0 do
+    Enum.reduce(1..n, {[], st}, fn _, {vs, st} ->
+      {v, st} = fresh_f(st)
+      {vs ++ [v], st}
+    end)
+  end
+
+  defp fresh_for_lay(lay, st) do
+    if class(lay, st) == :s1 do
+      {v, st} = fresh_f(st)
+      {[v], st}
+    else
+      fresh_n(words(lay, st), st)
+    end
+  end
 
   defp fresh_n(0, st), do: {[], st}
 

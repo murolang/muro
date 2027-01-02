@@ -798,6 +798,41 @@ defmodule Muro.IR.Check do
     {[{:live, counts}], []}
   end
 
+  defp check_tm({:f32, {:flit, bits}, []}, _env, fun, _ctx) do
+    if is_integer(bits) and bits >= 0 and bits < 0x1_0000_0000 do
+      {[{:live, %{}}], []}
+    else
+      {[{:live, %{}}], ["#{fun.name}: invalid f32 literal #{inspect(bits)}"]}
+    end
+  end
+
+  defp check_tm({:f32, op, [a]}, env, fun, ctx) when op in [:fneg, :frsqrt] do
+    {ps, es} = check_tm(a, env, fun, ctx)
+    err = layout_agree(fun, "f32 #{op} operand", infer(a, env, ctx), :f32)
+    {ps, es ++ err}
+  end
+
+  defp check_tm({:f32, op, [a, b]}, env, fun, ctx)
+       when op in [:fadd, :fsub, :fmul, :fdiv, :fmin, :fmax, :flt, :fle] do
+    {ps, es} = check_seq([a, b], env, fun, ctx)
+
+    err =
+      layout_agree(fun, "f32 #{op} left operand", infer(a, env, ctx), :f32) ++
+        layout_agree(fun, "f32 #{op} right operand", infer(b, env, ctx), :f32)
+
+    {ps, es ++ err}
+  end
+
+  defp check_tm({:f32, op, args}, env, fun, ctx) do
+    {ps, es} = check_seq(if(is_list(args), do: args, else: []), env, fun, ctx)
+
+    {ps,
+     es ++
+       [
+         "#{fun.name}: invalid f32 op #{inspect(op)} with arity #{if is_list(args), do: length(args), else: -1}"
+       ]}
+  end
+
   defp check_tm(:abort, _env, _fun, _ctx), do: {[{:dead, %{}}], []}
 
   defp check_tm(t, env, fun, ctx) when is_tuple(t) do
@@ -1432,10 +1467,7 @@ defmodule Muro.IR.Check do
         app_type_lay(book, app, name, args, bound)
 
       _ ->
-        case IR.buf_alias_layout_in(book, app, bound_spec_env(bound)) do
-          {:ok, lay} -> lay
-          :none -> :unknown
-        end
+        norm_check_type_lay(book, app, bound_spec_env(bound))
     end
   end
 
@@ -1452,15 +1484,16 @@ defmodule Muro.IR.Check do
 
   defp type_lay(book, {:const, name}, _bound), do: data_name_lay(book, name)
   defp type_lay(book, name, _bound) when is_binary(name), do: data_name_lay(book, name)
+
+  defp type_lay(book, t, bound) when is_list(book) and is_tuple(t),
+    do: norm_check_type_lay(book, t, bound_spec_env(bound))
+
   defp type_lay(_, _, _), do: :unknown
 
   defp app_type_lay(book, app, name, args, bound) do
     case find_data(book, name) do
       nil ->
-        case IR.buf_alias_layout_in(book, app, bound_spec_env(bound)) do
-          {:ok, lay} -> lay
-          :none -> :unknown
-        end
+        norm_check_type_lay(book, app, bound_spec_env(bound))
 
       _ ->
         arg_lays = Enum.map(args, &type_lay(book, &1, bound))
@@ -1476,15 +1509,21 @@ defmodule Muro.IR.Check do
   defp data_or_buf_lay(book, term, name, bound) do
     case find_data(book, name) do
       nil ->
-        case IR.buf_alias_layout_in(book, term, bound_spec_env(bound)) do
-          {:ok, lay} -> lay
-          :none -> :unknown
-        end
+        norm_check_type_lay(book, term, bound_spec_env(bound))
 
       _ ->
         {:data, name}
     end
   end
+
+  defp norm_check_type_lay(book, term, spec_env) when is_list(book) do
+    case IR.type_layout(book, term, spec_env, nil) do
+      :opaque -> :unknown
+      lay -> lay
+    end
+  end
+
+  defp norm_check_type_lay(_book, _term, _spec_env), do: :unknown
 
   defp data_name_lay(book, name) do
     case find_data(book, name) do
@@ -1618,6 +1657,10 @@ defmodule Muro.IR.Check do
       name when is_binary(name) ->
         ast_named_is_data?(book, name, args, bound, seen)
 
+      {:lam, _, _, _, _} when is_list(book) and args != [] ->
+        lay = IR.type_layout(book, ty, bound_spec_env(bound), nil, closures: true)
+        data_lay?(lay, %{book: book}, seen)
+
       _ ->
         false
     end
@@ -1634,16 +1677,23 @@ defmodule Muro.IR.Check do
   defp ast_named_is_data?(book, name, args, bound, seen) do
     case find_data(book, name) do
       nil ->
-        if args == [] and not MapSet.member?(seen, {:alias, name}) do
-          case find_spec_def(book, name) do
-            %{body: body} when body != nil ->
-              ast_is_data?(book, body, MapSet.new(), MapSet.put(seen, {:alias, name}))
+        cond do
+          args == [] and not MapSet.member?(seen, {:alias, name}) ->
+            case find_spec_def(book, name) do
+              %{body: body} when body != nil ->
+                ast_is_data?(book, body, MapSet.new(), MapSet.put(seen, {:alias, name}))
 
-            _ ->
-              false
-          end
-        else
-          false
+              _ ->
+                false
+            end
+
+          is_list(book) and args != [] and find_spec_def(book, name) != nil ->
+            full_ty = Enum.reduce(args, {:var, name}, fn a, f -> {:app, f, a} end)
+            lay = IR.type_layout(book, full_ty, bound_spec_env(bound), nil, closures: true)
+            data_lay?(lay, %{book: book}, seen)
+
+          true ->
+            false
         end
 
       d ->
@@ -2300,13 +2350,28 @@ defmodule Muro.IR.Check do
                   named_ty_is_data?(body, %{}, ctx, MapSet.put(seen, {:alias, name}))
                 end
 
+              %{body: _} when is_list(ctx.book) ->
+                if MapSet.member?(seen, {:alias, name}) do
+                  false
+                else
+                  lay =
+                    IR.type_layout(ctx.book, t, lay_spec_env(p_env), nil, closures: true)
+
+                  data_lay?(lay, ctx, MapSet.put(seen, {:alias, name}))
+                end
+
               _ ->
                 false
             end
         end
 
       _ ->
-        false
+        if is_list(ctx.book) do
+          lay = IR.type_layout(ctx.book, t, lay_spec_env(p_env), nil, closures: true)
+          data_lay?(lay, ctx, seen)
+        else
+          false
+        end
     end
   end
 
@@ -2432,12 +2497,26 @@ defmodule Muro.IR.Check do
                 end
 
               _ ->
-                false
+                if is_list(ctx.book) do
+                  case IR.buf_alias_layout_in(ctx.book, t, lay_spec_env(p_env)) do
+                    {:ok, lay} -> contains_buf_lay?(lay, ctx, seen)
+                    :none -> false
+                  end
+                else
+                  false
+                end
             end
         end
 
       _ ->
-        false
+        if is_list(ctx.book) do
+          case IR.buf_alias_layout_in(ctx.book, t, lay_spec_env(p_env)) do
+            {:ok, lay} -> contains_buf_lay?(lay, ctx, seen)
+            :none -> false
+          end
+        else
+          false
+        end
     end
   end
 

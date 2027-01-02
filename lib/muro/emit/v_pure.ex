@@ -408,7 +408,7 @@ defmodule Muro.Emit.V.Pure do
 
   defp lay_of(book, {:var, name} = t, params) do
     case Enum.find_index(params, &(&1 == name)) do
-      nil -> Rep.type_layout(book, t)
+      nil -> IR.type_layout(book, t, %{}, nil, refuse_f32: true)
       i -> {:tparam, i}
     end
   end
@@ -422,7 +422,7 @@ defmodule Muro.Emit.V.Pure do
       {tag, name} when tag in [:var, :def] ->
         case Enum.find(book, &(Map.get(&1, :kind) == :data and &1.name == name)) do
           nil ->
-            Rep.type_layout(book, t)
+            IR.type_layout(book, t, %{}, nil, refuse_f32: true)
 
           d ->
             n_params = length(type_param_names(d))
@@ -435,7 +435,7 @@ defmodule Muro.Emit.V.Pure do
         end
 
       _ ->
-        Rep.type_layout(book, t)
+        IR.type_layout(book, t, %{}, nil, refuse_f32: true)
     end
   end
 
@@ -445,7 +445,7 @@ defmodule Muro.Emit.V.Pure do
   defp lay_of(book, {:word, :opt, [a]}, params), do: {:opt, lay_of(book, a, params)}
   defp lay_of(book, {:stream, a}, params), do: {:stream, lay_of(book, a, params)}
   defp lay_of(book, {:ann, e, _}, params), do: lay_of(book, e, params)
-  defp lay_of(book, other, _params), do: Rep.type_layout(book, other)
+  defp lay_of(book, other, _params), do: IR.type_layout(book, other, %{}, nil, refuse_f32: true)
 
   defp spine({:app, f, a}, acc), do: spine(f, [a | acc])
   defp spine(head, acc), do: {head, acc}
@@ -3358,6 +3358,7 @@ defmodule Muro.Emit.V.Pure do
   defp typ(:u32, st), do: {"u32", st}
   defp typ(:u64, st), do: {"u64", st}
   defp typ(:i64, st), do: {"i64", st}
+  defp typ(:f32, st), do: typ(:opaque, st)
   defp typ(:wbool, st), do: {"bool", st}
   defp typ(:slice, st), do: {"[]u8", st}
   defp typ(:string, st), do: {"string", st}

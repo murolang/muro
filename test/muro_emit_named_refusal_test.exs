@@ -30,18 +30,26 @@ defmodule Muro.EmitNamedRefusalTest do
     assert {:error, "c:unsupported in late"} = Muro.Emit.JS.render(book, "order")
   end
 
-  test "a type-only F32 run is c:machine and names that run" do
+  test "a type-only F32 run emits on C, Rust, and Cortex-M4F, and names hold on non-FPU and refusing backends" do
     book =
       book!("""
       def hold : run Π (f : F32) → F32 :=
         λ (f : F32) → f
       """)
 
+    assert {:ok, h, _c, _} = Muro.Emit.C.prepare(book, "hold")
+    assert h =~ "float hold(float f);"
+    assert {:ok, rs} = Muro.Emit.Rust.render(book, "hold")
+    assert rs =~ "pub fn hold(f: f32) -> f32"
+    assert {:ok, asm_m4f} = Muro.Emit.Asm.render(book, "hold", cpu: :cortex_m4f)
+    assert asm_m4f =~ ".global hold"
+
+    assert {:error,
+            "asm:scope: run hold: parameter f has layout F32 (target cortex-m0 has no FPU; use --asm-cpu cortex-m4f or cortex-m7)"} =
+             Muro.Emit.Asm.render(book, "hold")
+
     line = "c:machine: run hold"
-    assert {:error, ^line} = Muro.Emit.C.prepare(book, "hold")
-    assert {:error, ^line} = Muro.Emit.Rust.render(book, "hold")
     assert {:error, ^line} = Muro.Emit.Zig.render(book, "hold")
-    assert {:error, ^line} = Muro.Emit.Asm.render(book, "hold")
     assert {:error, "c:machine in hold (F32)"} = Muro.Emit.JS.render(book, "hold")
   end
 
