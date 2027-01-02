@@ -42,6 +42,13 @@ defmodule Muro.IRDiff do
   @ref_fuel 4_000
   @eval_fuel 100_000
   @ref_ms 15_000
+  # Hard per-evaluation BEAM heap limit (640 MiB on 64-bit). Bounds memory
+  # per reference evaluation by construction while leaving headroom above
+  # `lib/muro/std/wide.muro` `i128DivQ40` case 1 (~260 MiB live heap,
+  # ~480 MiB copying-GC spike; tracked in issue #677) and keeping 3 concurrent
+  # default corpus workers below 1.9 GiB. Exceeding it raises by default
+  # (`on_heap_limit: :raise`) and is never confused with a wall-clock timeout.
+  @ref_max_heap_bytes 640 * 1024 * 1024
 
   # -- a book ----------------------------------------------------------------
 
@@ -98,6 +105,10 @@ defmodule Muro.IRDiff do
              book: emit,
              db: db,
              atoms: Ast.atoms(emit),
+             ctor_table: Ref.ctor_table(emit),
+             defs_by_name: index_defs(emit),
+             datas_by_name: index_datas(emit),
+             aliases_by_name: index_aliases(emit),
              plain: plain,
              shared: plain && Share.funs(plain),
              closures: closures,
@@ -122,6 +133,10 @@ defmodule Muro.IRDiff do
       book: emit,
       db: db,
       atoms: Ast.atoms(emit),
+      ctor_table: Ref.ctor_table(emit),
+      defs_by_name: index_defs(emit),
+      datas_by_name: index_datas(emit),
+      aliases_by_name: index_aliases(emit),
       plain: plain,
       shared: Share.funs(plain),
       closures: closures,
@@ -147,7 +162,76 @@ defmodule Muro.IRDiff do
         Map.put(ctx, k, funs && Anf.funs(funs, opts))
       end)
 
-    Map.put(ctx, :loop, ctx.shared && Loop.funs(ctx.shared, book: ctx.book))
+    ctx = Map.put(ctx, :loop, ctx.shared && Loop.funs(ctx.shared, book: ctx.book))
+
+    compiled =
+      Map.new(image_keys(), fn k ->
+        funs = Map.get(ctx, k)
+        {k, funs && Eval.compile(funs)}
+      end)
+
+    ctx
+    |> Map.put(:compiled, compiled)
+    |> Map.put(:fn_runs_by_key, index_fn_runs(ctx.book, ctx.closures))
+  end
+
+  defp index_defs(book) do
+    Enum.reduce(book, %{}, fn d, acc ->
+      if Map.get(d, :kind, :def) not in [:data, :relay, :repr] and Map.get(d, :mode) == :run and
+           Map.has_key?(d, :type) and is_binary(Map.get(d, :name)) do
+        Map.put_new(acc, d.name, d)
+      else
+        acc
+      end
+    end)
+  end
+
+  defp index_datas(book) do
+    Enum.reduce(book, %{}, fn d, acc ->
+      if Map.get(d, :kind) == :data and is_binary(Map.get(d, :name)),
+        do: Map.put_new(acc, d.name, d),
+        else: acc
+    end)
+  end
+
+  defp index_aliases(book) do
+    Enum.reduce(book, %{}, fn d, acc ->
+      if Map.get(d, :kind, :def) == :def and is_binary(Map.get(d, :name)) do
+        if Map.has_key?(acc, d.name) do
+          acc
+        else
+          val =
+            case d do
+              %{type: ty, body: body} -> if returns_type?(ty), do: body, else: nil
+              _ -> nil
+            end
+
+          Map.put(acc, d.name, val)
+        end
+      else
+        acc
+      end
+    end)
+  end
+
+  defp index_fn_runs(_book, nil), do: %{}
+
+  defp index_fn_runs(book, closures) do
+    clos_names =
+      MapSet.new(for f <- closures, not Map.get(f, :generated, false), do: f.name)
+
+    Enum.reduce(book, %{}, fn d, acc ->
+      if Map.get(d, :mode) == :run and Map.get(d, :kind, :def) != :data and
+           Map.has_key?(d, :type) and MapSet.member?(clos_names, d.name) do
+        case fn_key(d.type) do
+          nil -> acc
+          key -> Map.update(acc, key, [d], &[d | &1])
+        end
+      else
+        acc
+      end
+    end)
+    |> Map.new(fn {k, ds} -> {k, Enum.reverse(ds)} end)
   end
 
   def reach_map(emit) do
@@ -157,27 +241,44 @@ defmodule Muro.IRDiff do
 
   defp image(emit, opts) do
     runs = for d <- emit, run?(d), do: d.name
-    reach = reach_map(emit)
 
-    {ok, refused} =
-      Enum.reduce(runs, {[], %{}}, fn r, {ok, refused} ->
-        keep = closure([r], reach, MapSet.new())
+    if runs == [] do
+      {nil, %{}}
+    else
+      case IR.elaborate(emit, opts) do
+        {:ok, funs} ->
+          {funs, %{}}
 
-        case IR.elaborate(restrict(emit, keep), opts) do
-          {:ok, _} -> {[r | ok], refused}
-          {:error, reason} -> {ok, Map.put(refused, r, reason)}
-        end
-      end)
+        {:error, _} ->
+          reach = reach_map(emit)
 
-    keep = closure(ok, reach, MapSet.new())
+          {ok, refused, _known_ok} =
+            runs
+            |> Enum.reverse()
+            |> Enum.reduce({[], %{}, MapSet.new()}, fn r, {ok, refused, known_ok} ->
+              if MapSet.member?(known_ok, r) do
+                {[r | ok], refused, known_ok}
+              else
+                keep = closure([r], reach, MapSet.new())
 
-    case ok do
-      [] ->
-        {nil, refused}
+                case IR.elaborate(restrict(emit, keep), opts) do
+                  {:ok, _} -> {[r | ok], refused, MapSet.union(known_ok, keep)}
+                  {:error, reason} -> {ok, Map.put(refused, r, reason), known_ok}
+                end
+              end
+            end)
 
-      _ ->
-        {:ok, funs} = IR.elaborate(restrict(emit, keep), opts)
-        {funs, refused}
+          keep = closure(ok, reach, MapSet.new())
+
+          case ok do
+            [] ->
+              {nil, refused}
+
+            _ ->
+              {:ok, funs} = IR.elaborate(restrict(emit, keep), opts)
+              {funs, refused}
+          end
+      end
     end
   end
 
@@ -223,7 +324,7 @@ defmodule Muro.IRDiff do
   `{:agree, input}`, `{:skip, reason}`, or `{:mismatch, detail}`.
   """
   def check_run(ctx, name, count) do
-    case find_def(ctx.book, name) do
+    case find_def_in(ctx, name) do
       nil ->
         [{:skip, :no_def}]
 
@@ -241,6 +342,9 @@ defmodule Muro.IRDiff do
         cases
     end
   end
+
+  defp find_def_in(%{defs_by_name: defs}, name), do: Map.get(defs, name)
+  defp find_def_in(ctx, name), do: find_def(ctx.book, name)
 
   @doc """
   Compare `name` on every combination of the edge values of its live
@@ -309,19 +413,29 @@ defmodule Muro.IRDiff do
     terms = Enum.map(args, &elem(&1, 0))
     vals = for {_t, v} <- args, v != :gone, do: v
     ast = Enum.reduce(terms, {:def, name}, &{:app, &2, &1})
+    compiled = Map.get(ctx, :compiled)
+    nvals = length(vals)
 
     images =
-      image_keys()
-      |> Enum.map(&{&1, Map.get(ctx, &1)})
-      |> Enum.reject(fn {_k, funs} -> funs == nil end)
-      |> Enum.filter(fn {_k, funs} ->
-        Enum.any?(funs, &(&1.name == name and arity_ok?(&1, vals)))
-      end)
+      for k <- image_keys(),
+          prog = compiled_for(ctx, compiled, k),
+          prog != nil,
+          match?({:ok, fun} when length(fun.params) == nvals, Map.fetch(prog.calls, name)),
+          do: {k, prog}
 
     fuel = Map.get(ctx, :eval_fuel, @eval_fuel)
-    got = for {k, funs} <- images, do: {k, observe(funs, name, vals, fuel)}
+    got = for {k, prog} <- images, do: {k, observe(prog, name, vals, fuel)}
 
-    verdict(name, vals, got, fn -> reference(ctx, ast) end)
+    verdict(name, vals, got, fn -> reference(ctx, ast, label: "#{ctx.path} #{name}") end)
+  end
+
+  defp compiled_for(_ctx, compiled, k) when is_map(compiled), do: Map.get(compiled, k)
+
+  defp compiled_for(ctx, nil, k) do
+    case Map.get(ctx, k) do
+      nil -> nil
+      funs -> Eval.compile(funs)
+    end
   end
 
   @doc """
@@ -380,17 +494,184 @@ defmodule Muro.IRDiff do
   defp erase_closures(t) when is_list(t), do: Enum.map(t, &erase_closures/1)
   defp erase_closures(t), do: t
 
-  defp arity_ok?(fun, vals), do: length(fun.params) == length(vals)
+  @doc """
+  Default hard heap limit (in BEAM words) for each reference evaluation
+  process, corresponding to `@ref_max_heap_bytes` (640 MiB).
+  """
+  def default_ref_max_heap_words do
+    div(@ref_max_heap_bytes, :erlang.system_info(:wordsize))
+  end
+
+  @doc """
+  Run `fun.()` in a dedicated short-lived process with a hard BEAM
+  `:max_heap_size` cap and a wall-clock `timeout_ms`.
+
+  - Normal return: returns whatever `fun.()` returns after the worker exits.
+  - Wall-clock timeout: kills the worker, waits for its termination so its
+    memory is reclaimed before returning, and returns `{:skip, :ref_timeout}`.
+    Only an actual timeout produces `:ref_timeout`.
+  - Unexpected exception, throw, or exit inside `fun.()`: re-raised in the
+    caller with the original kind, reason, and stacktrace so crashes fail
+    loudly.
+  - Hard heap-limit kill (`max_heap_size` exceeded before timeout): never
+    confused with `:ref_timeout`. By default (`on_heap_limit: :raise`),
+    raises a `RuntimeError` (naming `:label` when supplied) so memory blowups
+    fail loudly. Callers that explicitly opt in (`on_heap_limit: :skip`)
+    receive `{:skip, :ref_heap_limit}`.
+  - Caller termination: linked through a short-lived exit-trapping guard so
+    killing the caller kills the worker immediately and leaves no orphan.
+  """
+  def eval_bounded(fun, opts \\ []) when is_function(fun, 0) do
+    timeout_ms = Keyword.get(opts, :timeout_ms, @ref_ms)
+    max_heap_words = Keyword.get(opts, :max_heap_words, default_ref_max_heap_words())
+    on_heap_limit = Keyword.get(opts, :on_heap_limit, :raise)
+    label = Keyword.get(opts, :label)
+    parent = self()
+    tag = make_ref()
+
+    {guard, mref} =
+      :erlang.spawn_opt(
+        fn -> run_bounded_guard(parent, tag, fun, timeout_ms, max_heap_words) end,
+        [:link, :monitor]
+      )
+
+    outcome =
+      receive do
+        {^tag, outcome} ->
+          Process.unlink(guard)
+
+          receive do
+            {:DOWN, ^mref, :process, ^guard, _} -> :ok
+          end
+
+          flush_exit(guard)
+          outcome
+
+        {:DOWN, ^mref, :process, ^guard, reason} ->
+          Process.unlink(guard)
+          flush_exit(guard)
+          {:down, reason}
+      end
+
+    case outcome do
+      {:ok, result} ->
+        result
+
+      :timeout ->
+        {:skip, :ref_timeout}
+
+      :heap_limit ->
+        case on_heap_limit do
+          :skip ->
+            {:skip, :ref_heap_limit}
+
+          :raise ->
+            mib = div(max_heap_words * :erlang.system_info(:wordsize), 1_048_576)
+            where = if is_binary(label) and label != "", do: " for #{label}", else: ""
+
+            raise "Muro.IRDiff reference evaluation#{where} exceeded max_heap_size " <>
+                    "(#{max_heap_words} words, #{mib} MiB)"
+        end
+
+      {:crash, kind, reason, stacktrace} ->
+        :erlang.raise(kind, reason, stacktrace)
+
+      {:down, reason} ->
+        exit({:ref_eval_crashed, reason})
+    end
+  end
+
+  defp run_bounded_guard(parent, tag, fun, timeout_ms, max_heap_words) do
+    Process.flag(:trap_exit, true)
+
+    receive do
+      {:EXIT, ^parent, _reason} -> exit(:shutdown)
+    after
+      0 -> :ok
+    end
+
+    wtag = make_ref()
+    guard = self()
+
+    {worker, wref} =
+      :erlang.spawn_opt(
+        fn ->
+          try do
+            send(guard, {wtag, {:ok, fun.()}})
+          catch
+            kind, reason ->
+              send(guard, {wtag, {:crash, kind, reason, __STACKTRACE__}})
+          end
+        end,
+        [
+          :link,
+          :monitor,
+          {:max_heap_size, %{size: max_heap_words, kill: true, error_logger: false}}
+        ]
+      )
+
+    receive do
+      {^wtag, outcome} ->
+        receive do
+          {:DOWN, ^wref, :process, ^worker, _} -> :ok
+        end
+
+        flush_exit(worker)
+        send(parent, {tag, outcome})
+
+      {:EXIT, ^parent, _reason} ->
+        kill_and_wait(worker, wref)
+        exit(:shutdown)
+
+      {:DOWN, ^wref, :process, ^worker, :killed} ->
+        flush_exit(worker)
+        send(parent, {tag, :heap_limit})
+
+      {:DOWN, ^wref, :process, ^worker, reason} ->
+        flush_exit(worker)
+        send(parent, {tag, {:down, reason}})
+    after
+      timeout_ms ->
+        kill_and_wait(worker, wref)
+        send(parent, {tag, :timeout})
+    end
+  end
+
+  defp kill_and_wait(worker, wref) do
+    Process.exit(worker, :kill)
+
+    receive do
+      {:DOWN, ^wref, :process, ^worker, _} -> :ok
+    end
+
+    flush_exit(worker)
+  end
+
+  defp flush_exit(pid) do
+    receive do
+      {:EXIT, ^pid, _} -> :ok
+    after
+      0 -> :ok
+    end
+  end
 
   # The first-order value, or the first heads of a stream.
-  def reference(ctx, ast) do
-    ref_ctx = %{db: ctx.db, book: ctx.book, ref_fuel: Map.get(ctx, :ref_fuel, @ref_fuel)}
-    task = Task.async(fn -> reference_now(ref_ctx, ast) end)
+  def reference(ctx, ast, opts \\ []) do
+    ref_fuel = Map.get(ctx, :ref_fuel, @ref_fuel)
+    ref_ms = Map.get(ctx, :ref_ms, @ref_ms)
+    max_heap_words = Map.get(ctx, :ref_max_heap_words, default_ref_max_heap_words())
+    on_heap_limit = Map.get(ctx, :on_heap_limit, :raise)
+    label = Keyword.get(opts, :label) || Map.get(ctx, :path)
+    ctor_table = Map.get(ctx, :ctor_table) || Ref.ctor_table(ctx.book)
+    ref_ctx = %{db: ctx.db, ctor_table: ctor_table, ref_fuel: ref_fuel}
 
-    case Task.yield(task, @ref_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, r} -> r
-      _ -> {:skip, :ref_timeout}
-    end
+    eval_bounded(
+      fn -> reference_now(ref_ctx, ast) end,
+      timeout_ms: ref_ms,
+      max_heap_words: max_heap_words,
+      on_heap_limit: on_heap_limit,
+      label: label
+    )
   end
 
   defp reference_now(ctx, ast) do
@@ -403,7 +684,9 @@ defmodule Muro.IRDiff do
   end
 
   defp ref_value(ctx, nf) do
-    case Ref.of_normal(ctx.book, nf) do
+    tbl = Map.get(ctx, :ctor_table) || ctx.book
+
+    case Ref.of_normal(tbl, nf) do
       {:ok, v} -> {:ok, v}
       {:error, {:not_value, _}} -> {:skip, ref_shape(nf)}
     end
@@ -509,7 +792,8 @@ defmodule Muro.IRDiff do
   end
 
   defp to_term!(ctx, v) do
-    {:ok, t} = Ref.to_term(ctx.book, v, :rfl)
+    tbl = Map.get(ctx, :ctor_table) || ctx.book
+    {:ok, t} = Ref.to_term(tbl, v, :rfl)
     t
   end
 
@@ -578,7 +862,7 @@ defmodule Muro.IRDiff do
 
     case head do
       {tag, name} when tag in [:var, :def] ->
-        case {find_data(ctx.book, name), find_alias(ctx.book, name)} do
+        case {find_data_in(ctx, name), find_alias_in(ctx, name)} do
           {nil, nil} -> {{:nat, rem(i, 4)}, st}
           {nil, body} -> gen(ctx, beta(body, args), d, i, st)
           {data, _} -> gen_data(ctx, data, args, d, i, st)
@@ -586,6 +870,19 @@ defmodule Muro.IRDiff do
 
       _ ->
         throw({:no_gen, shape(t), st})
+    end
+  end
+
+  defp find_data_in(%{datas_by_name: datas}, name), do: Map.get(datas, name)
+  defp find_data_in(ctx, name), do: find_data(ctx.book, name)
+
+  defp find_alias_in(%{aliases_by_name: aliases}, name), do: Map.get(aliases, name)
+  defp find_alias_in(ctx, name), do: find_alias(ctx.book, name)
+
+  defp fn_runs(%{fn_runs_by_key: by_key}, t) do
+    case fn_key(t) do
+      nil -> []
+      key -> Map.get(by_key, key, [])
     end
   end
 

@@ -198,15 +198,39 @@ defmodule Muro.Emit.Asm do
       if proto? do
         ctx = proto_ctx(book, funs, probe_names(funs, []))
 
-        for fun <- funs,
-            {:error, msg} <- [proto_status(fun, mode, ctx)],
-            do: msg
+        if explain? do
+          for fun <- funs,
+              {:error, msg} <- [proto_status(fun, mode, ctx)],
+              do: msg
+        else
+          case Enum.find_value(funs, fn fun ->
+                 case proto_status(fun, mode, ctx) do
+                   {:error, msg} -> msg
+                   _ -> nil
+                 end
+               end) do
+            nil -> []
+            msg -> [msg]
+          end
+        end
       else
         names = names_of(book, funs)
 
-        for fun <- funs,
-            {:error, msg} <- [nat_status(fun, mode, names)],
-            do: msg
+        if explain? do
+          for fun <- funs,
+              {:error, msg} <- [nat_status(fun, mode, names)],
+              do: msg
+        else
+          case Enum.find_value(funs, fn fun ->
+                 case nat_status(fun, mode, names) do
+                   {:error, msg} -> msg
+                   _ -> nil
+                 end
+               end) do
+            nil -> []
+            msg -> [msg]
+          end
+        end
       end
 
     case msgs do

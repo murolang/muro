@@ -2,25 +2,25 @@
 title: Library
 slug: library
 order: 16
-summary: The ordinary library, imported as std:. Bool, excluded middle, formally proved Cl(3,0) Clifford algebra, branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and walled set-quotients, a proved priority queue, computable Cauchy reals and dyadic/real quotients, classical reals with completeness and an erased bridge, a binary successor, and unsigned word arithmetic.
+summary: The ordinary library, imported as std:. Bool, excluded middle, formally proved Cl(3,0) Clifford algebra, branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and walled set-quotients, a proved priority queue, computable Cauchy reals and dyadic/real quotients, classical reals with completeness and an erased bridge, a binary successor, multi-limb wide fixed-width integers, and unsigned word arithmetic.
 ---
 
 # Library
 
-In brief: sixteen ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
+In brief: seventeen ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
 
 ```
 import "std:list.muro"
 ```
 
-The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `clifford.muro`, `ct.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `path.muro`, `pq.muro`, `real-class.muro`, `real-comp.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
+The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `clifford.muro`, `ct.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `path.muro`, `pq.muro`, `real-class.muro`, `real-comp.muro`, `suc_bin.muro`, `wide.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
 
 ```
 unknown standard library book "nope.muro"
-available books: bool.muro, classical.muro, clifford.muro, ct.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, path.muro, pq.muro, real-class.muro, real-comp.muro, suc_bin.muro, word.muro
+available books: bool.muro, classical.muro, clifford.muro, ct.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, path.muro, pq.muro, real-class.muro, real-comp.muro, suc_bin.muro, wide.muro, word.muro
 ```
 
-`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `ct.muro` imports nothing. `clifford.muro` imports `bool.muro`, `le.muro`, and `path.muro`, `pq.muro` imports `list.muro` and `ord.muro`, `real-comp.muro` imports `le.muro` and `path.muro`, `real-class.muro` imports `classical.muro` and `real-comp.muro`, `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
+`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `ct.muro` and `wide.muro` import nothing. `clifford.muro` imports `bool.muro`, `le.muro`, and `path.muro`, `pq.muro` imports `list.muro` and `ord.muro`, `real-comp.muro` imports `le.muro` and `path.muro`, `real-class.muro` imports `classical.muro` and `real-comp.muro`, `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
 
 The id of a loaded book is `std:list.muro`, not a path on disk. An error inside a library book is reported at that id. `mix muro.gen` hashes an imported library book as `std/<file>`. The prelude is not in that hash. The version pin covers the checker, the emitter, the prelude, and this library. Changing a library book changes the hash of every book that imports it.
 
@@ -125,6 +125,16 @@ A binary successor beside inductive `Nat`. It imports `list.muro`. Machine integ
 Evidence: `sucBits-id`, `sucBin-step`, `fromBits-toBits`, `sucBin-corresp` (`fromBits (sucBin (toBits n)) ≡ suc n`), `suc-11` (the bits of 11 step to the bits of 12), `bits11-nat`, and `suc-11-nat`.
 
 Check on disk with `mix muro.check lib/muro/std/suc_bin.muro`. Import it with `import "std:suc_bin.muro"`.
+
+## wide.muro
+
+Exact multi-limb fixed-width unsigned and two's-complement signed integer arithmetic built from `U32` limbs, designed so the reference evaluator, Elixir, C, Rust, Zig, Go, and `--backend wgsl` agree bit for bit without arbitrary-precision `Nat` heap allocation or native 64-bit GPU integer support. It imports nothing. Every `run` is first-order and total, with zero axioms and zero holes.
+
+The unboxed datatypes are `U64Limbs` (2 `U32` limbs), `U128` (4 `U32` limbs, little-endian `w0..w3`), `U128Carry`, `U128DivRes`, `U256` (8 `U32` limbs), `I128` (4 `U32` limbs in two's complement), and `I128DivRes`. Operations include exact carry/borrow (`addCarry32`, `subBorrow32`), full 32x32->64 and 64x64->128 products (`mul32Wide`, `u64MulFull`), 128-bit addition, subtraction, negation, bitwise operations, 5-stage barrel shifts (`u128Shl`, `u128Shr`, `u128Shl40`, `u128Shr40`), full 128x128->256 multiplication (`u128MulFull`), exact 15-bit hardware-division `u128DivRem` (bounded tail loop of at most 11 chunks with zero backtracking), signed `I128` comparisons, truncation-toward-zero division (`i128DivRem`, `i128Div`, `i128Rem`), and exact Q40 fixed-point helpers (`u128MulShr40`, `u128DivShl40`, `i128MulQ40`, `i128DivQ40`).
+
+Closed `evidence` equations in `wide.muro` check 32x32->64 and 64x64->128 products (`mul32Wide-max-eq`, `u64MulFull-eq`), 128-bit carry and borrow propagation (`u128Add-carry-eq`, `u128Sub-borrow-eq`), 128-bit unsigned division and remainder (`u128DivRem-exact-eq`), Q40 multiplication and division examples (`i128MulQ40-unit-eq`, `i128DivQ40-half-eq`), signed division truncation toward zero (`i128Div-trunc-neg-eq`), and signed arithmetic right shift (`i128Shr-neg-eq`). Full 128x128->256 products, Q40 boundary values past `2^64` and `2^88`, and leading-zero edge cases are checked in ExUnit and live GPU tests (`test/muro_wide_gpu_test.exs`).
+
+Check on disk with `mix muro.check lib/muro/std/wide.muro`. Import it with `import "std:wide.muro"`. See [GPU](gpu.md).
 
 ## word.muro
 

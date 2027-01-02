@@ -36,7 +36,10 @@ defmodule Muro.Synth.Numeric.Host do
   @doc false
   def numeric_book?(book) when is_list(book) do
     names = MapSet.new(book, &Map.get(&1, :name))
-    box_numeric_names?(names) or Enum.all?(@q40_core_defs, &MapSet.member?(names, &1))
+
+    box_numeric_names?(names) or
+      Enum.all?(@q40_core_defs, &MapSet.member?(names, &1)) or
+      Muro.Synth.Numeric.GpuRollout.gpu_rollout_book?(book)
   end
 
   defp box_numeric_names?(names) do

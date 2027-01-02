@@ -1,0 +1,27 @@
+-- rl_halfcheetah_gpu.muro: Batched GPU compute kernels (WGSL via std:gpu.muro)
+-- for the MuJoCo-faithful Q40 HalfCheetah-v5 dynamics in rl_halfcheetah_wide.muro.
+--
+-- Exports four WGSL compute kernels (one environment lane per GPU thread):
+--   * batchStepHCW: single discrete env step (5 substeps) on packed action codes
+--   * batchStepContHCW: single continuous env step (5 substeps) on Vec6W torques
+--   * batchRolloutPhaseHCW: full H-step rollout of (start_state, phase_policy)
+--   * batchRolloutFeedbackHCW: full H-step rollout of (start_state, feedback_policy)
+
+import "std:gpu.muro"
+import "rl_halfcheetah_wide.muro"
+
+def batchStepHCW : run Π (-n : Nat) → Π (states : Vec HCStateW n) → Π (codes : Vec U32 n) → Vec HCStepOutW n :=
+  λ (-n : Nat) → λ (states : Vec HCStateW n) → λ (codes : Vec U32 n) →
+    gzip HCStateW U32 HCStepOutW n states (λ (s : HCStateW) → λ (c : U32) → stepDiscreteCodeW s c) codes
+
+def batchStepContHCW : run Π (-n : Nat) → Π (states : Vec HCStateW n) → Π (ctrls : Vec Vec6W n) → Vec HCStepOutW n :=
+  λ (-n : Nat) → λ (states : Vec HCStateW n) → λ (ctrls : Vec Vec6W n) →
+    gzip HCStateW Vec6W HCStepOutW n states (λ (s : HCStateW) → λ (u : Vec6W) → stepContW s u) ctrls
+
+def batchRolloutPhaseHCW : run Π (-n : Nat) → Π (+horizon : Nat) → Π (inputs : Vec PhaseRolloutInW n) → Vec RolloutOutW n :=
+  λ (-n : Nat) → λ (+horizon : Nat) → λ (inputs : Vec PhaseRolloutInW n) →
+    gmap PhaseRolloutInW RolloutOutW n (λ (inp : PhaseRolloutInW) → rolloutPhasePolicyW horizon inp) inputs
+
+def batchRolloutFeedbackHCW : run Π (-n : Nat) → Π (+horizon : Nat) → Π (inputs : Vec FeedbackRolloutInW n) → Vec RolloutOutW n :=
+  λ (-n : Nat) → λ (+horizon : Nat) → λ (inputs : Vec FeedbackRolloutInW n) →
+    gmap FeedbackRolloutInW RolloutOutW n (λ (inp : FeedbackRolloutInW) → rolloutFeedbackPolicyW horizon inp) inputs

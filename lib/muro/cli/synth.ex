@@ -349,6 +349,7 @@ defmodule Muro.CLI.Synth do
       |> put_present(:size, Map.get(result, :size))
       |> put_present(:stop, Map.get(result, :stop))
       |> put_present(:cegar, Map.get(result, :cegar))
+      |> put_present(:gpu_search, Map.get(result, :gpu_search))
 
     JSON.encode!(payload) <> "\n"
   end
@@ -368,6 +369,12 @@ defmodule Muro.CLI.Synth do
 
   defp program_json({:factored, _, _, _} = pol),
     do: Muro.Synth.Numeric.Book.render_policy_comment(pol)
+
+  defp program_json({:hc_phase, _} = pol),
+    do: Muro.Synth.Numeric.GpuRollout.render_program_summary(pol)
+
+  defp program_json({:hc_feedback, _} = pol),
+    do: Muro.Synth.Numeric.GpuRollout.render_program_summary(pol)
 
   defp program_json({:q40_policy, _} = pol),
     do: Muro.Synth.Numeric.HopperCegis.render_policy_comment(pol)

@@ -1,0 +1,163 @@
+-- Synthesized HalfCheetah-v5 Q40 PolicyProg book.
+-- Method: Muro-native GPU-batched CEGIS + CEGAR search over the Muro
+-- WGSL HalfCheetah environment (no outside simulator or RL library in the loop).
+--
+-- Found policy: phase-clock(P=4) [j0: off=0 wid=3 lo=1 hi=-1; j1: off=1 wid=2 lo=1 hi=-1; j2: off=0 wid=3 lo=1 hi=-1; j3: off=0 wid=3 lo=-1 hi=1; j4: off=0 wid=2 lo=-1 hi=1; j5: off=0 wid=2 lo=0 hi=-1]
+-- Search summary: 38209 candidates, 24695440 GPU env steps, 2 CEGAR rounds.
+-- Verified on 20 perturbed starts x 1000 steps (Muro Q40 model):
+--   upright=20/20, mean_return=4425.526, min_return=4276.426, max_abs_pitch=0.411.
+-- Status: policy found by Muro search; global CSH-RL (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) CoindHomo optimality is not yet proved.
+-- Zero axioms, zero holes.
+-- Regenerate with:
+--   mix muro.synth examples/rl_halfcheetah_gpu.muro --on numeric --out examples/rl_halfcheetah_synth_policy.muro
+-- All proofs are erased evidence; only run definitions are emitted.
+
+import "rl_halfcheetah_gpu.muro"
+
+-- ---------------------------------------------------------------------------
+-- 1. Phase-Clock PolicyProg Representation and Evaluator
+-- ---------------------------------------------------------------------------
+
+data JointWaveProg : Type where
+  jointWaveProg :
+    Π (+ off : Nat) → Π (+ wid : Nat) →
+    Π (+ lo : JointTorqueW) → Π (+ hi : JointTorqueW) → JointWaveProg
+
+data PolicyProg : Type where
+  phaseClockProg :
+    Π (+ period : Nat) →
+    Π (+ j0 : JointWaveProg) → Π (+ j1 : JointWaveProg) → Π (+ j2 : JointWaveProg) →
+    Π (+ j3 : JointWaveProg) → Π (+ j4 : JointWaveProg) → Π (+ j5 : JointWaveProg) → PolicyProg
+
+def natLtW : run Π (+ a : Nat) → Π (+ b : Nat) → WBool :=
+  λ (+ a : Nat) →
+    match a motive (λ _ → Π (+ b : Nat) → WBool)
+      | 0 => λ (+ b : Nat) →
+          match b motive (λ _ → WBool) | 0 => wfalse | suc _ => wtrue
+      | suc a1 => λ (+ b : Nat) →
+          match b motive (λ _ → WBool) | 0 => wfalse | suc b1 => natLtW a1 b1
+
+def natSubW : run Π (+ a : Nat) → Π (+ b : Nat) → Nat :=
+  λ (+ a : Nat) →
+    match a motive (λ _ → Π (+ b : Nat) → Nat)
+      | 0 => λ (+ _ : Nat) → 0
+      | suc a1 => λ (+ b : Nat) →
+          match b motive (λ _ → Nat) | 0 => suc a1 | suc b1 => natSubW a1 b1
+
+def evalJointWaveProg : run Π (+ phi : Nat) → Π (+ period : Nat) → Π (+ jw : JointWaveProg) → JointTorqueW :=
+  λ (+ phi : Nat) → λ (+ period : Nat) → λ (+ jw : JointWaveProg) →
+    match jw motive (λ _ → JointTorqueW)
+      | jointWaveProg off wid lo hi =>
+          (λ (+ sum : Nat) →
+          (λ (+ r : Nat) →
+            match (natLtW r wid) motive (λ _ → JointTorqueW)
+              | wtrue => lo
+              | wfalse => hi)
+          (match (natLtW sum period) motive (λ _ → Nat)
+            | wtrue => sum
+            | wfalse => natSubW sum period))
+          (plus phi off)
+
+def evalPolicyPhase : run Π (+ phi : Nat) → Π (+ prog : PolicyProg) → ActionW :=
+  λ (+ phi : Nat) → λ (+ prog : PolicyProg) →
+    match prog motive (λ _ → ActionW)
+      | phaseClockProg period j0 j1 j2 j3 j4 j5 =>
+          mkActW
+            (evalJointWaveProg phi period j0)
+            (evalJointWaveProg phi period j1)
+            (evalJointWaveProg phi period j2)
+            (evalJointWaveProg phi period j3)
+            (evalJointWaveProg phi period j4)
+            (evalJointWaveProg phi period j5)
+
+-- ---------------------------------------------------------------------------
+-- 2. Synthesized HalfCheetah PolicyProg and Packed GPU Policy
+-- ---------------------------------------------------------------------------
+
+def synthPolicyPeriod : run Nat := 4
+
+def synthPolicyProg : run PolicyProg :=
+  phaseClockProg 4
+    (jointWaveProg 0 3 twPos twNeg)
+    (jointWaveProg 1 2 twPos twNeg)
+    (jointWaveProg 0 3 twPos twNeg)
+    (jointWaveProg 0 3 twNeg twPos)
+    (jointWaveProg 0 2 twNeg twPos)
+    (jointWaveProg 0 2 twZero twNeg)
+
+def synthPhasePolicyW : run PhasePolicyW :=
+  phasePolicyW (toU32 4)
+    (toU32 560) (toU32 545) (toU32 560)
+    (toU32 2096) (toU32 2080) (toU32 288)
+
+def evalPolicyAt : run Π (+ phi : U32) → Π (+ s : HCStateW) → U32 :=
+  λ (+ phi : U32) → λ (+ s : HCStateW) →
+    evalPhasePolicyCodeW phi synthPhasePolicyW
+
+def batchSynthRollout : run Π (- n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Vec RolloutOutW n :=
+  λ (- n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) →
+    gmap HCStateW RolloutOutW n
+      (λ (s : HCStateW) →
+        rolloutPhasePolicyW horizon (phaseRolloutInW s synthPhasePolicyW wOne))
+      states
+
+def batchSynthPolicyCode : run Π (- n : Nat) → Π (phis : Vec U32 n) → Vec U32 n :=
+  λ (- n : Nat) → λ (phis : Vec U32 n) →
+    gmap U32 U32 n (λ (phi : U32) → evalPhasePolicyCodeW phi synthPhasePolicyW) phis
+
+-- ---------------------------------------------------------------------------
+-- 3. Checked Structural Agreement Evidence (Zero Axioms, Zero Holes)
+-- ---------------------------------------------------------------------------
+
+def synth-policy-period-eq : evidence {synthPolicyPeriod ≡ 4 : Nat} := refl
+
+def synth-policy-agrees-gpu-all-phases : evidence
+    {actionWToCode (evalPolicyPhase 0 synthPolicyProg) ≡ evalPhasePolicyCodeW (toU32 0) synthPhasePolicyW : U32} ×
+    ({actionWToCode (evalPolicyPhase 1 synthPolicyProg) ≡ evalPhasePolicyCodeW (toU32 1) synthPhasePolicyW : U32} ×
+    ({actionWToCode (evalPolicyPhase 2 synthPolicyProg) ≡ evalPhasePolicyCodeW (toU32 2) synthPhasePolicyW : U32} ×
+    ({actionWToCode (evalPolicyPhase 3 synthPolicyProg) ≡ evalPhasePolicyCodeW (toU32 3) synthPhasePolicyW : U32}))) :=
+  (refl, (refl, (refl, refl)))
+
+def c-vec-suc-eta : evidence Π (- A : Type) → Π (- m : Nat) → Π (xs : Vec A (suc m)) →
+    {xs ≡ vcons m (vhead A m xs) (vtail A m xs) : Vec A (suc m)} :=
+  λ (- A : Type) → λ (- m : Nat) → λ (xs : Vec A (suc m)) →
+    match xs motive (λ (k : Nat) → λ (vs : Vec A k) →
+      (match k motive (λ (q : Nat) → Vec A q → Type)
+        | 0 => λ (_ : Vec A 0) → Unit
+        | suc q => λ (vs1 : Vec A (suc q)) →
+            {vs1 ≡ vcons q (vhead A q vs1) (vtail A q vs1) : Vec A (suc q)}) vs)
+      | vnil => tt
+      | vcons _ _ _ => refl
+
+def c-gmap-lane : evidence Π (- A : Type) → Π (- B : Type) →
+    Π (n : Nat) → Π (i : Fin n) → Π (+ f : A → B) → Π (xs : Vec A n) →
+    {vlookup B n i (gmap A B n f xs) ≡ f (vlookup A n i xs) : B} :=
+  λ (- A : Type) → λ (- B : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+ f : A → B) →
+    match i motive (λ (k : Nat) → λ (j : Fin k) →
+      Π (xs : Vec A k) →
+      {vlookup B k j (gmap A B k f xs) ≡ f (vlookup A k j xs) : B})
+      | fzero m => λ (xs : Vec A (suc m)) →
+          rewrite (c-vec-suc-eta A m xs)
+            motive (λ z → {vhead B m (gmap A B (suc m) f z) ≡ f (vhead A m z) : B}) in
+          refl
+      | fsuc m j => λ (xs : Vec A (suc m)) →
+          rewrite (c-vec-suc-eta A m xs)
+            motive (λ z → {vlookup B m j (vtail B m (gmap A B (suc m) f z)) ≡
+                           f (vlookup A m j (vtail A m z)) : B}) in
+          c-gmap-lane A B m j f (vtail A m xs)
+
+def batch-synth-policy-lane : evidence
+    Π (n : Nat) → Π (phis : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchSynthPolicyCode n phis) ≡
+     evalPhasePolicyCodeW (vlookup U32 n i phis) synthPhasePolicyW : U32} :=
+  λ (n : Nat) → λ (phis : Vec U32 n) → λ (i : Fin n) →
+    c-gmap-lane U32 U32 n i (λ (phi : U32) → evalPhasePolicyCodeW phi synthPhasePolicyW) phis
+
+def batch-synth-rollout-lane : evidence
+    Π (n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Π (i : Fin n) →
+    {vlookup RolloutOutW n i (batchSynthRollout n horizon states) ≡
+     rolloutPhasePolicyW horizon (phaseRolloutInW (vlookup HCStateW n i states) synthPhasePolicyW wOne) : RolloutOutW} :=
+  λ (n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) → λ (i : Fin n) →
+    c-gmap-lane HCStateW RolloutOutW n i
+      (λ (s : HCStateW) → rolloutPhasePolicyW horizon (phaseRolloutInW s synthPhasePolicyW wOne))
+      states

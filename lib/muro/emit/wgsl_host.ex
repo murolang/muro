@@ -73,6 +73,16 @@ defmodule Muro.Emit.WgslHost do
     linear_group(gy, gx) * @wg + lid
   end
 
+  @doc false
+  def checked_arena_words(n, arena_words)
+      when is_integer(n) and n >= 0 and is_integer(arena_words) and arena_words >= 0 do
+    cond do
+      arena_words == 0 -> {:ok, 0}
+      n * arena_words > 4_294_967_295 -> :error
+      true -> {:ok, n * arena_words}
+    end
+  end
+
   def cargo(stem) when is_binary(stem) do
     """
     [package]
@@ -108,6 +118,7 @@ defmodule Muro.Emit.WgslHost do
     pkg = package(stem)
     refused = Enum.filter(ks, &(&1.status == :refused))
     accepted = Enum.filter(ks, &(&1.status == :ok))
+    {structs, struct_names} = assign_host_structs(accepted)
     op = "fn op(a: u32, b: u32) -> u32 {\n    if (b == 0u) { return a; }\n    return b;\n}\n"
     last = Muro.Emit.Wgsl.emit_schedule_for_test(op, "0u")
 
@@ -119,7 +130,10 @@ defmodule Muro.Emit.WgslHost do
       "#[allow(clippy::all, unused, non_snake_case)]\n" <> session,
       runtime(lay),
       f32_helpers(accepted),
-      kernels(accepted),
+      wide_helpers(accepted),
+      host_struct_defs(structs, struct_names),
+      vm_bc_lookup(accepted),
+      kernels(accepted, struct_names),
       last_nonzero(last),
       ""
     ]
@@ -154,7 +168,7 @@ defmodule Muro.Emit.WgslHost do
   end
 
   defp allows do
-    "#![allow(non_snake_case)]\n"
+    "#![allow(non_snake_case, non_camel_case_types, clippy::type_complexity)]\n"
   end
 
   defp refused_comments(ks) do
@@ -191,7 +205,10 @@ defmodule Muro.Emit.WgslHost do
         async fn open_async() -> Option<Self> {
             let instance = wgpu::Instance::default();
             let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions::default())
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..wgpu::RequestAdapterOptions::default()
+                })
                 .await
                 .ok()?;
             let (device, queue) = adapter
@@ -222,6 +239,26 @@ defmodule Muro.Emit.WgslHost do
             out.push_str("backend: ");
             out.push_str(&self.backend);
             out
+        }
+
+        /// Borrow the underlying wgpu device for persistent batched dispatches.
+        pub fn wgpu_device(&self) -> &wgpu::Device {
+            &self.device
+        }
+
+        /// Borrow the underlying wgpu queue for persistent batched dispatches.
+        pub fn wgpu_queue(&self) -> &wgpu::Queue {
+            &self.queue
+        }
+
+        /// Adapter device type name (`Cpu`, `IntegratedGpu`, `DiscreteGpu`, ...).
+        pub fn device_type(&self) -> &str {
+            &self.device_type
+        }
+
+        /// Active graphics/compute backend name (`Vulkan`, `Metal`, `Dx12`, `Gl`, ...).
+        pub fn backend(&self) -> &str {
+            &self.backend
         }
     }
 
@@ -259,6 +296,7 @@ defmodule Muro.Emit.WgslHost do
         shader_add: Option<&'static str>,
         n: u32,
         out_len: u32,
+        arena_words: u32,
         identity: u32,
         scalars: Vec<u32>,
         inputs: Vec<Vec<u32>>,
@@ -270,6 +308,8 @@ defmodule Muro.Emit.WgslHost do
         Input(usize),
         Output,
         Scratch(usize),
+        VmBc,
+        VmStatus,
     }
 
     struct Pass {
@@ -285,6 +325,9 @@ defmodule Muro.Emit.WgslHost do
         output: wgpu::Buffer,
         staging: wgpu::Buffer,
         scratch: Vec<wgpu::Buffer>,
+        vm_bc: Option<wgpu::Buffer>,
+        vm_status: Option<wgpu::Buffer>,
+        vm_status_staging: Option<wgpu::Buffer>,
         pipeline: wgpu::ComputePipeline,
         pipeline_add: Option<wgpu::ComputePipeline>,
         passes: Vec<Pass>,
@@ -315,6 +358,63 @@ defmodule Muro.Emit.WgslHost do
     const MAX_GROUPS: u32 = #{@max_groups};
     const POLL_STEP_MS: u64 = 200;
     const POLL_BUDGET_MS: u64 = 30_000;
+    const VM_STEP_BUDGET_CPU: u32 = 2_000_000;
+    const VM_STEP_BUDGET_GPU: u32 = 131_072;
+
+    fn vm_step_budget(device_type: &str) -> u32 {
+        if let Ok(s) = std::env::var("MURO_VM_STEP_BUDGET") {
+            if let Ok(v) = s.parse::<u32>() {
+                if v > 0 {
+                    return v;
+                }
+            }
+        }
+        if device_type == "Cpu" {
+            VM_STEP_BUDGET_CPU
+        } else {
+            VM_STEP_BUDGET_GPU
+        }
+    }
+
+    fn job_vm_spec(job: &Job, device_type: &str, backend: &str) -> Option<VmSpec> {
+        if !matches!(job.kind, Kind::Element) {
+            return None;
+        }
+        let spec = vm_spec_for_shader(job.shader)?;
+        if spec.vm_bc.is_empty() {
+            return None;
+        }
+        if spec.shader_vm.is_none() {
+            return Some(spec);
+        }
+        if let Ok(s) = std::env::var("MURO_WGSL_USE_VM") {
+            if s == "1" {
+                return Some(spec);
+            }
+            if s == "0" {
+                return None;
+            }
+        }
+        if device_type == "Cpu" || backend == "Gl" {
+            Some(spec)
+        } else {
+            None
+        }
+    }
+
+    fn job_use_vm(job: &Job, device_type: &str, backend: &str) -> bool {
+        job_vm_spec(job, device_type, backend).is_some()
+    }
+
+    fn job_arena_words(job: &Job, device_type: &str, backend: &str) -> u32 {
+        job_vm_spec(job, device_type, backend).map_or(job.arena_words, |s| s.vm_arena_words)
+    }
+
+    fn job_shader(job: &Job, device_type: &str, backend: &str) -> &'static str {
+        job_vm_spec(job, device_type, backend)
+            .and_then(|s| s.shader_vm)
+            .unwrap_or(job.shader)
+    }
 
     fn div_ceil(n: u32) -> u32 {
         let q = n / WORKGROUP;
@@ -374,7 +474,17 @@ defmodule Muro.Emit.WgslHost do
         }
     }
 
-    fn plan(job: &Job) -> (Vec<Pass>, Vec<u32>) {
+    fn checked_arena_words(n: u32, arena_words: u32) -> Result<u64, GpuError> {
+        if arena_words == 0 {
+            return Ok(0);
+        }
+        let total_words = n.checked_mul(arena_words).ok_or(GpuError::Dispatch)?;
+        let total_u64 = u64::from(total_words);
+        total_u64.checked_mul(4).ok_or(GpuError::Dispatch)?;
+        Ok(total_u64)
+    }
+
+    fn plan(job: &Job, device_type: &str, backend: &str) -> (Vec<Pass>, Vec<u64>) {
         match job.kind {
             Kind::Element => {
                 let mut slots = vec![Slot::Uniform(0)];
@@ -382,20 +492,32 @@ defmodule Muro.Emit.WgslHost do
                     slots.push(Slot::Input(i));
                 }
                 slots.push(Slot::Output);
+                let mut sizes = Vec::new();
+                let active_arena = job_arena_words(job, device_type, backend);
+                if active_arena > 0 {
+                    let arena_total_words = checked_arena_words(job.n, active_arena)
+                        .expect("arena word count fits in u32");
+                    slots.push(Slot::Scratch(0));
+                    sizes.push(arena_total_words);
+                }
+                if job_use_vm(job, device_type, backend) {
+                    slots.push(Slot::VmBc);
+                    slots.push(Slot::VmStatus);
+                }
                 let pass = Pass {
                     add: false,
                     n: job.n,
                     groups: div_ceil(job.n),
                     slots,
                 };
-                (vec![pass], Vec::new())
+                (vec![pass], sizes)
             }
             Kind::Reduce => plan_reduce(job.n),
             Kind::Scan => plan_scan(job.n),
         }
     }
 
-    fn plan_reduce(n: u32) -> (Vec<Pass>, Vec<u32>) {
+    fn plan_reduce(n: u32) -> (Vec<Pass>, Vec<u64>) {
         let mut count = n;
         let mut src = Slot::Input(0);
         let mut passes = Vec::new();
@@ -406,7 +528,7 @@ defmodule Muro.Emit.WgslHost do
                 Slot::Output
             } else {
                 let i = sizes.len();
-                sizes.push(groups);
+                sizes.push(u64::from(groups));
                 Slot::Scratch(i)
             };
             let idx = passes.len();
@@ -425,7 +547,7 @@ defmodule Muro.Emit.WgslHost do
         (passes, sizes)
     }
 
-    fn plan_scan(n: u32) -> (Vec<Pass>, Vec<u32>) {
+    fn plan_scan(n: u32) -> (Vec<Pass>, Vec<u64>) {
         let mut passes = Vec::new();
         let mut sizes = Vec::new();
         scan_into(n, Slot::Input(0), Slot::Output, &mut passes, &mut sizes);
@@ -437,11 +559,11 @@ defmodule Muro.Emit.WgslHost do
         src: Slot,
         dst: Slot,
         passes: &mut Vec<Pass>,
-        sizes: &mut Vec<u32>,
+        sizes: &mut Vec<u64>,
     ) {
         let groups = div_ceil(n);
         let sums_at = sizes.len();
-        sizes.push(groups);
+        sizes.push(u64::from(groups));
         let sums = Slot::Scratch(sums_at);
         let idx = passes.len();
         passes.push(Pass {
@@ -452,7 +574,7 @@ defmodule Muro.Emit.WgslHost do
         });
         if groups > 1 {
             let scanned_at = sizes.len();
-            sizes.push(groups);
+            sizes.push(u64::from(groups));
             let scanned = Slot::Scratch(scanned_at);
             scan_into(groups, sums, scanned, passes, sizes);
             let idx = passes.len();
@@ -485,10 +607,14 @@ defmodule Muro.Emit.WgslHost do
         out
     }
 
-    fn buffer(device: &wgpu::Device, label: &str, elems: u32, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    fn buffer(device: &wgpu::Device, label: &str, elems: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let size = elems
+            .max(1)
+            .checked_mul(4)
+            .expect("buffer byte size fits in u64");
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: u64::from(elems.max(1)) * 4,
+            size,
             usage,
             mapped_at_creation: false,
         })
@@ -504,12 +630,14 @@ defmodule Muro.Emit.WgslHost do
         entry: &str,
         kind: Kind,
         slots: usize,
+        has_arena: bool,
+        has_vm: bool,
     ) -> wgpu::ComputePipeline {
         let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..slots)
             .map(|index| wgpu::BindGroupLayoutEntry {
                 binding: u32::try_from(index).expect("binding index"),
                 visibility: wgpu::ShaderStages::COMPUTE,
-                ty: binding_ty(kind, index, slots),
+                ty: binding_ty(kind, index, slots, has_arena, has_vm),
                 count: None,
             })
             .collect();
@@ -536,7 +664,13 @@ defmodule Muro.Emit.WgslHost do
         })
     }
 
-    fn binding_ty(kind: Kind, index: usize, slots: usize) -> wgpu::BindingType {
+    fn binding_ty(
+        kind: Kind,
+        index: usize,
+        slots: usize,
+        has_arena: bool,
+        has_vm: bool,
+    ) -> wgpu::BindingType {
         if index == 0 {
             wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
@@ -544,10 +678,19 @@ defmodule Muro.Emit.WgslHost do
                 min_binding_size: None,
             }
         } else {
-            // Element kernels: every input is read, and the last slot is the output.
+            // Element kernels: inputs are read-only; output, arena, and vm_status are
+            // read_write; vm_bc is read-only.
             // Reduce and both scan shaders: binding 1 is read, and the rest are written.
             let read_only = match kind {
-                Kind::Element => index + 1 != slots,
+                Kind::Element => {
+                    if has_vm {
+                        index + 2 == slots || index + 4 < slots
+                    } else if has_arena {
+                        index + 2 < slots
+                    } else {
+                        index + 1 != slots
+                    }
+                }
                 Kind::Reduce | Kind::Scan => index == 1,
             };
             wgpu::BindingType::Buffer {
@@ -559,33 +702,67 @@ defmodule Muro.Emit.WgslHost do
     }
 
     impl Resources {
-        fn build(device: &wgpu::Device, job: &Job) -> Self {
-            let (passes, sizes) = plan(job);
+        fn build(gpu: &Gpu, job: &Job) -> Self {
+            let device = &gpu.device;
+            let device_type = &gpu.device_type;
+            let backend = &gpu.backend;
+            let (passes, sizes) = plan(job, device_type, backend);
             let storage = wgpu::BufferUsages::STORAGE;
             let inputs = job
                 .inputs
                 .iter()
                 .map(|data| {
-                    let elems = u32::try_from(data.len()).expect("input length fits in u32");
+                    let elems = u64::try_from(data.len()).expect("input length fits in u64");
                     buffer(device, "input", elems, storage | wgpu::BufferUsages::COPY_DST)
                 })
                 .collect();
             let output = buffer(
                 device,
                 "output",
-                job.out_len,
+                u64::from(job.out_len),
                 storage | wgpu::BufferUsages::COPY_SRC,
             );
             let staging = buffer(
                 device,
                 "staging",
-                job.out_len,
+                u64::from(job.out_len),
                 wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             );
             let scratch = sizes
                 .iter()
                 .map(|elems| buffer(device, "scratch", *elems, storage))
                 .collect();
+            let vm_spec = job_vm_spec(job, device_type, backend);
+            let has_vm = vm_spec.is_some();
+            let vm_bc = vm_spec.map(|spec| {
+                let bc_size = u64::try_from(spec.vm_bc.len().max(4)).expect("vm_bc size");
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("vm_bc"),
+                    size: bc_size,
+                    usage: storage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
+            let vm_status = if has_vm {
+                Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("vm_status"),
+                    size: 12,
+                    usage: storage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }))
+            } else {
+                None
+            };
+            let vm_status_staging = if has_vm {
+                Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("vm_status_staging"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }))
+            } else {
+                None
+            };
             let uniforms = passes
                 .iter()
                 .map(|pass| {
@@ -598,21 +775,30 @@ defmodule Muro.Emit.WgslHost do
                     })
                 })
                 .collect();
+            let active_arena = job_arena_words(job, device_type, backend);
+            let has_arena = matches!(job.kind, Kind::Element) && active_arena > 0;
             let (entry, slots) = match job.kind {
-                Kind::Element => ("main", 2 + job.inputs.len()),
+                Kind::Element => (
+                    "main",
+                    2 + job.inputs.len() + usize::from(has_arena) + if has_vm { 2 } else { 0 },
+                ),
                 Kind::Reduce => ("reduce_tile", 3),
                 Kind::Scan => ("scan_tile", 4),
             };
-            let pipe = pipeline(device, job.shader, entry, job.kind, slots);
+            let active_shader = job_shader(job, device_type, backend);
+            let pipe = pipeline(device, active_shader, entry, job.kind, slots, has_arena, has_vm);
             let pipeline_add = job
                 .shader_add
-                .map(|src| pipeline(device, src, "scan_add", Kind::Scan, 3));
+                .map(|src| pipeline(device, src, "scan_add", Kind::Scan, 3, false, false));
             Self {
                 uniforms,
                 inputs,
                 output,
                 staging,
                 scratch,
+                vm_bc,
+                vm_status,
+                vm_status_staging,
                 pipeline: pipe,
                 pipeline_add,
                 passes,
@@ -620,12 +806,25 @@ defmodule Muro.Emit.WgslHost do
         }
     }
 
-    fn upload(queue: &wgpu::Queue, res: &Resources, job: &Job) {
+    fn upload(
+        queue: &wgpu::Queue,
+        res: &Resources,
+        job: &Job,
+        device_type: &str,
+        backend: &str,
+    ) {
         for (buf, data) in res.inputs.iter().zip(job.inputs.iter()) {
             queue.write_buffer(buf, 0, &le_words(data));
         }
         for (buf, pass) in res.uniforms.iter().zip(res.passes.iter()) {
             queue.write_buffer(buf, 0, &uniform_bytes(job, pass.n));
+        }
+        if let (Some(ref bc_buf), Some(spec)) = (&res.vm_bc, job_vm_spec(job, device_type, backend)) {
+            queue.write_buffer(bc_buf, 0, spec.vm_bc);
+        }
+        if let Some(ref st_buf) = res.vm_status {
+            let budget = vm_step_budget(device_type);
+            queue.write_buffer(st_buf, 0, &le_words(&[0, 0, budget]));
         }
     }
 
@@ -635,6 +834,8 @@ defmodule Muro.Emit.WgslHost do
             Slot::Input(i) => &res.inputs[i],
             Slot::Output => &res.output,
             Slot::Scratch(i) => &res.scratch[i],
+            Slot::VmBc => res.vm_bc.as_ref().expect("vm_bc buffer"),
+            Slot::VmStatus => res.vm_status.as_ref().expect("vm_status buffer"),
         }
     }
 
@@ -678,8 +879,12 @@ defmodule Muro.Emit.WgslHost do
             }
             kept.push(bg);
         }
-        let bytes = u64::from(res_out_len(res)) * 4;
-        encoder.copy_buffer_to_buffer(&res.output, 0, &res.staging, 0, bytes);
+        if let (Some(ref st_buf), Some(ref st_stg)) = (&res.vm_status, &res.vm_status_staging) {
+            encoder.copy_buffer_to_buffer(st_buf, 4, st_stg, 0, 4);
+        } else {
+            let bytes = u64::from(res_out_len(res)) * 4;
+            encoder.copy_buffer_to_buffer(&res.output, 0, &res.staging, 0, bytes);
+        }
         let submitted = gpu.queue.submit([encoder.finish()]);
         drop(kept);
         match submitted {
@@ -687,6 +892,38 @@ defmodule Muro.Emit.WgslHost do
             None if gpu.backend == "BrowserWebGpu" => Ok(None),
             None => Err(GpuError::Submit),
         }
+    }
+
+    fn wait_all(
+        gpu: &Gpu,
+        res: &Resources,
+        submission: Option<wgpu::SubmissionIndex>,
+    ) -> Result<(), GpuError> {
+        poll_wait(&gpu.device, submission)?;
+        if let (Some(ref st_buf), Some(ref st_stg)) = (&res.vm_status, &res.vm_status_staging) {
+            let budget = vm_step_budget(&gpu.device_type);
+            loop {
+                let pending = map_read(&gpu.device, st_stg)?[0];
+                if pending == 0 {
+                    break;
+                }
+                gpu.queue.write_buffer(st_buf, 0, &le_words(&[1, 0, budget]));
+                let next_sub = encode(gpu, res)?;
+                poll_wait(&gpu.device, next_sub)?;
+            }
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("muro"),
+            });
+            let bytes = u64::from(res_out_len(res)) * 4;
+            encoder.copy_buffer_to_buffer(&res.output, 0, &res.staging, 0, bytes);
+            let copy_sub = match gpu.queue.submit([encoder.finish()]) {
+                Some(index) => Some(index),
+                None if gpu.backend == "BrowserWebGpu" => None,
+                None => return Err(GpuError::Submit),
+            };
+            poll_wait(&gpu.device, copy_sub)?;
+        }
+        Ok(())
     }
 
     fn res_out_len(res: &Resources) -> u32 {
@@ -707,19 +944,22 @@ defmodule Muro.Emit.WgslHost do
                 Ok(status) => break status,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(GpuError::Map),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    match device.poll(wgpu::PollType::Wait {
+                    let poll_ok = match device.poll(wgpu::PollType::Wait {
                         submission_index: None,
                         timeout: Some(step),
                     }) {
-                        Err(wgpu::PollError::Timeout) => {}
-                        Ok(_) => std::thread::sleep(step),
+                        Err(wgpu::PollError::Timeout) => false,
+                        Ok(_) => true,
                         Err(wgpu::PollError::WrongSubmissionIndex(_, _))
                         | Err(wgpu::PollError::CantWait) => return Err(GpuError::Poll),
-                    }
+                    };
                     match rx.try_recv() {
                         Ok(status) => break status,
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(GpuError::Map),
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            if poll_ok {
+                                std::thread::sleep(step);
+                            }
                             waited += POLL_STEP_MS;
                             if waited >= POLL_BUDGET_MS {
                                 return Err(GpuError::Map);
@@ -751,6 +991,10 @@ defmodule Muro.Emit.WgslHost do
     }
 
     fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+        let active_arena = job_arena_words(&job, &gpu.device_type, &gpu.backend);
+        if active_arena > 0 {
+            checked_arena_words(job.n, active_arena)?;
+        }
         let out_len = job.out_len;
         let count = u64::from(job.n);
         let ready = Ready::begin(gpu, job);
@@ -786,7 +1030,7 @@ defmodule Muro.Emit.WgslHost do
         pub fn alloc(self, count: u64) -> Copied<'a> {
             let Ready { gpu, job, sess } = self;
             let sess = sess.send(&count);
-            let resources = Resources::build(&gpu.device, &job);
+            let resources = Resources::build(gpu, &job);
             Copied { gpu, job, sess, resources }
         }
     }
@@ -805,7 +1049,7 @@ defmodule Muro.Emit.WgslHost do
         pub fn copy_in(self, count: u64) -> Armed<'a> {
             let Copied { gpu, job, sess, resources } = self;
             let sess = sess.send(&count);
-            upload(&gpu.queue, &resources, &job);
+            upload(&gpu.queue, &resources, &job, &gpu.device_type, &gpu.backend);
             Armed { gpu, job, sess, resources }
         }
     }
@@ -862,7 +1106,7 @@ defmodule Muro.Emit.WgslHost do
                 submission,
             } = self;
             let sess = sess.recv(&());
-            match poll_wait(&gpu.device, submission) {
+            match wait_all(gpu, &resources, submission) {
                 Ok(()) => Ok(AfterWait {
                     gpu,
                     job,
@@ -950,28 +1194,129 @@ defmodule Muro.Emit.WgslHost do
     """
   end
 
-  defp kernels(ks) do
-    Enum.map_join(ks, "\n\n", &kernel/1)
+  defp vm_bc_lookup(ks) do
+    bc_arms =
+      for %{name: name, vm_bc: words} <- ks, is_list(words) and words != [] do
+        "        #{inspect(name)} => include_bytes!(\"../kernels/#{name}.bc\"),"
+      end
+
+    wgsl_arms =
+      for %{name: name, vm_bc: words} = k <- ks, is_list(words) and words != [] do
+        file = if is_binary(Map.get(k, :wgsl_vm)), do: "#{name}_vm.wgsl", else: "#{name}.wgsl"
+        "        #{inspect(name)} => Some(include_str!(\"../kernels/#{file}\")),"
+      end
+
+    spec_arms =
+      for %{name: name, vm_bc: words} = k <- ks, is_list(words) and words != [] do
+        vm_shader =
+          if is_binary(Map.get(k, :wgsl_vm)) do
+            "Some(include_str!(\"../kernels/#{name}_vm.wgsl\"))"
+          else
+            "None"
+          end
+
+        arena_w = Map.get(k, :arena_words, 0)
+        vm_arena_w = Map.get(k, :vm_arena_words, arena_w)
+
+        """
+            if shader == include_str!("../kernels/#{name}.wgsl") {
+                return Some(VmSpec {
+                    shader_vm: #{vm_shader},
+                    vm_bc: include_bytes!("../kernels/#{name}.bc"),
+                    vm_arena_words: #{vm_arena_w},
+                });
+            }
+        """
+        |> String.trim_trailing()
+      end
+
+    bc_body =
+      if bc_arms == [] do
+        "    let _ = name;\n    &[]"
+      else
+        "    match name {\n#{Enum.join(bc_arms, "\n")}\n        _ => &[],\n    }"
+      end
+
+    wgsl_body =
+      if wgsl_arms == [] do
+        "    let _ = name;\n    None"
+      else
+        "    match name {\n#{Enum.join(wgsl_arms, "\n")}\n        _ => None,\n    }"
+      end
+
+    spec_body =
+      if spec_arms == [] do
+        "    let _ = shader;\n    None"
+      else
+        Enum.join(spec_arms, "\n") <> "\n    None"
+      end
+
+    """
+    #[allow(dead_code)]
+    #[derive(Clone, Copy)]
+    struct VmSpec {
+        shader_vm: Option<&'static str>,
+        vm_bc: &'static [u8],
+        vm_arena_words: u32,
+    }
+
+    #[allow(dead_code)]
+    fn vm_spec_for_shader(shader: &str) -> Option<VmSpec> {
+    #{spec_body}
+    }
+
+    /// Read-only VM bytecode bytes for a structured bytecode kernel, or `&[]` for direct WGSL.
+    pub fn kernel_vm_bc(name: &str) -> &'static [u8] {
+    #{bc_body}
+    }
+
+    /// Compact VM WGSL shader source for a structured bytecode kernel, or `None` for direct-only WGSL.
+    pub fn kernel_vm_wgsl(name: &str) -> Option<&'static str> {
+    #{wgsl_body}
+    }
+    """
   end
 
+  defp kernels(ks, struct_names) do
+    Enum.map_join(ks, "\n\n", &kernel(&1, struct_names))
+  end
+
+  @host_type_reserved MapSet.new(
+                        @rust_kw ++
+                          ~w(
+                            Gpu GpuError Ready Copied Armed AfterLaunch AfterWait AfterRead Freed
+                            Job VmSpec Kind Slot Pass Resources
+                            Result Option Vec String Box Clone Copy Debug PartialEq Eq Default
+                            Some None Ok Err From Into TryFrom TryInto Send Sync Drop
+                            Fn FnMut FnOnce Iterator IntoIterator
+                            bool char str i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize
+                            f16 f32 f64 f128 std core alloc wgpu pollster muro__sessions
+                          )
+                      )
+
   @host_reserved MapSet.new(~w(
-                   gpu muro_n muro_job run f32_word f32_words word_f32 words_f32
+                   gpu muro_n muro_job muro_v muro_item run
+                   f32_word f32_words word_f32 words_f32
+                   u64_words words_u64 i64_words words_i64
                    Ok Err Some None
                    WORKGROUP MAX_GROUPS POLL_STEP_MS POLL_BUDGET_MS
+                   VM_STEP_BUDGET_CPU VM_STEP_BUDGET_GPU vm_step_budget
+                   vm_spec_for_shader job_vm_spec job_use_vm job_arena_words job_shader
+                   kernel_vm_bc kernel_vm_wgsl
                    LAST_NONZERO_FOR_TEST LAST_NONZERO_SCAN_FOR_TEST
                    LAST_NONZERO_SCAN_ADD_FOR_TEST
                  ))
 
-  defp kernel(k) do
+  defp kernel(k, struct_names) do
     {params, rust_by_id} = assign_host_params(k.sig)
-    args = Enum.map_join(params, ", ", &sig_arg/1)
-    ret = rust_ret(k)
+    args = Enum.map_join(params, ", ", &sig_arg(&1, struct_names))
+    ret = rust_ret(k, struct_names)
     name = rfn(k.name)
     pre = pre_checks(k, params)
     n_src = n_expr(k, rust_by_id)
     early = early_return(k)
     kind = kind_name(k.form)
-    entry_inputs = input_vec(k, rust_by_id)
+    entry_inputs = input_vec(k, rust_by_id, struct_names)
     scalars = scalar_vec(params)
 
     add =
@@ -981,7 +1326,9 @@ defmodule Muro.Emit.WgslHost do
         "None"
       end
 
-    finish = rust_finish(k)
+    arena_w = Map.get(k, :arena_words, 0)
+
+    finish = rust_finish(k, struct_names)
     allow_args = if length(params) >= 7, do: "#[allow(clippy::too_many_arguments)]\n", else: ""
 
     """
@@ -995,6 +1342,7 @@ defmodule Muro.Emit.WgslHost do
             shader_add: #{add},
             n: muro_n,
             out_len: #{out_len(k)},
+            arena_words: #{arena_w},
             identity: #{k.identity || 0},
             scalars: vec![#{scalars}],
             inputs: vec![#{entry_inputs}],
@@ -1031,21 +1379,53 @@ defmodule Muro.Emit.WgslHost do
     if MapSet.member?(taken, cand), do: fresh_rparam(base, i + 1, taken), else: cand
   end
 
-  defp sig_arg(%{role: :word, kind: :f32, rust: rust}), do: "#{rust}: f32"
-  defp sig_arg(%{role: :word, rust: rust}), do: "#{rust}: u32"
-  defp sig_arg(%{role: :vec, kind: :f32, rust: rust}), do: "#{rust}: &[f32]"
-  defp sig_arg(%{role: :vec, rust: rust}), do: "#{rust}: &[u32]"
-  defp sig_arg(%{role: :nat, rust: rust}), do: "#{rust}: u64"
+  defp sig_arg(%{role: :word, kind: :f32, rust: rust}, _sn), do: "#{rust}: f32"
+  defp sig_arg(%{role: :word, kind: :u64, rust: rust}, _sn), do: "#{rust}: u64"
+  defp sig_arg(%{role: :word, kind: :i64, rust: rust}, _sn), do: "#{rust}: i64"
+  defp sig_arg(%{role: :word, kind: :nat, rust: rust}, _sn), do: "#{rust}: u32"
+  defp sig_arg(%{role: :word, rust: rust}, _sn), do: "#{rust}: u32"
 
-  defp rust_ret(%{out: :scalar, elem: :f32}), do: "Result<f32, GpuError>"
-  defp rust_ret(%{out: :scalar}), do: "Result<u32, GpuError>"
-  defp rust_ret(%{elem: :f32}), do: "Result<Vec<f32>, GpuError>"
-  defp rust_ret(_), do: "Result<Vec<u32>, GpuError>"
+  defp sig_arg(%{role: :vec, kind: kind, rust: rust}, sn),
+    do: "#{rust}: &[#{host_field_ty(kind, sn)}]"
 
-  defp rust_finish(%{out: :scalar, elem: :f32}), do: "    Ok(word_f32(run(gpu, muro_job)?[0]))"
-  defp rust_finish(%{out: :scalar}), do: "    Ok(run(gpu, muro_job)?[0])"
-  defp rust_finish(%{elem: :f32}), do: "    run(gpu, muro_job).map(words_f32)"
-  defp rust_finish(_), do: "    run(gpu, muro_job)"
+  defp sig_arg(%{role: :vec, rust: rust}, _sn), do: "#{rust}: &[u32]"
+  defp sig_arg(%{role: :nat, rust: rust}, _sn), do: "#{rust}: u64"
+
+  defp rust_ret(%{out: :scalar, elem: :f32}, _sn), do: "Result<f32, GpuError>"
+  defp rust_ret(%{out: :scalar}, _sn), do: "Result<u32, GpuError>"
+  defp rust_ret(%{elem: elem}, sn), do: "Result<Vec<#{host_field_ty(elem, sn)}>, GpuError>"
+  defp rust_ret(_, _sn), do: "Result<Vec<u32>, GpuError>"
+
+  defp rust_finish(%{out: :scalar, elem: :f32}, _sn),
+    do: "    Ok(word_f32(run(gpu, muro_job)?[0]))"
+
+  defp rust_finish(%{out: :scalar}, _sn), do: "    Ok(run(gpu, muro_job)?[0])"
+  defp rust_finish(%{elem: :f32}, _sn), do: "    run(gpu, muro_job).map(words_f32)"
+  defp rust_finish(%{elem: :u64}, _sn), do: "    run(gpu, muro_job).map(words_u64)"
+  defp rust_finish(%{elem: :i64}, _sn), do: "    run(gpu, muro_job).map(words_i64)"
+
+  defp rust_finish(%{elem: :wbool}, _sn),
+    do: "    run(gpu, muro_job).map(|ws| ws.into_iter().map(|w| w != 0).collect())"
+
+  defp rust_finish(%{elem: {:struct, name, _, _}}, sn) do
+    rs = rstruct(name, sn)
+
+    "    run(gpu, muro_job).map(|ws| ws.chunks_exact(#{rs}::WORDS).map(#{rs}::from_words).collect())"
+  end
+
+  defp rust_finish(%{elem: {:opt, _} = elem}, sn) do
+    w = elem_words(elem)
+    from_expr = host_field_from_words("c", 0, elem, sn)
+    "    run(gpu, muro_job).map(|ws| ws.chunks_exact(#{w}).map(|c| #{from_expr}).collect())"
+  end
+
+  defp rust_finish(%{elem: {:pair, _, _} = elem}, sn) do
+    w = elem_words(elem)
+    from_expr = host_field_from_words("c", 0, elem, sn)
+    "    run(gpu, muro_job).map(|ws| ws.chunks_exact(#{w}).map(|c| #{from_expr}).collect())"
+  end
+
+  defp rust_finish(_, _sn), do: "    run(gpu, muro_job)"
 
   defp n_expr(%{dispatch: {:input, id}, name: kname}, rust_by_id) do
     src = Map.fetch!(rust_by_id, id)
@@ -1068,7 +1448,23 @@ defmodule Muro.Emit.WgslHost do
   defp early_return(_), do: "    if muro_n == 0 {\n        return Ok(Vec::new());\n    }"
 
   defp out_len(%{form: :reduce}), do: "1"
+
+  defp out_len(%{elem: elem}) do
+    w = elem_words(elem)
+
+    if w == 1,
+      do: "muro_n",
+      else: "muro_n.checked_mul(#{w}).expect(\"output word count fits in u32\")"
+  end
+
   defp out_len(_), do: "muro_n"
+
+  defp elem_words(:u64), do: 2
+  defp elem_words(:i64), do: 2
+  defp elem_words({:opt, _} = ty), do: Muro.Emit.Wgsl.Structured.type_words(ty)
+  defp elem_words({:struct, _, _, _} = ty), do: Muro.Emit.Wgsl.Structured.type_words(ty)
+  defp elem_words({:pair, _, _} = ty), do: Muro.Emit.Wgsl.Structured.type_words(ty)
+  defp elem_words(_), do: 1
 
   defp kind_name(:element), do: "Element"
   defp kind_name(:reduce), do: "Reduce"
@@ -1142,7 +1538,7 @@ defmodule Muro.Emit.WgslHost do
 
   # A repeated source name is one upload. The shader binds it once.
   # Each unique combinator input uploads the innermost parameter of that name.
-  defp input_vec(k, rust_by_id) do
+  defp input_vec(k, rust_by_id, struct_names) do
     k.spec.inputs
     |> Enum.uniq_by(&elem(&1, 0))
     |> Enum.map_join(", ", fn {name, kind} ->
@@ -1150,9 +1546,35 @@ defmodule Muro.Emit.WgslHost do
       src = Map.fetch!(rust_by_id, id)
 
       cond do
-        kind == :u8 -> "#{src}.iter().map(|w| w & 255).collect()"
-        kind == :f32 -> "f32_words(#{src})"
-        true -> "#{src}.to_vec()"
+        kind == :u8 ->
+          "#{src}.iter().map(|w| w & 255).collect()"
+
+        kind == :f32 ->
+          "f32_words(#{src})"
+
+        kind == :u64 ->
+          "u64_words(#{src})"
+
+        kind == :i64 ->
+          "i64_words(#{src})"
+
+        kind == :wbool ->
+          "#{src}.iter().map(|&b| u32::from(b)).collect()"
+
+        match?({:struct, _, _, _}, kind) ->
+          {:struct, sname, _, _} = kind
+          rs = rstruct(sname, struct_names)
+
+          "{ let mut muro_v = Vec::with_capacity(#{src}.len().checked_mul(#{rs}::WORDS).expect(\"input word count fits in usize\")); for muro_item in #{src} { muro_item.to_words(&mut muro_v); } muro_v }"
+
+        match?({:opt, _}, kind) or match?({:pair, _, _}, kind) ->
+          w = elem_words(kind)
+          push = host_field_to_words("muro_item", kind, "muro_v", "&mut muro_v", 0)
+
+          "{ let mut muro_v = Vec::with_capacity(#{src}.len().checked_mul(#{w}).expect(\"input word count fits in usize\")); for &muro_item in #{src} { #{push} } muro_v }"
+
+        true ->
+          "#{src}.to_vec()"
       end
     end)
   end
@@ -1160,13 +1582,274 @@ defmodule Muro.Emit.WgslHost do
   defp scalar_vec(params) do
     params
     |> Enum.filter(&(&1.role == :word))
-    |> Enum.map_join(", ", fn %{rust: src, kind: kind} ->
+    |> Enum.flat_map(fn %{rust: src, kind: kind} ->
       cond do
-        kind == :u8 -> "#{src} & 255"
-        kind == :f32 -> "f32_word(#{src})"
-        true -> src
+        kind == :u8 ->
+          ["#{src} & 255"]
+
+        kind == :f32 ->
+          ["f32_word(#{src})"]
+
+        kind == :u64 ->
+          ["(#{src} & 0xFFFF_FFFF) as u32", "(#{src} >> 32) as u32"]
+
+        kind == :i64 ->
+          ["((#{src} as u64) & 0xFFFF_FFFF) as u32", "((#{src} as u64) >> 32) as u32"]
+
+        true ->
+          [src]
       end
     end)
+    |> Enum.join(", ")
+  end
+
+  defp wide_helpers(ks) do
+    u64_in = Enum.any?(ks, &Enum.any?(&1.spec.inputs, fn {_, kind} -> kind == :u64 end))
+    u64_out = Enum.any?(ks, &(&1.elem == :u64 and &1.out != :scalar))
+    i64_in = Enum.any?(ks, &Enum.any?(&1.spec.inputs, fn {_, kind} -> kind == :i64 end))
+    i64_out = Enum.any?(ks, &(&1.elem == :i64 and &1.out != :scalar))
+
+    []
+    |> helper(u64_in, """
+    fn u64_words(xs: &[u64]) -> Vec<u32> {
+        let mut out = Vec::with_capacity(xs.len() * 2);
+        for &x in xs {
+            out.push((x & 0xFFFF_FFFF) as u32);
+            out.push((x >> 32) as u32);
+        }
+        out
+    }
+    """)
+    |> helper(u64_out, """
+    fn words_u64(words: Vec<u32>) -> Vec<u64> {
+        words
+            .chunks_exact(2)
+            .map(|c| u64::from(c[0]) | (u64::from(c[1]) << 32))
+            .collect()
+    }
+    """)
+    |> helper(i64_in, """
+    fn i64_words(xs: &[i64]) -> Vec<u32> {
+        let mut out = Vec::with_capacity(xs.len() * 2);
+        for &x in xs {
+            let b = x.to_le_bytes();
+            out.push(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            out.push(u32::from_le_bytes([b[4], b[5], b[6], b[7]]));
+        }
+        out
+    }
+    """)
+    |> helper(i64_out, """
+    fn words_i64(words: Vec<u32>) -> Vec<i64> {
+        words
+            .chunks_exact(2)
+            .map(|c| {
+                let lo = c[0].to_le_bytes();
+                let hi = c[1].to_le_bytes();
+                i64::from_le_bytes([lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]])
+            })
+            .collect()
+    }
+    """)
+    |> Enum.join("\n")
+  end
+
+  defp assign_host_structs(ks) do
+    structs =
+      ks
+      |> Enum.flat_map(&Map.get(&1, :host_structs, []))
+      |> Enum.uniq_by(& &1.name)
+
+    {struct_names, _taken} =
+      Enum.reduce(structs, {%{}, @host_type_reserved}, fn %{name: name}, {acc, taken} ->
+        rust = fresh_rparam(rstruct_base(name), 0, taken)
+        {Map.put(acc, name, rust), MapSet.put(taken, rust)}
+      end)
+
+    {structs, struct_names}
+  end
+
+  defp host_struct_defs(structs, struct_names) do
+    Enum.map_join(structs, "\n\n", &emit_host_struct(&1, struct_names))
+  end
+
+  defp emit_host_struct(%{name: name, fields: fields, words: words}, struct_names) do
+    rs = rstruct(name, struct_names)
+
+    derives =
+      if Enum.all?(fields, fn {_fname, fty} -> type_supports_eq?(fty) end) do
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]"
+      else
+        "#[derive(Clone, Copy, Debug, PartialEq)]"
+      end
+
+    {field_decls, to_lines, from_inits, _off, _taken} =
+      fields
+      |> Enum.with_index()
+      |> Enum.reduce({[], [], [], 0, MapSet.new()}, fn {{fname, fty}, i},
+                                                       {fd, tl, fi, off, taken} ->
+        rf = fresh_rparam(rfield(fname, i), 0, taken)
+        rty = host_field_ty(fty, struct_names)
+        fw = Muro.Emit.Wgsl.Structured.type_words(fty)
+        to_expr = host_field_to_words("self.#{rf}", fty)
+        from_expr = host_field_from_words("words", off, fty, struct_names)
+
+        {fd ++ ["    pub #{rf}: #{rty},"], tl ++ [to_expr],
+         fi ++ ["            #{rf}: #{from_expr},"], off + fw, MapSet.put(taken, rf)}
+      end)
+
+    """
+    #{derives}
+    pub struct #{rs} {
+    #{Enum.join(field_decls, "\n")}
+    }
+
+    impl #{rs} {
+        pub const WORDS: usize = #{words};
+
+        pub fn to_words(&self, out: &mut Vec<u32>) {
+    #{Enum.map_join(to_lines, "\n", &"        #{&1}")}
+        }
+
+        pub fn from_words(words: &[u32]) -> Self {
+            Self {
+    #{Enum.join(from_inits, "\n")}
+            }
+        }
+    }
+    """
+  end
+
+  defp type_supports_eq?(:f32), do: false
+  defp type_supports_eq?({:pair, a, b}), do: type_supports_eq?(a) and type_supports_eq?(b)
+
+  defp type_supports_eq?({:struct, _, _, fields}),
+    do: Enum.all?(fields, fn {_fname, fty} -> type_supports_eq?(fty) end)
+
+  defp type_supports_eq?(_), do: true
+
+  defp host_field_ty(:f32, _sn), do: "f32"
+  defp host_field_ty(:u64, _sn), do: "u64"
+  defp host_field_ty(:i64, _sn), do: "i64"
+  defp host_field_ty(:wbool, _sn), do: "bool"
+  defp host_field_ty({:opt, k}, _sn) when k in [:u8, :u32], do: "Option<u32>"
+  defp host_field_ty({:opt, :u64}, _sn), do: "Option<u64>"
+  defp host_field_ty({:opt, :i64}, _sn), do: "Option<i64>"
+  defp host_field_ty({:pair, a, b}, sn), do: "(#{host_field_ty(a, sn)}, #{host_field_ty(b, sn)})"
+  defp host_field_ty({:struct, name, _, _}, sn), do: rstruct(name, sn)
+  defp host_field_ty(_, _sn), do: "u32"
+
+  defp host_field_to_words(ex, ty, vec \\ "out", vec_ref \\ "out", depth \\ 0)
+
+  defp host_field_to_words(ex, :u8, vec, _vec_ref, _depth), do: "#{vec}.push(#{ex} & 255);"
+
+  defp host_field_to_words(ex, :f32, vec, _vec_ref, _depth),
+    do: "#{vec}.push(u32::from_le_bytes(#{ex}.to_le_bytes()));"
+
+  defp host_field_to_words(ex, :wbool, vec, _vec_ref, _depth),
+    do: "#{vec}.push(u32::from(#{ex}));"
+
+  defp host_field_to_words(ex, :u64, vec, _vec_ref, _depth) do
+    "#{vec}.push((#{ex} & 0xFFFF_FFFF) as u32); #{vec}.push((#{ex} >> 32) as u32);"
+  end
+
+  defp host_field_to_words(ex, :i64, vec, _vec_ref, _depth) do
+    "{ let b = #{ex}.to_le_bytes(); #{vec}.push(u32::from_le_bytes([b[0], b[1], b[2], b[3]])); #{vec}.push(u32::from_le_bytes([b[4], b[5], b[6], b[7]])); }"
+  end
+
+  defp host_field_to_words(ex, {:opt, :u8}, vec, _vec_ref, _depth) do
+    "match #{ex} { Some(v) => { #{vec}.push(1); #{vec}.push(v & 255); } None => { #{vec}.push(0); #{vec}.push(0); } }"
+  end
+
+  defp host_field_to_words(ex, {:opt, :u32}, vec, _vec_ref, _depth) do
+    "match #{ex} { Some(v) => { #{vec}.push(1); #{vec}.push(v); } None => { #{vec}.push(0); #{vec}.push(0); } }"
+  end
+
+  defp host_field_to_words(ex, {:opt, :u64}, vec, _vec_ref, _depth) do
+    "match #{ex} { Some(v) => { #{vec}.push(1); #{vec}.push((v & 0xFFFF_FFFF) as u32); #{vec}.push((v >> 32) as u32); } None => { #{vec}.push(0); #{vec}.push(0); #{vec}.push(0); } }"
+  end
+
+  defp host_field_to_words(ex, {:opt, :i64}, vec, _vec_ref, _depth) do
+    "match #{ex} { Some(v) => { #{vec}.push(1); let b = v.to_le_bytes(); #{vec}.push(u32::from_le_bytes([b[0], b[1], b[2], b[3]])); #{vec}.push(u32::from_le_bytes([b[4], b[5], b[6], b[7]])); } None => { #{vec}.push(0); #{vec}.push(0); #{vec}.push(0); } }"
+  end
+
+  defp host_field_to_words(ex, {:pair, a, b}, vec, vec_ref, depth) do
+    va = "muro_p#{depth}_0"
+    vb = "muro_p#{depth}_1"
+    ta = host_field_to_words(va, a, vec, vec_ref, depth + 1)
+    tb = host_field_to_words(vb, b, vec, vec_ref, depth + 1)
+    "{ let (#{va}, #{vb}) = #{ex}; #{ta} #{tb} }"
+  end
+
+  defp host_field_to_words(ex, {:struct, _, _, _}, _vec, vec_ref, _depth),
+    do: "#{ex}.to_words(#{vec_ref});"
+
+  defp host_field_to_words(ex, _, vec, _vec_ref, _depth), do: "#{vec}.push(#{ex});"
+
+  defp host_field_from_words(ws, off, :u8, _sn), do: "#{ws}[#{off}] & 255"
+
+  defp host_field_from_words(ws, off, :f32, _sn),
+    do: "f32::from_le_bytes(#{ws}[#{off}].to_le_bytes())"
+
+  defp host_field_from_words(ws, off, :wbool, _sn), do: "#{ws}[#{off}] != 0"
+
+  defp host_field_from_words(ws, off, :u64, _sn) do
+    "u64::from(#{ws}[#{off}]) | (u64::from(#{ws}[#{off + 1}]) << 32)"
+  end
+
+  defp host_field_from_words(ws, off, :i64, _sn) do
+    "{ let lo = #{ws}[#{off}].to_le_bytes(); let hi = #{ws}[#{off + 1}].to_le_bytes(); i64::from_le_bytes([lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]]) }"
+  end
+
+  defp host_field_from_words(ws, off, {:opt, :u8}, _sn) do
+    "if #{ws}[#{off}] != 0 { Some(#{ws}[#{off + 1}] & 255) } else { None }"
+  end
+
+  defp host_field_from_words(ws, off, {:opt, :u32}, _sn) do
+    "if #{ws}[#{off}] != 0 { Some(#{ws}[#{off + 1}]) } else { None }"
+  end
+
+  defp host_field_from_words(ws, off, {:opt, :u64}, _sn) do
+    "if #{ws}[#{off}] != 0 { Some(u64::from(#{ws}[#{off + 1}]) | (u64::from(#{ws}[#{off + 2}]) << 32)) } else { None }"
+  end
+
+  defp host_field_from_words(ws, off, {:opt, :i64}, _sn) do
+    "if #{ws}[#{off}] != 0 { let lo = #{ws}[#{off + 1}].to_le_bytes(); let hi = #{ws}[#{off + 2}].to_le_bytes(); Some(i64::from_le_bytes([lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]])) } else { None }"
+  end
+
+  defp host_field_from_words(ws, off, {:pair, a, b}, sn) do
+    wa = Muro.Emit.Wgsl.Structured.type_words(a)
+    "(#{host_field_from_words(ws, off, a, sn)}, #{host_field_from_words(ws, off + wa, b, sn)})"
+  end
+
+  defp host_field_from_words(ws, off, {:struct, name, _, _} = ty, sn) do
+    rs = rstruct(name, sn)
+    fw = Muro.Emit.Wgsl.Structured.type_words(ty)
+    "#{rs}::from_words(&#{ws}[#{off}..#{off + fw}])"
+  end
+
+  defp host_field_from_words(ws, off, _, _sn), do: "#{ws}[#{off}]"
+
+  defp rstruct(name, struct_names) do
+    Map.fetch!(struct_names, name)
+  end
+
+  defp rstruct_base(name) do
+    base = String.replace(name, ~r/[^A-Za-z0-9_]/, "_")
+    base = if base == "" or base == "_", do: "S", else: base
+    base = if base =~ ~r/^[0-9]/, do: "S_" <> base, else: base
+    if base in @rust_kw, do: base <> "_S", else: base
+  end
+
+  defp rfield(name, idx) do
+    base = String.replace(name, ~r/[^A-Za-z0-9_]/, "_")
+
+    cond do
+      base == "" or base == "_" -> "f#{idx}"
+      base =~ ~r/^[0-9]/ -> "f_#{base}"
+      base in @rust_kw -> "#{base}_f"
+      true -> base
+    end
   end
 
   # Byte copy between f32 and the u32 job. Emitted only when a kernel uses it.
@@ -1225,6 +1908,7 @@ defmodule Muro.Emit.WgslHost do
             shader_add: None,
             n,
             out_len: 1,
+            arena_words: 0,
             identity: 0,
             scalars: Vec::new(),
             inputs: vec![xs.to_vec()],
@@ -1244,6 +1928,7 @@ defmodule Muro.Emit.WgslHost do
             shader_add: Some(LAST_NONZERO_SCAN_ADD_FOR_TEST),
             n,
             out_len: n,
+            arena_words: 0,
             identity: 0,
             scalars: Vec::new(),
             inputs: vec![xs.to_vec()],
@@ -1300,6 +1985,9 @@ defmodule Muro.Emit.WgslHost do
   defp payload(:nat), do: "u64"
   defp payload(:unit), do: "()"
   defp payload(other), do: "unsupported #{inspect(other)}"
+
+  @doc false
+  def package_name(stem) when is_binary(stem), do: package(stem)
 
   defp package(stem) do
     name =

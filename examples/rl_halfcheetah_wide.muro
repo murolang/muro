@@ -1,0 +1,3574 @@
+-- rl_halfcheetah_wide.muro: Fixed-width Q40 (I128 via std:wide.muro) MuJoCo-faithful
+-- Gymnasium HalfCheetah-v5 dynamics, bit-exact with examples/rl_halfcheetah.muro.
+--
+-- Uses only first-order run definitions, exact 4-limb U32 wide integers (I128/U128
+-- from std:wide.muro), flat fixed-slot constraints (6 joint limits + 16 capsule
+-- endpoints in the exact order of examples/rl_halfcheetah.muro), and bounded
+-- tail-recursive Nat loops so the same checked Muro book emits cleanly to Elixir,
+-- C, Rust, Zig, Go, and (via rl_halfcheetah_gpu.muro) WGSL on the GPU.
+--
+-- Physics is identical to examples/rl_halfcheetah.muro (MuJoCo 4.2.0 / Gymnasium 1.4.0,
+-- half_cheetah.xml, Q40 scale S = 2^40 = 1099511627776, truncation toward zero).
+
+import "std:wide.muro"
+
+-- ---------------------------------------------------------------------------
+-- 1. Q40 Helpers and Constants (S = 2^40 = 1099511627776)
+-- ---------------------------------------------------------------------------
+
+def qPos : run Π (+u : U64) → I128 :=
+  λ (+u : U64) → i128FromU64 u
+
+def qNeg : run Π (+u : U64) → I128 :=
+  λ (+u : U64) → i128Neg (i128FromU64 u)
+
+def SCALE_U      : run U128 := u128FromU64 (toU64 1099511627776)
+def HALF_U       : run U128 := u128FromU64 (toU64 549755813888)
+def HALF_PI_U    : run U128 := u128FromU64 (toU64 1727108826179)
+def QUARTER_PI_U : run U128 := u128FromU64 (toU64 863554413089)
+
+def INV_FAC3_W   : run I128 := qPos (toU64 183251937963)
+def INV_FAC4_W   : run I128 := qPos (toU64 45812984491)
+def INV_FAC5_W   : run I128 := qPos (toU64 9162596898)
+def INV_FAC6_W   : run I128 := qPos (toU64 1527099483)
+def INV_FAC7_W   : run I128 := qPos (toU64 218157069)
+def INV_FAC8_W   : run I128 := qPos (toU64 27269634)
+def INV_FAC9_W   : run I128 := qPos (toU64 3029959)
+def INV_FAC10_W  : run I128 := qPos (toU64 302996)
+def INV_FAC11_W  : run I128 := qPos (toU64 27545)
+
+def wZero   : run I128 := i128Zero
+def wOne    : run I128 := qPos (toU64 1099511627776)
+def wNegOne : run I128 := qNeg (toU64 1099511627776)
+def wHalf   : run I128 := qPos (toU64 549755813888)
+
+def clampUnitW : run Π (+a : I128) → I128 :=
+  λ (+a : I128) →
+    match (u128Le (i128Abs a) SCALE_U) motive (λ _ → I128)
+      | wtrue => a
+      | wfalse =>
+          (match (i128IsNeg a) motive (λ _ → I128)
+            | wtrue => wNegOne
+            | wfalse => wOne)
+
+def u128Max : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match (u128Lt a b) motive (λ _ → U128)
+      | wtrue => b
+      | wfalse => a
+
+-- Q40 sin/cos on |r| <= pi/4 (degree 11/10 Taylor polynomials, bit-exact with rl_halfcheetah.muro)
+data SinCosW : Type where
+  sinCosW : Π (+s : I128) → Π (+c : I128) → SinCosW
+
+def mkSinCosW : run Π (+s : I128) → Π (+c : I128) → SinCosW :=
+  λ (+s : I128) → λ (+c : I128) → sinCosW s c
+
+def sinSmallW : run Π (+x : I128) → Π (+x2 : I128) → Π (+x3 : I128) →
+                    Π (+x5 : I128) → Π (+x7 : I128) → Π (+x9 : I128) → I128 :=
+  λ (+x : I128) → λ (+x2 : I128) → λ (+x3 : I128) →
+  λ (+x5 : I128) → λ (+x7 : I128) → λ (+x9 : I128) →
+    i128Sub
+      (i128Add
+        (i128Sub
+          (i128Add
+            (i128Sub x (i128MulQ40 x3 INV_FAC3_W))
+            (i128MulQ40 x5 INV_FAC5_W))
+          (i128MulQ40 x7 INV_FAC7_W))
+        (i128MulQ40 x9 INV_FAC9_W))
+      (i128MulQ40 (i128MulQ40 x9 x2) INV_FAC11_W)
+
+def cosSmallW : run Π (+x2 : I128) → Π (+x4 : I128) →
+                    Π (+x6 : I128) → Π (+x8 : I128) → I128 :=
+  λ (+x2 : I128) → λ (+x4 : I128) → λ (+x6 : I128) → λ (+x8 : I128) →
+    i128Sub
+      (i128Add
+        (i128Sub
+          (i128Add
+            (i128Sub wOne (i128HalfTrunc x2))
+            (i128MulQ40 x4 INV_FAC4_W))
+          (i128MulQ40 x6 INV_FAC6_W))
+        (i128MulQ40 x8 INV_FAC8_W))
+      (i128MulQ40 (i128MulQ40 x8 x2) INV_FAC10_W)
+
+def sinFacW : run Π (+k : Nat) → I128 :=
+  λ (+k : Nat) →
+    match k motive (λ _ → I128)
+      | 0 => INV_FAC3_W
+      | suc k1 => (match k1 motive (λ _ → I128)
+        | 0 => INV_FAC5_W
+        | suc k2 => (match k2 motive (λ _ → I128)
+          | 0 => INV_FAC7_W
+          | suc k3 => (match k3 motive (λ _ → I128)
+            | 0 => INV_FAC9_W
+            | suc _ => INV_FAC11_W)))
+
+def cosFacW : run Π (+k : Nat) → I128 :=
+  λ (+k : Nat) →
+    match k motive (λ _ → I128)
+      | 0 => INV_FAC4_W
+      | suc k1 => (match k1 motive (λ _ → I128)
+        | 0 => INV_FAC6_W
+        | suc k2 => (match k2 motive (λ _ → I128)
+          | 0 => INV_FAC8_W
+          | suc _ => INV_FAC10_W))
+
+def sinCosSmallGoW : run Π (+rem : Nat) → Π (+k : Nat) → Π (+subS : WBool) → Π (+x2 : I128) →
+                         Π (+odd : I128) → Π (+even : I128) →
+                         Π (+sAcc : I128) → Π (+cAcc : I128) → SinCosW :=
+  λ (+rem : Nat) → λ (+k : Nat) → λ (+subS : WBool) → λ (+x2 : I128) →
+  λ (+odd : I128) → λ (+even : I128) →
+  λ (+sAcc : I128) → λ (+cAcc : I128) →
+    match rem motive (λ _ → SinCosW)
+      | 0 => mkSinCosW sAcc cAcc
+      | suc r =>
+          (λ (+odd2 : I128) →
+          (λ (+sTerm : I128) →
+          (λ (+sNext : I128) →
+            match r motive (λ _ → SinCosW)
+              | 0 => mkSinCosW sNext cAcc
+              | suc _ =>
+                  (λ (+even2 : I128) →
+                  (λ (+cTerm : I128) →
+                  (λ (+cNext : I128) →
+                    sinCosSmallGoW r (suc k)
+                      (match subS motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue)
+                      x2 odd2 even2 sNext cNext)
+                  (i128Add cAcc (match subS motive (λ _ → I128) | wtrue => cTerm | wfalse => i128Neg cTerm)))
+                  (i128MulQ40 even2 (cosFacW k)))
+                  (i128MulQ40 even x2))
+          (i128Add sAcc (match subS motive (λ _ → I128) | wtrue => i128Neg sTerm | wfalse => sTerm)))
+          (i128MulQ40 odd2 (sinFacW k)))
+          (i128MulQ40 odd x2)
+
+def sinCosSmallW : run Π (+r : I128) → SinCosW :=
+  λ (+r : I128) →
+    (λ (+x2 : I128) →
+      sinCosSmallGoW 5 0 wtrue x2 r x2 r (i128Sub wOne (i128HalfTrunc x2)))
+    (i128MulQ40 r r)
+
+def rotateQuadW : run Π (+q : U32) → Π (+s0 : I128) → Π (+c0 : I128) → SinCosW :=
+  λ (+q : U32) → λ (+s0 : I128) → λ (+c0 : I128) →
+    match (eqi q (toU32 0)) motive (λ _ → SinCosW)
+      | wtrue => sinCosW s0 c0
+      | wfalse =>
+          (match (eqi q (toU32 1)) motive (λ _ → SinCosW)
+            | wtrue => sinCosW c0 (i128Neg s0)
+            | wfalse =>
+                (match (eqi q (toU32 2)) motive (λ _ → SinCosW)
+                  | wtrue => sinCosW (i128Neg s0) (i128Neg c0)
+                  | wfalse => sinCosW (i128Neg c0) s0))
+
+def sinCosNonnegW : run Π (+m : U128) → SinCosW :=
+  λ (+m : U128) →
+    (λ (+k : U128) →
+      match (sinCosSmallW (i128Sub (i128FromU128 m) (i128FromU128 (u128Mul k HALF_PI_U))))
+        motive (λ _ → SinCosW)
+        | sinCosW s0 c0 => rotateQuadW (andi (u128ToU32 k) (toU32 3)) s0 c0)
+    (u128Div (u128Add m QUARTER_PI_U) HALF_PI_U)
+
+def sinCosQ40W : run Π (+th : I128) → SinCosW :=
+  λ (+th : I128) →
+    match (sinCosNonnegW (i128Abs th)) motive (λ _ → SinCosW)
+      | sinCosW sp cp =>
+          (match (i128IsNeg th) motive (λ _ → SinCosW)
+            | wtrue => sinCosW (i128Neg sp) cp
+            | wfalse => sinCosW sp cp)
+
+-- ---------------------------------------------------------------------------
+-- 2. HalfCheetah-v5 Fixed-Width Data Types, Vector/Matrix Ops, XML Constants
+-- ---------------------------------------------------------------------------
+
+data JointTorqueW : Type where
+  twNeg  : JointTorqueW
+  twZero : JointTorqueW
+  twPos  : JointTorqueW
+
+data ActionW : Type where
+  mkActW :
+    Π (+tu0 : JointTorqueW) → Π (+tu1 : JointTorqueW) → Π (+tu2 : JointTorqueW) →
+    Π (+tu3 : JointTorqueW) → Π (+tu4 : JointTorqueW) → Π (+tu5 : JointTorqueW) → ActionW
+
+data Vec6W : Type where
+  vec6W :
+    Π (+a0 : I128) → Π (+a1 : I128) → Π (+a2 : I128) →
+    Π (+a3 : I128) → Π (+a4 : I128) → Π (+a5 : I128) → Vec6W
+
+data Vec7W : Type where
+  vec7W :
+    Π (+b0 : I128) → Π (+b1 : I128) → Π (+b2 : I128) → Π (+b3 : I128) →
+    Π (+b4 : I128) → Π (+b5 : I128) → Π (+b6 : I128) → Vec7W
+
+data Vec9W : Type where
+  vec9W :
+    Π (+x0 : I128) → Π (+x1 : I128) → Π (+x2 : I128) →
+    Π (+x3 : I128) → Π (+x4 : I128) → Π (+x5 : I128) →
+    Π (+x6 : I128) → Π (+x7 : I128) → Π (+x8 : I128) → Vec9W
+
+data Mat9W : Type where
+  mat9W :
+    Π (+r0 : Vec9W) → Π (+r1 : Vec9W) → Π (+r2 : Vec9W) →
+    Π (+r3 : Vec9W) → Π (+r4 : Vec9W) → Π (+r5 : Vec9W) →
+    Π (+r6 : Vec9W) → Π (+r7 : Vec9W) → Π (+r8 : Vec9W) → Mat9W
+
+data LdltResW : Type where
+  ldltResW : Π (+lMat : Mat9W) → Π (+dVec : Vec9W) → LdltResW
+
+data JacXZW : Type where
+  jacXZW : Π (+jx : Vec9W) → Π (+jz : Vec9W) → JacXZW
+
+data GradHessW : Type where
+  gradHessW : Π (+g : Vec9W) → Π (+h : Mat9W) → GradHessW
+
+data PhiDW : Type where
+  phiDW : Π (+p1 : I128) → Π (+p2 : I128) → PhiDW
+
+data QV9W : Type where
+  qv9W : Π (+q : Vec9W) → Π (+v : Vec9W) → QV9W
+
+data HCStateW : Type where
+  hcStateW : Π (+qpos : Vec9W) → Π (+qvel : Vec9W) → Π (+st : U32) → HCStateW
+
+data HCStepOutW : Type where
+  hcStepOutW : Π (+state : HCStateW) → Π (+reward : I128) → HCStepOutW
+
+data FKDataW : Type where
+  fkDataW :
+    Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+    Π (+cth : Vec7W) → Π (+sth : Vec7W) →
+    Π (+cx : Vec7W) → Π (+cz : Vec7W) → FKDataW
+
+data BodyPoseW : Type where
+  bodyPoseW :
+    Π (+bx : I128) → Π (+bz : I128) →
+    Π (+c : I128) → Π (+s : I128) → Π (+th : I128) →
+    Π (+cx : I128) → Π (+cz : I128) → BodyPoseW
+
+data BiasStepW : Type where
+  biasStepW :
+    Π (+w : I128) → Π (+w2 : I128) →
+    Π (+axo : I128) → Π (+azo : I128) →
+    Π (+acc : Vec9W) → BiasStepW
+
+-- Flat fixed-slot constraints (zero heap / zero recursive lists):
+-- 6 joint limit slots (joints 3..8) + 16 capsule endpoint slots (8 capsules x 2).
+data LimitConW : Type where
+  limitConW : Π (+active : WBool) → Π (+neg : WBool) → Π (+dVal : I128) → Π (+aref : I128) → LimitConW
+
+data LimSetW : Type where
+  limSetW :
+    Π (+l3 : LimitConW) → Π (+l4 : LimitConW) → Π (+l5 : LimitConW) →
+    Π (+l6 : LimitConW) → Π (+l7 : LimitConW) → Π (+l8 : LimitConW) → LimSetW
+
+data EpConW : Type where
+  epConW :
+    Π (+active : WBool) → Π (+px : I128) → Π (+halfDist : I128) →
+    Π (+dVal : I128) → Π (+aref0 : I128) → Π (+aref1 : I128) → Π (+arefN : I128) → EpConW
+
+data EpSetW : Type where
+  epSetW :
+    Π (+e0 : EpConW) → Π (+e1 : EpConW) → Π (+e2 : EpConW) → Π (+e3 : EpConW) →
+    Π (+e4 : EpConW) → Π (+e5 : EpConW) → Π (+e6 : EpConW) → Π (+e7 : EpConW) →
+    Π (+e8 : EpConW) → Π (+e9 : EpConW) → Π (+e10 : EpConW) → Π (+e11 : EpConW) →
+    Π (+e12 : EpConW) → Π (+e13 : EpConW) → Π (+e14 : EpConW) → Π (+e15 : EpConW) → EpSetW
+
+data ConSetW : Type where
+  conSetW : Π (+anyActive : WBool) → Π (+lims : LimSetW) → Π (+eps : EpSetW) → ConSetW
+
+data ResLimW : Type where
+  resLimW : Π (+active : WBool) → Π (+dVal : I128) → Π (+r0 : I128) → Π (+jda : I128) → ResLimW
+
+data ResLimSetW : Type where
+  resLimSetW :
+    Π (+l3 : ResLimW) → Π (+l4 : ResLimW) → Π (+l5 : ResLimW) →
+    Π (+l6 : ResLimW) → Π (+l7 : ResLimW) → Π (+l8 : ResLimW) → ResLimSetW
+
+data ResEpW : Type where
+  resEpW :
+    Π (+active : WBool) → Π (+dVal : I128) →
+    Π (+r0n : I128) → Π (+jdan : I128) →
+    Π (+r01 : I128) → Π (+jda1 : I128) →
+    Π (+r00 : I128) → Π (+jda0 : I128) → ResEpW
+
+data ResEpSetW : Type where
+  resEpSetW :
+    Π (+e0 : ResEpW) → Π (+e1 : ResEpW) → Π (+e2 : ResEpW) → Π (+e3 : ResEpW) →
+    Π (+e4 : ResEpW) → Π (+e5 : ResEpW) → Π (+e6 : ResEpW) → Π (+e7 : ResEpW) →
+    Π (+e8 : ResEpW) → Π (+e9 : ResEpW) → Π (+e10 : ResEpW) → Π (+e11 : ResEpW) →
+    Π (+e12 : ResEpW) → Π (+e13 : ResEpW) → Π (+e14 : ResEpW) → Π (+e15 : ResEpW) → ResEpSetW
+
+data ResSetW : Type where
+  resSetW : Π (+lims : ResLimSetW) → Π (+eps : ResEpSetW) → ResSetW
+
+def mkBodyPoseW : run Π (+bx : I128) → Π (+bz : I128) →
+                      Π (+c : I128) → Π (+s : I128) → Π (+th : I128) →
+                      Π (+cx : I128) → Π (+cz : I128) → BodyPoseW :=
+  λ (+bx : I128) → λ (+bz : I128) →
+  λ (+c : I128) → λ (+s : I128) → λ (+th : I128) →
+  λ (+cx : I128) → λ (+cz : I128) → bodyPoseW bx bz c s th cx cz
+
+def mkBiasStepW : run Π (+w : I128) → Π (+w2 : I128) →
+                      Π (+axo : I128) → Π (+azo : I128) →
+                      Π (+acc : Vec9W) → BiasStepW :=
+  λ (+w : I128) → λ (+w2 : I128) →
+  λ (+axo : I128) → λ (+azo : I128) →
+  λ (+acc : Vec9W) → biasStepW w w2 axo azo acc
+
+def mkLdltResW : run Π (+lMat : Mat9W) → Π (+dVec : Vec9W) → LdltResW :=
+  λ (+lMat : Mat9W) → λ (+dVec : Vec9W) → ldltResW lMat dVec
+
+def mkQV9W : run Π (+q : Vec9W) → Π (+v : Vec9W) → QV9W :=
+  λ (+q : Vec9W) → λ (+v : Vec9W) → qv9W q v
+
+def mkPhiDW : run Π (+p1 : I128) → Π (+p2 : I128) → PhiDW :=
+  λ (+p1 : I128) → λ (+p2 : I128) → phiDW p1 p2
+
+def mkLimitConW : run Π (+active : WBool) → Π (+neg : WBool) → Π (+dVal : I128) → Π (+aref : I128) → LimitConW :=
+  λ (+active : WBool) → λ (+neg : WBool) → λ (+dVal : I128) → λ (+aref : I128) → limitConW active neg dVal aref
+
+def mkEpConW : run Π (+active : WBool) → Π (+px : I128) → Π (+halfDist : I128) →
+                   Π (+dVal : I128) → Π (+aref0 : I128) → Π (+aref1 : I128) → Π (+arefN : I128) → EpConW :=
+  λ (+active : WBool) → λ (+px : I128) → λ (+halfDist : I128) →
+  λ (+dVal : I128) → λ (+aref0 : I128) → λ (+aref1 : I128) → λ (+arefN : I128) →
+    epConW active px halfDist dVal aref0 aref1 arefN
+
+def mkResEpW : run Π (+active : WBool) → Π (+dVal : I128) →
+                   Π (+r0n : I128) → Π (+jdan : I128) →
+                   Π (+r01 : I128) → Π (+jda1 : I128) →
+                   Π (+r00 : I128) → Π (+jda0 : I128) → ResEpW :=
+  λ (+active : WBool) → λ (+dVal : I128) →
+  λ (+r0n : I128) → λ (+jdan : I128) →
+  λ (+r01 : I128) → λ (+jda1 : I128) →
+  λ (+r00 : I128) → λ (+jda0 : I128) →
+    resEpW active dVal r0n jdan r01 jda1 r00 jda0
+
+def wboolOr : run Π (+a : WBool) → Π (+b : WBool) → WBool :=
+  λ (+a : WBool) → λ (+b : WBool) →
+    match a motive (λ _ → WBool)
+      | wtrue => wtrue
+      | wfalse => b
+
+def torqueWToI128 : run Π (u : JointTorqueW) → I128 :=
+  λ (u : JointTorqueW) →
+    match u motive (λ _ → I128)
+      | twNeg  => wNegOne
+      | twZero => wZero
+      | twPos  => wOne
+
+def torqueWToCode : run Π (u : JointTorqueW) → U32 :=
+  λ (u : JointTorqueW) →
+    match u motive (λ _ → U32)
+      | twNeg  => toU32 0
+      | twZero => toU32 1
+      | twPos  => toU32 2
+
+def codeToTorqueW : run Π (+c : U32) → JointTorqueW :=
+  λ (+c : U32) →
+    match (eqi c (toU32 0)) motive (λ _ → JointTorqueW)
+      | wtrue => twNeg
+      | wfalse =>
+          (match (eqi c (toU32 2)) motive (λ _ → JointTorqueW)
+            | wtrue => twPos
+            | wfalse => twZero)
+
+def actionWToCode : run Π (a : ActionW) → U32 :=
+  λ (a : ActionW) →
+    match a motive (λ _ → U32)
+      | mkActW tu0 tu1 tu2 tu3 tu4 tu5 =>
+          ori
+            (ori (torqueWToCode tu0) (shli (torqueWToCode tu1) 2))
+            (ori
+              (ori (shli (torqueWToCode tu2) 4) (shli (torqueWToCode tu3) 6))
+              (ori (shli (torqueWToCode tu4) 8) (shli (torqueWToCode tu5) 10)))
+
+def codeToVec6W : run Π (+code : U32) → Vec6W :=
+  λ (+code : U32) →
+    vec6W
+      (torqueWToI128 (codeToTorqueW (andi code (toU32 3))))
+      (torqueWToI128 (codeToTorqueW (andi (shri code 2) (toU32 3))))
+      (torqueWToI128 (codeToTorqueW (andi (shri code 4) (toU32 3))))
+      (torqueWToI128 (codeToTorqueW (andi (shri code 6) (toU32 3))))
+      (torqueWToI128 (codeToTorqueW (andi (shri code 8) (toU32 3))))
+      (torqueWToI128 (codeToTorqueW (andi (shri code 10) (toU32 3))))
+
+def actionWToVec6W : run Π (a : ActionW) → Vec6W :=
+  λ (a : ActionW) →
+    match a motive (λ _ → Vec6W)
+      | mkActW tu0 tu1 tu2 tu3 tu4 tu5 =>
+          vec6W (torqueWToI128 tu0) (torqueWToI128 tu1) (torqueWToI128 tu2)
+                (torqueWToI128 tu3) (torqueWToI128 tu4) (torqueWToI128 tu5)
+
+def v7ZeroW : run Vec7W :=
+  vec7W wZero wZero wZero wZero wZero wZero wZero
+
+def v9ZeroW : run Vec9W :=
+  vec9W wZero wZero wZero wZero wZero wZero wZero wZero wZero
+
+def m9ZeroW : run Mat9W :=
+  mat9W v9ZeroW v9ZeroW v9ZeroW v9ZeroW v9ZeroW v9ZeroW v9ZeroW v9ZeroW v9ZeroW
+
+def initHCStateW : run HCStateW :=
+  hcStateW v9ZeroW v9ZeroW (toU32 0)
+
+def hcQposW : run Π (s : HCStateW) → Vec9W :=
+  λ (s : HCStateW) → match s motive (λ _ → Vec9W) | hcStateW q _ _ => q
+
+def hcQvelW : run Π (s : HCStateW) → Vec9W :=
+  λ (s : HCStateW) → match s motive (λ _ → Vec9W) | hcStateW _ v _ => v
+
+def hcStepW : run Π (s : HCStateW) → U32 :=
+  λ (s : HCStateW) → match s motive (λ _ → U32) | hcStateW _ _ st => st
+
+def v7GetW : run Π (+v : Vec7W) → Π (+idx : Nat) → I128 :=
+  λ (+v : Vec7W) → λ (+idx : Nat) →
+    match v motive (λ _ → I128)
+      | vec7W b0 b1 b2 b3 b4 b5 b6 =>
+          (match idx motive (λ _ → I128)
+            | 0 => b0
+            | suc i1 => (match i1 motive (λ _ → I128)
+              | 0 => b1
+              | suc i2 => (match i2 motive (λ _ → I128)
+                | 0 => b2
+                | suc i3 => (match i3 motive (λ _ → I128)
+                  | 0 => b3
+                  | suc i4 => (match i4 motive (λ _ → I128)
+                    | 0 => b4
+                    | suc i5 => (match i5 motive (λ _ → I128)
+                      | 0 => b5
+                      | suc _ => b6))))))
+
+def v7SetW : run Π (+v : Vec7W) → Π (+idx : Nat) → Π (+val : I128) → Vec7W :=
+  λ (+v : Vec7W) → λ (+idx : Nat) → λ (+val : I128) →
+    match v motive (λ _ → Vec7W)
+      | vec7W b0 b1 b2 b3 b4 b5 b6 =>
+          (match idx motive (λ _ → Vec7W)
+            | 0 => vec7W val b1 b2 b3 b4 b5 b6
+            | suc i1 => (match i1 motive (λ _ → Vec7W)
+              | 0 => vec7W b0 val b2 b3 b4 b5 b6
+              | suc i2 => (match i2 motive (λ _ → Vec7W)
+                | 0 => vec7W b0 b1 val b3 b4 b5 b6
+                | suc i3 => (match i3 motive (λ _ → Vec7W)
+                  | 0 => vec7W b0 b1 b2 val b4 b5 b6
+                  | suc i4 => (match i4 motive (λ _ → Vec7W)
+                    | 0 => vec7W b0 b1 b2 b3 val b5 b6
+                    | suc i5 => (match i5 motive (λ _ → Vec7W)
+                      | 0 => vec7W b0 b1 b2 b3 b4 val b6
+                      | suc _ => vec7W b0 b1 b2 b3 b4 b5 val))))))
+
+def v6GetW : run Π (+v : Vec6W) → Π (+idx : Nat) → I128 :=
+  λ (+v : Vec6W) → λ (+idx : Nat) →
+    match v motive (λ _ → I128)
+      | vec6W a0 a1 a2 a3 a4 a5 =>
+          (match idx motive (λ _ → I128)
+            | 0 => a0
+            | suc i1 => (match i1 motive (λ _ → I128)
+              | 0 => a1
+              | suc i2 => (match i2 motive (λ _ → I128)
+                | 0 => a2
+                | suc i3 => (match i3 motive (λ _ → I128)
+                  | 0 => a3
+                  | suc i4 => (match i4 motive (λ _ → I128)
+                    | 0 => a4
+                    | suc _ => a5)))))
+
+def v9GetW : run Π (+v : Vec9W) → Π (+idx : Nat) → I128 :=
+  λ (+v : Vec9W) → λ (+idx : Nat) →
+    match v motive (λ _ → I128)
+      | vec9W x0 x1 x2 x3 x4 x5 x6 x7 x8 =>
+          (match idx motive (λ _ → I128)
+            | 0 => x0
+            | suc i1 => (match i1 motive (λ _ → I128)
+              | 0 => x1
+              | suc i2 => (match i2 motive (λ _ → I128)
+                | 0 => x2
+                | suc i3 => (match i3 motive (λ _ → I128)
+                  | 0 => x3
+                  | suc i4 => (match i4 motive (λ _ → I128)
+                    | 0 => x4
+                    | suc i5 => (match i5 motive (λ _ → I128)
+                      | 0 => x5
+                      | suc i6 => (match i6 motive (λ _ → I128)
+                        | 0 => x6
+                        | suc i7 => (match i7 motive (λ _ → I128)
+                          | 0 => x7
+                          | suc _ => x8))))))))
+
+def v9SetW : run Π (+v : Vec9W) → Π (+idx : Nat) → Π (+val : I128) → Vec9W :=
+  λ (+v : Vec9W) → λ (+idx : Nat) → λ (+val : I128) →
+    match v motive (λ _ → Vec9W)
+      | vec9W x0 x1 x2 x3 x4 x5 x6 x7 x8 =>
+          (match idx motive (λ _ → Vec9W)
+            | 0 => vec9W val x1 x2 x3 x4 x5 x6 x7 x8
+            | suc i1 => (match i1 motive (λ _ → Vec9W)
+              | 0 => vec9W x0 val x2 x3 x4 x5 x6 x7 x8
+              | suc i2 => (match i2 motive (λ _ → Vec9W)
+                | 0 => vec9W x0 x1 val x3 x4 x5 x6 x7 x8
+                | suc i3 => (match i3 motive (λ _ → Vec9W)
+                  | 0 => vec9W x0 x1 x2 val x4 x5 x6 x7 x8
+                  | suc i4 => (match i4 motive (λ _ → Vec9W)
+                    | 0 => vec9W x0 x1 x2 x3 val x5 x6 x7 x8
+                    | suc i5 => (match i5 motive (λ _ → Vec9W)
+                      | 0 => vec9W x0 x1 x2 x3 x4 val x6 x7 x8
+                      | suc i6 => (match i6 motive (λ _ → Vec9W)
+                        | 0 => vec9W x0 x1 x2 x3 x4 x5 val x7 x8
+                        | suc i7 => (match i7 motive (λ _ → Vec9W)
+                          | 0 => vec9W x0 x1 x2 x3 x4 x5 x6 val x8
+                          | suc _ => vec9W x0 x1 x2 x3 x4 x5 x6 x7 val))))))))
+
+def m9RowW : run Π (+m : Mat9W) → Π (+idx : Nat) → Vec9W :=
+  λ (+m : Mat9W) → λ (+idx : Nat) →
+    match m motive (λ _ → Vec9W)
+      | mat9W r0 r1 r2 r3 r4 r5 r6 r7 r8 =>
+          (match idx motive (λ _ → Vec9W)
+            | 0 => r0
+            | suc i1 => (match i1 motive (λ _ → Vec9W)
+              | 0 => r1
+              | suc i2 => (match i2 motive (λ _ → Vec9W)
+                | 0 => r2
+                | suc i3 => (match i3 motive (λ _ → Vec9W)
+                  | 0 => r3
+                  | suc i4 => (match i4 motive (λ _ → Vec9W)
+                    | 0 => r4
+                    | suc i5 => (match i5 motive (λ _ → Vec9W)
+                      | 0 => r5
+                      | suc i6 => (match i6 motive (λ _ → Vec9W)
+                        | 0 => r6
+                        | suc i7 => (match i7 motive (λ _ → Vec9W)
+                          | 0 => r7
+                          | suc _ => r8))))))))
+
+def m9GetW : run Π (+m : Mat9W) → Π (+i : Nat) → Π (+j : Nat) → I128 :=
+  λ (+m : Mat9W) → λ (+i : Nat) → λ (+j : Nat) →
+    v9GetW (m9RowW m i) j
+
+def m9SetRowW : run Π (+m : Mat9W) → Π (+i : Nat) → Π (+row : Vec9W) → Mat9W :=
+  λ (+m : Mat9W) → λ (+i : Nat) → λ (+row : Vec9W) →
+    match m motive (λ _ → Mat9W)
+      | mat9W r0 r1 r2 r3 r4 r5 r6 r7 r8 =>
+          (match i motive (λ _ → Mat9W)
+            | 0 => mat9W row r1 r2 r3 r4 r5 r6 r7 r8
+            | suc i1 => (match i1 motive (λ _ → Mat9W)
+              | 0 => mat9W r0 row r2 r3 r4 r5 r6 r7 r8
+              | suc i2 => (match i2 motive (λ _ → Mat9W)
+                | 0 => mat9W r0 r1 row r3 r4 r5 r6 r7 r8
+                | suc i3 => (match i3 motive (λ _ → Mat9W)
+                  | 0 => mat9W r0 r1 r2 row r4 r5 r6 r7 r8
+                  | suc i4 => (match i4 motive (λ _ → Mat9W)
+                    | 0 => mat9W r0 r1 r2 r3 row r5 r6 r7 r8
+                    | suc i5 => (match i5 motive (λ _ → Mat9W)
+                      | 0 => mat9W r0 r1 r2 r3 r4 row r6 r7 r8
+                      | suc i6 => (match i6 motive (λ _ → Mat9W)
+                        | 0 => mat9W r0 r1 r2 r3 r4 r5 row r7 r8
+                        | suc i7 => (match i7 motive (λ _ → Mat9W)
+                          | 0 => mat9W r0 r1 r2 r3 r4 r5 r6 row r8
+                          | suc _ => mat9W r0 r1 r2 r3 r4 r5 r6 r7 row))))))))
+
+def m9SetW : run Π (+m : Mat9W) → Π (+i : Nat) → Π (+j : Nat) → Π (+val : I128) → Mat9W :=
+  λ (+m : Mat9W) → λ (+i : Nat) → λ (+j : Nat) → λ (+val : I128) →
+    m9SetRowW m i (v9SetW (m9RowW m i) j val)
+
+def v9AddGoW : run Π (+rem : Nat) → Π (+a : Vec9W) → Π (+b : Vec9W) → Π (+acc : Vec9W) → Vec9W :=
+  λ (+rem : Nat) → λ (+a : Vec9W) → λ (+b : Vec9W) → λ (+acc : Vec9W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i => v9AddGoW i a b (v9SetW acc i (i128Add (v9GetW a i) (v9GetW b i)))
+
+def v9AddW : run Π (+a : Vec9W) → Π (+b : Vec9W) → Vec9W :=
+  λ (+a : Vec9W) → λ (+b : Vec9W) → v9AddGoW 9 a b v9ZeroW
+
+def v9SubGoW : run Π (+rem : Nat) → Π (+a : Vec9W) → Π (+b : Vec9W) → Π (+acc : Vec9W) → Vec9W :=
+  λ (+rem : Nat) → λ (+a : Vec9W) → λ (+b : Vec9W) → λ (+acc : Vec9W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i => v9SubGoW i a b (v9SetW acc i (i128Sub (v9GetW a i) (v9GetW b i)))
+
+def v9SubW : run Π (+a : Vec9W) → Π (+b : Vec9W) → Vec9W :=
+  λ (+a : Vec9W) → λ (+b : Vec9W) → v9SubGoW 9 a b v9ZeroW
+
+def v9NegGoW : run Π (+rem : Nat) → Π (+a : Vec9W) → Π (+acc : Vec9W) → Vec9W :=
+  λ (+rem : Nat) → λ (+a : Vec9W) → λ (+acc : Vec9W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i => v9NegGoW i a (v9SetW acc i (i128Neg (v9GetW a i)))
+
+def v9NegW : run Π (+a : Vec9W) → Vec9W :=
+  λ (+a : Vec9W) → v9NegGoW 9 a v9ZeroW
+
+def v9ScaleGoW : run Π (+rem : Nat) → Π (+s : I128) → Π (+a : Vec9W) → Π (+acc : Vec9W) → Vec9W :=
+  λ (+rem : Nat) → λ (+s : I128) → λ (+a : Vec9W) → λ (+acc : Vec9W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i => v9ScaleGoW i s a (v9SetW acc i (i128MulQ40 s (v9GetW a i)))
+
+def v9ScaleW : run Π (+s : I128) → Π (+a : Vec9W) → Vec9W :=
+  λ (+s : I128) → λ (+a : Vec9W) → v9ScaleGoW 9 s a v9ZeroW
+
+def v9AxpyGoW : run Π (+rem : Nat) → Π (+acc : Vec9W) → Π (+s : I128) → Π (+x : Vec9W) → Vec9W :=
+  λ (+rem : Nat) → λ (+acc : Vec9W) → λ (+s : I128) → λ (+x : Vec9W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i =>
+          (λ (+xi : I128) →
+            match (i128IsZero xi) motive (λ _ → Vec9W)
+              | wtrue => v9AxpyGoW i acc s x
+              | wfalse => v9AxpyGoW i (v9SetW acc i (i128Add (v9GetW acc i) (i128MulQ40 s xi))) s x)
+          (v9GetW x i)
+
+def v9AxpyW : run Π (+acc : Vec9W) → Π (+s : I128) → Π (+x : Vec9W) → Vec9W :=
+  λ (+acc : Vec9W) → λ (+s : I128) → λ (+x : Vec9W) →
+    match (i128IsZero s) motive (λ _ → Vec9W)
+      | wtrue => acc
+      | wfalse => v9AxpyGoW 9 acc s x
+
+def v9DotGoW : run Π (+rem : Nat) → Π (+a : Vec9W) → Π (+b : Vec9W) → Π (+acc : I128) → I128 :=
+  λ (+rem : Nat) → λ (+a : Vec9W) → λ (+b : Vec9W) → λ (+acc : I128) →
+    match rem motive (λ _ → I128)
+      | 0 => acc
+      | suc i =>
+          (λ (+ai : I128) →
+            match (i128IsZero ai) motive (λ _ → I128)
+              | wtrue => v9DotGoW i a b acc
+              | wfalse => v9DotGoW i a b (i128Add acc (i128MulQ40 ai (v9GetW b i))))
+          (v9GetW a i)
+
+def v9DotW : run Π (+a : Vec9W) → Π (+b : Vec9W) → I128 :=
+  λ (+a : Vec9W) → λ (+b : Vec9W) → v9DotGoW 9 a b wZero
+
+def v9MaxAbsGoW : run Π (+rem : Nat) → Π (+a : Vec9W) → Π (+acc : U128) → U128 :=
+  λ (+rem : Nat) → λ (+a : Vec9W) → λ (+acc : U128) →
+    match rem motive (λ _ → U128)
+      | 0 => acc
+      | suc i => v9MaxAbsGoW i a (u128Max acc (i128Abs (v9GetW a i)))
+
+def v9MaxAbsW : run Π (+a : Vec9W) → U128 :=
+  λ (+a : Vec9W) → v9MaxAbsGoW 9 a u128Zero
+
+def m9MulVecGoW : run Π (+rem : Nat) → Π (+m : Mat9W) → Π (+v : Vec9W) → Π (+acc : Vec9W) → Vec9W :=
+  λ (+rem : Nat) → λ (+m : Mat9W) → λ (+v : Vec9W) → λ (+acc : Vec9W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i => m9MulVecGoW i m v (v9SetW acc i (v9DotW (m9RowW m i) v))
+
+def m9MulVecW : run Π (+m : Mat9W) → Π (+v : Vec9W) → Vec9W :=
+  λ (+m : Mat9W) → λ (+v : Vec9W) → m9MulVecGoW 9 m v v9ZeroW
+
+def m9AddRank1GoW : run Π (+rem : Nat) → Π (+m : Mat9W) → Π (+w : I128) → Π (+v : Vec9W) → Mat9W :=
+  λ (+rem : Nat) → λ (+m : Mat9W) → λ (+w : I128) → λ (+v : Vec9W) →
+    match rem motive (λ _ → Mat9W)
+      | 0 => m
+      | suc i =>
+          (λ (+vi : I128) →
+            match (i128IsZero vi) motive (λ _ → Mat9W)
+              | wtrue => m9AddRank1GoW i m w v
+              | wfalse =>
+                  m9AddRank1GoW i
+                    (m9SetRowW m i (v9AxpyW (m9RowW m i) (i128MulQ40 w vi) v))
+                    w v)
+          (v9GetW v i)
+
+def m9AddRank1W : run Π (+m : Mat9W) → Π (+w : I128) → Π (+v : Vec9W) → Mat9W :=
+  λ (+m : Mat9W) → λ (+w : I128) → λ (+v : Vec9W) → m9AddRank1GoW 9 m w v
+
+def m9AddDiagGoW : run Π (+rem : Nat) → Π (+m : Mat9W) → Π (+d : Vec9W) → Mat9W :=
+  λ (+rem : Nat) → λ (+m : Mat9W) → λ (+d : Vec9W) →
+    match rem motive (λ _ → Mat9W)
+      | 0 => m
+      | suc i =>
+          (λ (+di : I128) →
+            match (i128IsZero di) motive (λ _ → Mat9W)
+              | wtrue => m9AddDiagGoW i m d
+              | wfalse => m9AddDiagGoW i (m9SetW m i i (i128Add (m9GetW m i i) di)) d)
+          (v9GetW d i)
+
+def m9AddDiagW : run Π (+m : Mat9W) → Π (+d : Vec9W) → Mat9W :=
+  λ (+m : Mat9W) → λ (+d : Vec9W) → m9AddDiagGoW 9 m d
+
+-- HalfCheetah-v5 physical parameters (exact Q40 from half_cheetah.xml / MuJoCo 4.2.0)
+def FRAME_SKIP_W  : run Nat := 5
+def H_W           : run I128 := qPos (toU64 10995116278)
+def GRAV_UP_W     : run I128 := qPos (toU64 10786209068483)
+def MU_W          : run I128 := qPos (toU64 439804651110)
+def CAPSULE_R_W   : run I128 := qPos (toU64 50577534878)
+def DMIN_U        : run U128 := u128FromU64 (toU64 109951163)
+def DMAX_U        : run U128 := u128FromU64 (toU64 879609302221)
+def DDIFF_U       : run U128 := u128FromU64 (toU64 879499351058)
+def K_CONST_W     : run I128 := qPos (toU64 4294967296000000)
+def B_CONST_W     : run I128 := qPos (toU64 137438953472000)
+def W_CON_U       : run U128 := u128FromU64 (toU64 10995116278)
+def W_LIM_U       : run U128 := u128FromU64 (toU64 32985348833)
+def CTRL_COST_W   : run I128 := qPos (toU64 109951162778)
+def INV_DT_ENV_W  : run I128 := qPos (toU64 21990232555520)
+
+-- Body masses (Q40)
+def M_B0W : run I128 := qPos (toU64 6872177696953)
+def M_B1W : run I128 := qPos (toU64 1697112299107)
+def M_B2W : run I128 := qPos (toU64 1745417203256)
+def M_B3W : run I128 := qPos (toU64 1204402276786)
+def M_B4W : run I128 := qPos (toU64 1581180529149)
+def M_B5W : run I128 := qPos (toU64 1320334046744)
+def M_B6W : run I128 := qPos (toU64 972538736870)
+
+-- Body Y-axis inertias around COM (Q40)
+def I_B0W : run I128 := qPos (toU64 986391329562)
+def I_B1W : run I128 := qPos (toU64 18520547232)
+def I_B2W : run I128 := qPos (toU64 20085239687)
+def I_B3W : run I128 := qPos (toU64 6984563243)
+def I_B4W : run I128 := qPos (toU64 15106897622)
+def I_B5W : run I128 := qPos (toU64 9040304032)
+def I_B6W : run I128 := qPos (toU64 3880296883)
+
+-- Contact diagA (U128)
+def DIAGA_B0U : run U128 := u128FromU64 (toU64 26185167627)
+def DIAGA_B1U : run U128 := u128FromU64 (toU64 39553137500)
+def DIAGA_B2U : run U128 := u128FromU64 (toU64 51919009926)
+def DIAGA_B3U : run U128 := u128FromU64 (toU64 99483519646)
+def DIAGA_B4U : run U128 := u128FromU64 (toU64 33256691409)
+def DIAGA_B5U : run U128 := u128FromU64 (toU64 53873011805)
+def DIAGA_B6U : run U128 := u128FromU64 (toU64 108623712499)
+
+-- Joint dof_invweight0 (joints 3..8, U128)
+def DOFINVW_J3U : run U128 := u128FromU64 (toU64 3001434356422)
+def DOFINVW_J4U : run U128 := u128FromU64 (toU64 6479695783466)
+def DOFINVW_J5U : run U128 := u128FromU64 (toU64 9780020693595)
+def DOFINVW_J6U : run U128 := u128FromU64 (toU64 3388026999465)
+def DOFINVW_J7U : run U128 := u128FromU64 (toU64 7567714192132)
+def DOFINVW_J8U : run U128 := u128FromU64 (toU64 10410324484918)
+
+-- Joint ranges (joints 3..8)
+def J3_LOW : run I128 := qNeg (toU64 571746046444)
+def J3_HIW : run I128 := qPos (toU64 1154487209165)
+def J4_LOW : run I128 := qNeg (toU64 863116627804)
+def J4_HIW : run I128 := qPos (toU64 863116627804)
+def J5_LOW : run I128 := qNeg (toU64 439804651110)
+def J5_HIW : run I128 := qPos (toU64 863116627804)
+def J6_LOW : run I128 := qNeg (toU64 1099511627776)
+def J6_HIW : run I128 := qPos (toU64 769658139443)
+def J7_LOW : run I128 := qNeg (toU64 1319413953331)
+def J7_HIW : run I128 := qPos (toU64 956575116165)
+def J8_LOW : run I128 := qNeg (toU64 549755813888)
+def J8_HIW : run I128 := qPos (toU64 549755813888)
+
+def ARM_VECW : run Vec9W :=
+  vec9W wZero wZero wZero
+        (qPos (toU64 109951162778)) (qPos (toU64 109951162778)) (qPos (toU64 109951162778))
+        (qPos (toU64 109951162778)) (qPos (toU64 109951162778)) (qPos (toU64 109951162778))
+
+def HDAMP_VECW : run Vec9W :=
+  vec9W wZero wZero wZero
+        (qPos (toU64 65970697667)) (qPos (toU64 49478023250)) (qPos (toU64 32985348833))
+        (qPos (toU64 49478023250)) (qPos (toU64 32985348833)) (qPos (toU64 16492674417))
+
+-- ---------------------------------------------------------------------------
+-- 3. Exact 9x9 Sqrt-Free LDL^T Solver (Bounded Tail Recursion on Nat)
+-- ---------------------------------------------------------------------------
+
+def ldltDotRowVecW : run Π (+rowI : Vec9W) → Π (+lMat : Mat9W) → Π (+dVec : Vec9W) →
+                         Π (+rowJ : Nat) → Π (+k : Nat) → Π (+rem : Nat) → Π (+acc : I128) → I128 :=
+  λ (+rowI : Vec9W) → λ (+lMat : Mat9W) → λ (+dVec : Vec9W) →
+  λ (+rowJ : Nat) → λ (+k : Nat) → λ (+rem : Nat) → λ (+acc : I128) →
+    match rem motive (λ _ → I128)
+      | 0 => acc
+      | suc r =>
+          ldltDotRowVecW rowI lMat dVec rowJ (suc k) r
+            (i128Add acc (i128MulQ40 (i128MulQ40 (v9GetW rowI k) (m9GetW lMat rowJ k)) (v9GetW dVec k)))
+
+def ldltDotRowSelfW : run Π (+rowI : Vec9W) → Π (+dVec : Vec9W) →
+                          Π (+k : Nat) → Π (+rem : Nat) → Π (+acc : I128) → I128 :=
+  λ (+rowI : Vec9W) → λ (+dVec : Vec9W) →
+  λ (+k : Nat) → λ (+rem : Nat) → λ (+acc : I128) →
+    match rem motive (λ _ → I128)
+      | 0 => acc
+      | suc r =>
+          (λ (+lik : I128) →
+            ldltDotRowSelfW rowI dVec (suc k) r
+              (i128Add acc (i128MulQ40 (i128MulQ40 lik lik) (v9GetW dVec k))))
+          (v9GetW rowI k)
+
+def ldltFillRowGoW : run Π (+aRowI : Vec9W) → Π (+lMat : Mat9W) → Π (+dVec : Vec9W) →
+                         Π (+rowI : Vec9W) → Π (+j : Nat) → Π (+rem : Nat) → Vec9W :=
+  λ (+aRowI : Vec9W) → λ (+lMat : Mat9W) → λ (+dVec : Vec9W) →
+  λ (+rowI : Vec9W) → λ (+j : Nat) → λ (+rem : Nat) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => rowI
+      | suc r =>
+          (λ (+lij : I128) →
+            ldltFillRowGoW aRowI lMat dVec (v9SetW rowI j lij) (suc j) r)
+          (i128DivQ40 (i128Sub (v9GetW aRowI j) (ldltDotRowVecW rowI lMat dVec j 0 j wZero)) (v9GetW dVec j))
+
+def ldltResZeroW : run LdltResW := ldltResW m9ZeroW v9ZeroW
+
+def ldltResStepW : run Π (+res : LdltResW) → Π (+aRowI : Vec9W) → Π (+i : Nat) → LdltResW :=
+  λ (+res : LdltResW) → λ (+aRowI : Vec9W) → λ (+i : Nat) →
+    match res motive (λ _ → LdltResW)
+      | ldltResW lMat dVec =>
+          (λ (+rowI0 : Vec9W) →
+          (λ (+di : I128) →
+            mkLdltResW
+              (m9SetRowW lMat i (v9SetW rowI0 i wOne))
+              (v9SetW dVec i di))
+          (i128Sub (v9GetW aRowI i) (ldltDotRowSelfW rowI0 dVec 0 i wZero)))
+          (ldltFillRowGoW aRowI lMat dVec v9ZeroW 0 i)
+
+def ldltFactorGoW : run Π (+aMat : Mat9W) → Π (+res : LdltResW) →
+                        Π (+i : Nat) → Π (+rem : Nat) → LdltResW :=
+  λ (+aMat : Mat9W) → λ (+res : LdltResW) →
+  λ (+i : Nat) → λ (+rem : Nat) →
+    match rem motive (λ _ → LdltResW)
+      | 0 => res
+      | suc r =>
+          ldltFactorGoW aMat (ldltResStepW res (m9RowW aMat i) i) (suc i) r
+
+def ldltFwdSumW : run Π (+lMat : Mat9W) → Π (+yVec : Vec9W) →
+                      Π (+i : Nat) → Π (+k : Nat) → Π (+rem : Nat) → Π (+acc : I128) → I128 :=
+  λ (+lMat : Mat9W) → λ (+yVec : Vec9W) →
+  λ (+i : Nat) → λ (+k : Nat) → λ (+rem : Nat) → λ (+acc : I128) →
+    match rem motive (λ _ → I128)
+      | 0 => acc
+      | suc r =>
+          ldltFwdSumW lMat yVec i (suc k) r
+            (i128Add acc (i128MulQ40 (m9GetW lMat i k) (v9GetW yVec k)))
+
+def ldltFwdGoW : run Π (+lMat : Mat9W) → Π (+bVec : Vec9W) → Π (+yVec : Vec9W) →
+                     Π (+i : Nat) → Π (+rem : Nat) → Vec9W :=
+  λ (+lMat : Mat9W) → λ (+bVec : Vec9W) → λ (+yVec : Vec9W) →
+  λ (+i : Nat) → λ (+rem : Nat) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => yVec
+      | suc r =>
+          (λ (+yi : I128) →
+            ldltFwdGoW lMat bVec (v9SetW yVec i yi) (suc i) r)
+          (i128Sub (v9GetW bVec i) (ldltFwdSumW lMat yVec i 0 i wZero))
+
+def ldltDiagGoW : run Π (+rem : Nat) → Π (+yVec : Vec9W) → Π (+dVec : Vec9W) → Π (+acc : Vec9W) → Vec9W :=
+  λ (+rem : Nat) → λ (+yVec : Vec9W) → λ (+dVec : Vec9W) → λ (+acc : Vec9W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i => ldltDiagGoW i yVec dVec (v9SetW acc i (i128DivQ40 (v9GetW yVec i) (v9GetW dVec i)))
+
+def ldltDiagW : run Π (+yVec : Vec9W) → Π (+dVec : Vec9W) → Vec9W :=
+  λ (+yVec : Vec9W) → λ (+dVec : Vec9W) → ldltDiagGoW 9 yVec dVec v9ZeroW
+
+def ldltBwdSumW : run Π (+lMat : Mat9W) → Π (+xVec : Vec9W) →
+                      Π (+i : Nat) → Π (+k : Nat) → Π (+rem : Nat) → Π (+acc : I128) → I128 :=
+  λ (+lMat : Mat9W) → λ (+xVec : Vec9W) →
+  λ (+i : Nat) → λ (+k : Nat) → λ (+rem : Nat) → λ (+acc : I128) →
+    match rem motive (λ _ → I128)
+      | 0 => acc
+      | suc r =>
+          ldltBwdSumW lMat xVec i (suc k) r
+            (i128Add acc (i128MulQ40 (m9GetW lMat k i) (v9GetW xVec k)))
+
+def ldltBwdGoW : run Π (+lMat : Mat9W) → Π (+zVec : Vec9W) → Π (+xVec : Vec9W) →
+                     Π (+rem : Nat) → Π (+count : Nat) → Vec9W :=
+  λ (+lMat : Mat9W) → λ (+zVec : Vec9W) → λ (+xVec : Vec9W) →
+  λ (+rem : Nat) → λ (+count : Nat) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => xVec
+      | suc i =>
+          ldltBwdGoW lMat zVec
+            (v9SetW xVec i (i128Sub (v9GetW zVec i) (ldltBwdSumW lMat xVec i (suc i) count wZero)))
+            i (suc count)
+
+def ldltSolve9W : run Π (+aMat : Mat9W) → Π (+bVec : Vec9W) → Vec9W :=
+  λ (+aMat : Mat9W) → λ (+bVec : Vec9W) →
+    match (ldltFactorGoW aMat ldltResZeroW 0 9) motive (λ _ → Vec9W)
+      | ldltResW lMat dVec =>
+          (λ (+zVec : Vec9W) → ldltBwdGoW lMat zVec v9ZeroW 9 0)
+          (ldltDiagW (ldltFwdGoW lMat bVec v9ZeroW 0 9) dVec)
+
+-- ---------------------------------------------------------------------------
+-- 4. Forward Kinematics, 9x9 Mass Matrix M(q), and RNE Bias Force
+-- ---------------------------------------------------------------------------
+
+def rotStepW : run Π (+rem : Nat) → Π (+c : I128) → Π (+s : I128) →
+                   Π (+a : I128) → Π (+b : I128) → Π (+acc : I128) → I128 :=
+  λ (+rem : Nat) → λ (+c : I128) → λ (+s : I128) →
+  λ (+a : I128) → λ (+b : I128) → λ (+acc : I128) →
+    match rem motive (λ _ → I128)
+      | 0 => acc
+      | suc r =>
+          rotStepW r c s a b
+            (i128Add acc
+              (i128MulQ40
+                (match r motive (λ _ → I128) | 0 => s | suc _ => c)
+                (match r motive (λ _ → I128) | 0 => b | suc _ => a)))
+
+def rotXW : run Π (+c : I128) → Π (+s : I128) → Π (+lx : I128) → Π (+lz : I128) → I128 :=
+  λ (+c : I128) → λ (+s : I128) → λ (+lx : I128) → λ (+lz : I128) →
+    rotStepW 2 c s lx lz wZero
+
+def rotZW : run Π (+c : I128) → Π (+s : I128) → Π (+lx : I128) → Π (+lz : I128) → I128 :=
+  λ (+c : I128) → λ (+s : I128) → λ (+lx : I128) → λ (+lz : I128) →
+    rotStepW 2 c s lz (i128Neg lx) wZero
+
+data PairI128W : Type where
+  pairI128W : Π (+x : I128) → Π (+z : I128) → PairI128W
+
+def rotXZGoW : run Π (+rem : Nat) → Π (+c : I128) → Π (+s : I128) →
+                   Π (+lx : I128) → Π (+lz : I128) → Π (+rx : I128) → Π (+rz : I128) → PairI128W :=
+  λ (+rem : Nat) → λ (+c : I128) → λ (+s : I128) →
+  λ (+lx : I128) → λ (+lz : I128) → λ (+rx : I128) → λ (+rz : I128) →
+    match rem motive (λ _ → PairI128W)
+      | 0 => pairI128W rx rz
+      | suc r =>
+          (λ (+v : I128) →
+            match r motive (λ _ → PairI128W)
+              | 0 => pairI128W rx v
+              | suc _ => rotXZGoW r c s lx lz v rz)
+          (rotStepW 2 c s
+            (match r motive (λ _ → I128) | 0 => lz | suc _ => lx)
+            (match r motive (λ _ → I128) | 0 => i128Neg lx | suc _ => lz)
+            wZero)
+
+def rotXZW : run Π (+c : I128) → Π (+s : I128) → Π (+lx : I128) → Π (+lz : I128) → PairI128W :=
+  λ (+c : I128) → λ (+s : I128) → λ (+lx : I128) → λ (+lz : I128) →
+    rotXZGoW 2 c s lx lz wZero wZero
+
+def fkStepBodyW : run Π (+p : BodyPoseW) → Π (+q : I128) →
+                      Π (+lx : I128) → Π (+lz : I128) → Π (+ix : I128) → Π (+iz : I128) →
+                      BodyPoseW :=
+  λ (+p : BodyPoseW) → λ (+q : I128) →
+  λ (+lx : I128) → λ (+lz : I128) → λ (+ix : I128) → λ (+iz : I128) →
+    match p motive (λ _ → BodyPoseW)
+      | bodyPoseW px pz pc ps pth _ _ =>
+          (λ (+bx : I128) →
+          (λ (+bz : I128) →
+          (λ (+th : I128) →
+            match (sinCosQ40W th) motive (λ _ → BodyPoseW)
+              | sinCosW s c =>
+                  mkBodyPoseW bx bz c s th (i128Add bx (rotXW c s ix iz)) (i128Add bz (rotZW c s ix iz)))
+          (i128Add pth q))
+          (i128Add pz (rotZW pc ps lx lz)))
+          (i128Add px (rotXW pc ps lx lz))
+
+def fkAssembleW : run Π (+p0 : BodyPoseW) → Π (+p1 : BodyPoseW) → Π (+p2 : BodyPoseW) →
+                      Π (+p3 : BodyPoseW) → Π (+p4 : BodyPoseW) → Π (+p5 : BodyPoseW) →
+                      Π (+p6 : BodyPoseW) → FKDataW :=
+  λ (+p0 : BodyPoseW) → λ (+p1 : BodyPoseW) → λ (+p2 : BodyPoseW) →
+  λ (+p3 : BodyPoseW) → λ (+p4 : BodyPoseW) → λ (+p5 : BodyPoseW) →
+  λ (+p6 : BodyPoseW) →
+    match p0 motive (λ _ → FKDataW) | bodyPoseW bx0 bz0 c0 s0 _ cx0 cz0 =>
+    (match p1 motive (λ _ → FKDataW) | bodyPoseW bx1 bz1 c1 s1 _ cx1 cz1 =>
+    (match p2 motive (λ _ → FKDataW) | bodyPoseW bx2 bz2 c2 s2 _ cx2 cz2 =>
+    (match p3 motive (λ _ → FKDataW) | bodyPoseW bx3 bz3 c3 s3 _ cx3 cz3 =>
+    (match p4 motive (λ _ → FKDataW) | bodyPoseW bx4 bz4 c4 s4 _ cx4 cz4 =>
+    (match p5 motive (λ _ → FKDataW) | bodyPoseW bx5 bz5 c5 s5 _ cx5 cz5 =>
+    (match p6 motive (λ _ → FKDataW) | bodyPoseW bx6 bz6 c6 s6 _ cx6 cz6 =>
+      fkDataW
+        (vec7W bx0 bx1 bx2 bx3 bx4 bx5 bx6)
+        (vec7W bz0 bz1 bz2 bz3 bz4 bz5 bz6)
+        (vec7W c0 c1 c2 c3 c4 c5 c6)
+        (vec7W s0 s1 s2 s3 s4 s5 s6)
+        (vec7W cx0 cx1 cx2 cx3 cx4 cx5 cx6)
+        (vec7W cz0 cz1 cz2 cz3 cz4 cz5 cz6)))))))
+
+def fkRootPoseW : run Π (+q0 : I128) → Π (+q1 : I128) → Π (+q2 : I128) → BodyPoseW :=
+  λ (+q0 : I128) → λ (+q1 : I128) → λ (+q2 : I128) →
+    (λ (+bz0 : I128) →
+      match (sinCosQ40W q2) motive (λ _ → BodyPoseW)
+        | sinCosW s0 c0 =>
+            mkBodyPoseW q0 bz0 c0 s0 q2
+              (i128Add q0 (rotXW c0 s0 (qPos (toU64 167554442996)) (qPos (toU64 27925740499))))
+              (i128Add bz0 (rotZW c0 s0 (qPos (toU64 167554442996)) (qPos (toU64 27925740499)))))
+    (i128Add q1 (qPos (toU64 769658139443)))
+
+def fkParentW : run Π (+b : Nat) → Nat :=
+  λ (+b : Nat) →
+    match b motive (λ _ → Nat)
+      | 0 => 0
+      | suc b1 => (match b1 motive (λ _ → Nat)
+        | 0 => 0
+        | suc b2 => (match b2 motive (λ _ → Nat)
+          | 0 => 1
+          | suc b3 => (match b3 motive (λ _ → Nat)
+            | 0 => 2
+            | suc b4 => (match b4 motive (λ _ → Nat)
+              | 0 => 0
+              | suc b5 => (match b5 motive (λ _ → Nat)
+                | 0 => 4
+                | suc _ => 5)))))
+
+def fkLxW : run Π (+b : Nat) → I128 :=
+  λ (+b : Nat) →
+    match b motive (λ _ → I128)
+      | 0 => wZero
+      | suc b1 => (match b1 motive (λ _ → I128)
+        | 0 => qNeg (toU64 549755813888)
+        | suc b2 => (match b2 motive (λ _ → I128)
+          | 0 => qPos (toU64 175921860444)
+          | suc b3 => (match b3 motive (λ _ → I128)
+            | 0 => qNeg (toU64 307863255777)
+            | suc b4 => (match b4 motive (λ _ → I128)
+              | 0 => qPos (toU64 549755813888)
+              | suc b5 => (match b5 motive (λ _ → I128)
+                | 0 => qNeg (toU64 153931627889)
+                | suc _ => qPos (toU64 142936511611))))))
+
+def fkLzW : run Π (+b : Nat) → I128 :=
+  λ (+b : Nat) →
+    match b motive (λ _ → I128)
+      | 0 => wZero
+      | suc b1 => (match b1 motive (λ _ → I128)
+        | 0 => wZero
+        | suc b2 => (match b2 motive (λ _ → I128)
+          | 0 => qNeg (toU64 274877906944)
+          | suc b3 => (match b3 motive (λ _ → I128)
+            | 0 => qNeg (toU64 153931627889)
+            | suc b4 => (match b4 motive (λ _ → I128)
+              | 0 => wZero
+              | suc b5 => (match b5 motive (λ _ → I128)
+                | 0 => qNeg (toU64 263882790666)
+                | suc _ => qNeg (toU64 197912093000))))))
+
+def fkIxW : run Π (+b : Nat) → I128 :=
+  λ (+b : Nat) →
+    match b motive (λ _ → I128)
+      | 0 => qPos (toU64 167554442996)
+      | suc b1 => (match b1 motive (λ _ → I128)
+        | 0 => qPos (toU64 109951162778)
+        | suc b2 => (match b2 motive (λ _ → I128)
+          | 0 => qNeg (toU64 153931627889)
+          | suc b3 => (match b3 motive (λ _ → I128)
+            | 0 => qPos (toU64 32985348833)
+            | suc b4 => (match b4 motive (λ _ → I128)
+              | 0 => qNeg (toU64 76965813944)
+              | suc b5 => (match b5 motive (λ _ → I128)
+                | 0 => qPos (toU64 71468255805)
+                | suc _ => qPos (toU64 49478023250))))))
+
+def fkIzW : run Π (+b : Nat) → I128 :=
+  λ (+b : Nat) →
+    match b motive (λ _ → I128)
+      | 0 => qPos (toU64 27925740499)
+      | suc b1 => (match b1 motive (λ _ → I128)
+        | 0 => qNeg (toU64 142936511611)
+        | suc b2 => (match b2 motive (λ _ → I128)
+          | 0 => qNeg (toU64 76965813944)
+          | suc b3 => (match b3 motive (λ _ → I128)
+            | 0 => qNeg (toU64 106652627894)
+            | suc b4 => (match b4 motive (λ _ → I128)
+              | 0 => qNeg (toU64 131941395333)
+              | suc b5 => (match b5 motive (λ _ → I128)
+                | 0 => qNeg (toU64 98956046500)
+                | suc _ => qNeg (toU64 76965813944))))))
+
+def bodyJointIdxW : run Π (+b : Nat) → Nat :=
+  λ (+b : Nat) →
+    match b motive (λ _ → Nat)
+      | 0 => 2
+      | suc b1 => (match b1 motive (λ _ → Nat)
+        | 0 => 3
+        | suc b2 => (match b2 motive (λ _ → Nat)
+          | 0 => 4
+          | suc b3 => (match b3 motive (λ _ → Nat)
+            | 0 => 5
+            | suc b4 => (match b4 motive (λ _ → Nat)
+              | 0 => 6
+              | suc b5 => (match b5 motive (λ _ → Nat)
+                | 0 => 7
+                | suc _ => 8)))))
+
+def computeFKGoW : run Π (+rem : Nat) → Π (+b : Nat) → Π (+qpos : Vec9W) →
+                       Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                       Π (+cth : Vec7W) → Π (+sth : Vec7W) → Π (+ths : Vec7W) →
+                       Π (+cx : Vec7W) → Π (+cz : Vec7W) → FKDataW :=
+  λ (+rem : Nat) → λ (+b : Nat) → λ (+qpos : Vec9W) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+cth : Vec7W) → λ (+sth : Vec7W) → λ (+ths : Vec7W) →
+  λ (+cx : Vec7W) → λ (+cz : Vec7W) →
+    match rem motive (λ _ → FKDataW)
+      | 0 => fkDataW bx bz cth sth cx cz
+      | suc r =>
+          (λ (+p : Nat) →
+          (match (match b motive (λ _ → PairI128W)
+                    | 0 => pairI128W (v9GetW qpos 0) (i128Add (v9GetW qpos 1) (qPos (toU64 769658139443)))
+                    | suc _ =>
+                        (match (rotXZW (v7GetW cth p) (v7GetW sth p) (fkLxW b) (fkLzW b)) motive (λ _ → PairI128W)
+                          | pairI128W rx rz => pairI128W (i128Add (v7GetW bx p) rx) (i128Add (v7GetW bz p) rz)))
+            motive (λ _ → FKDataW)
+            | pairI128W bxb bzb =>
+                (match (match b motive (λ _ → I128)
+                          | 0 => v9GetW qpos 2
+                          | suc _ => i128Add (v7GetW ths p) (v9GetW qpos (bodyJointIdxW b)))
+                  motive (λ _ → FKDataW)
+                  | i128 t0 t1 t2 t3 =>
+                      (λ (+thb : I128) →
+                        match (sinCosQ40W thb) motive (λ _ → FKDataW)
+                          | sinCosW sb cb =>
+                              (match (rotXZW cb sb (fkIxW b) (fkIzW b)) motive (λ _ → FKDataW)
+                                | pairI128W rix riz =>
+                                    computeFKGoW r (suc b) qpos
+                                      (v7SetW bx b bxb) (v7SetW bz b bzb)
+                                      (v7SetW cth b cb) (v7SetW sth b sb) (v7SetW ths b thb)
+                                      (v7SetW cx b (i128Add bxb rix))
+                                      (v7SetW cz b (i128Add bzb riz))))
+                      (mkI128 t0 t1 t2 t3))))
+          (fkParentW b)
+
+def computeFKW : run Π (+qpos : Vec9W) → FKDataW :=
+  λ (+qpos : Vec9W) →
+    match qpos motive (λ _ → FKDataW)
+      | vec9W _ _ _ _ _ _ _ _ _ =>
+          computeFKGoW 7 0 qpos v7ZeroW v7ZeroW v7ZeroW v7ZeroW v7ZeroW v7ZeroW v7ZeroW
+
+def pointJacGoW : run Π (+rem : Nat) → Π (+cur : Nat) → Π (+done : WBool) →
+                      Π (+px : I128) → Π (+pz : I128) →
+                      Π (+bx : Vec7W) → Π (+bz : Vec7W) → Π (+jx : Vec9W) → Π (+jz : Vec9W) → JacXZW :=
+  λ (+rem : Nat) → λ (+cur : Nat) → λ (+done : WBool) →
+  λ (+px : I128) → λ (+pz : I128) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) → λ (+jx : Vec9W) → λ (+jz : Vec9W) →
+    match rem motive (λ _ → JacXZW)
+      | 0 => jacXZW jx jz
+      | suc r =>
+          (match done motive (λ _ → JacXZW)
+            | wtrue => jacXZW jx jz
+            | wfalse =>
+                (λ (+jIdx : Nat) →
+                (λ (+dx : I128) →
+                (λ (+dz : I128) →
+                (λ (+isRoot : WBool) →
+                  pointJacGoW r (fkParentW cur) isRoot px pz bx bz (v9SetW jx jIdx dx) (v9SetW jz jIdx dz))
+                (match cur motive (λ _ → WBool) | 0 => wtrue | suc _ => wfalse))
+                (i128Sub (v7GetW bx cur) px))
+                (i128Sub pz (v7GetW bz cur)))
+                (bodyJointIdxW cur))
+
+def pointJacW : run Π (+b : Nat) → Π (+px : I128) → Π (+pz : I128) →
+                    Π (+bx : Vec7W) → Π (+bz : Vec7W) → JacXZW :=
+  λ (+b : Nat) → λ (+px : I128) → λ (+pz : I128) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+    pointJacGoW 4 b wfalse px pz bx bz
+      (v9SetW v9ZeroW 0 wOne)
+      (v9SetW v9ZeroW 1 wOne)
+
+def bodyJacThW : run Π (+b : Nat) → Vec9W :=
+  λ (+b : Nat) →
+    match b motive (λ _ → Vec9W)
+      | 0 => vec9W wZero wZero wOne wZero wZero wZero wZero wZero wZero
+      | suc b1 => (match b1 motive (λ _ → Vec9W)
+        | 0 => vec9W wZero wZero wOne wOne wZero wZero wZero wZero wZero
+        | suc b2 => (match b2 motive (λ _ → Vec9W)
+          | 0 => vec9W wZero wZero wOne wOne wOne wZero wZero wZero wZero
+          | suc b3 => (match b3 motive (λ _ → Vec9W)
+            | 0 => vec9W wZero wZero wOne wOne wOne wOne wZero wZero wZero
+            | suc b4 => (match b4 motive (λ _ → Vec9W)
+              | 0 => vec9W wZero wZero wOne wZero wZero wZero wOne wZero wZero
+              | suc b5 => (match b5 motive (λ _ → Vec9W)
+                | 0 => vec9W wZero wZero wOne wZero wZero wZero wOne wOne wZero
+                | suc _ => vec9W wZero wZero wOne wZero wZero wZero wOne wOne wOne)))))
+
+def bodyMassW : run Π (+b : Nat) → I128 :=
+  λ (+b : Nat) →
+    match b motive (λ _ → I128)
+      | 0 => M_B0W
+      | suc b1 => (match b1 motive (λ _ → I128)
+        | 0 => M_B1W
+        | suc b2 => (match b2 motive (λ _ → I128)
+          | 0 => M_B2W
+          | suc b3 => (match b3 motive (λ _ → I128)
+            | 0 => M_B3W
+            | suc b4 => (match b4 motive (λ _ → I128)
+              | 0 => M_B4W
+              | suc b5 => (match b5 motive (λ _ → I128)
+                | 0 => M_B5W
+                | suc _ => M_B6W)))))
+
+def bodyInertiaW : run Π (+b : Nat) → I128 :=
+  λ (+b : Nat) →
+    match b motive (λ _ → I128)
+      | 0 => I_B0W
+      | suc b1 => (match b1 motive (λ _ → I128)
+        | 0 => I_B1W
+        | suc b2 => (match b2 motive (λ _ → I128)
+          | 0 => I_B2W
+          | suc b3 => (match b3 motive (λ _ → I128)
+            | 0 => I_B3W
+            | suc b4 => (match b4 motive (λ _ → I128)
+              | 0 => I_B4W
+              | suc b5 => (match b5 motive (λ _ → I128)
+                | 0 => I_B5W
+                | suc _ => I_B6W)))))
+
+def addBodyMassTermsW : run Π (+rem : Nat) → Π (+m : Mat9W) → Π (+mb : I128) → Π (+ib : I128) →
+                            Π (+jx : Vec9W) → Π (+jz : Vec9W) → Π (+jth : Vec9W) → Mat9W :=
+  λ (+rem : Nat) → λ (+m : Mat9W) → λ (+mb : I128) → λ (+ib : I128) →
+  λ (+jx : Vec9W) → λ (+jz : Vec9W) → λ (+jth : Vec9W) →
+    match rem motive (λ _ → Mat9W)
+      | 0 => m
+      | suc r =>
+          (λ (+wt : I128) →
+          (λ (+jv : Vec9W) →
+            addBodyMassTermsW r (m9AddRank1W m wt jv) mb ib jx jz jth)
+          (match r motive (λ _ → Vec9W)
+            | 0 => jth
+            | suc r1 => (match r1 motive (λ _ → Vec9W) | 0 => jz | suc _ => jx)))
+          (match r motive (λ _ → I128)
+            | 0 => ib
+            | suc _ => mb)
+
+def addBodyMassW : run Π (+m : Mat9W) → Π (+b : Nat) → Π (+mb : I128) → Π (+ib : I128) →
+                       Π (+cxb : I128) → Π (+czb : I128) → Π (+bx : Vec7W) → Π (+bz : Vec7W) → Mat9W :=
+  λ (+m : Mat9W) → λ (+b : Nat) → λ (+mb : I128) → λ (+ib : I128) →
+  λ (+cxb : I128) → λ (+czb : I128) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+    match (pointJacW b cxb czb bx bz) motive (λ _ → Mat9W)
+      | jacXZW jx jz =>
+          addBodyMassTermsW 3 m mb ib jx jz (bodyJacThW b)
+
+def computeMassMatrixGoW : run Π (+rem : Nat) → Π (+b : Nat) → Π (+m : Mat9W) →
+                               Π (+cx : Vec7W) → Π (+cz : Vec7W) →
+                               Π (+bx : Vec7W) → Π (+bz : Vec7W) → Mat9W :=
+  λ (+rem : Nat) → λ (+b : Nat) → λ (+m : Mat9W) →
+  λ (+cx : Vec7W) → λ (+cz : Vec7W) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+    match rem motive (λ _ → Mat9W)
+      | 0 => m
+      | suc r =>
+          computeMassMatrixGoW r (suc b)
+            (addBodyMassW m b (bodyMassW b) (bodyInertiaW b) (v7GetW cx b) (v7GetW cz b) bx bz)
+            cx cz bx bz
+
+def computeMassMatrixW : run Π (+fk : FKDataW) → Mat9W :=
+  λ (+fk : FKDataW) →
+    match fk motive (λ _ → Mat9W)
+      | fkDataW bx bz _ _ cx cz =>
+          computeMassMatrixGoW 7 0 (m9AddDiagW m9ZeroW ARM_VECW) cx cz bx bz
+
+def addBodyBiasTermsW : run Π (+rem : Nat) → Π (+acc : Vec9W) → Π (+mb : I128) →
+                            Π (+axc : I128) → Π (+azc : I128) →
+                            Π (+jx : Vec9W) → Π (+jz : Vec9W) → Vec9W :=
+  λ (+rem : Nat) → λ (+acc : Vec9W) → λ (+mb : I128) →
+  λ (+axc : I128) → λ (+azc : I128) →
+  λ (+jx : Vec9W) → λ (+jz : Vec9W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc r =>
+          (λ (+aComp : I128) →
+          (λ (+jv : Vec9W) →
+            addBodyBiasTermsW r (v9AxpyW acc (i128MulQ40 mb aComp) jv) mb axc azc jx jz)
+          (match r motive (λ _ → Vec9W) | 0 => jz | suc _ => jx))
+          (match r motive (λ _ → I128) | 0 => azc | suc _ => axc)
+
+def addBodyBiasW : run Π (+acc : Vec9W) → Π (+b : Nat) → Π (+mb : I128) →
+                       Π (+axc : I128) → Π (+azc : I128) →
+                       Π (+cxb : I128) → Π (+czb : I128) → Π (+bx : Vec7W) → Π (+bz : Vec7W) → Vec9W :=
+  λ (+acc : Vec9W) → λ (+b : Nat) → λ (+mb : I128) →
+  λ (+axc : I128) → λ (+azc : I128) →
+  λ (+cxb : I128) → λ (+czb : I128) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+    match (pointJacW b cxb czb bx bz) motive (λ _ → Vec9W)
+      | jacXZW jx jz =>
+          addBodyBiasTermsW 2 acc mb axc azc jx jz
+
+def stepBodyBiasW : run Π (+prev : BiasStepW) → Π (+b : Nat) → Π (+mb : I128) →
+                        Π (+vq : I128) →
+                        Π (+px : I128) → Π (+pz : I128) →
+                        Π (+bxb : I128) → Π (+bzb : I128) →
+                        Π (+cxb : I128) → Π (+czb : I128) →
+                        Π (+bx : Vec7W) → Π (+bz : Vec7W) → BiasStepW :=
+  λ (+prev : BiasStepW) → λ (+b : Nat) → λ (+mb : I128) →
+  λ (+vq : I128) →
+  λ (+px : I128) → λ (+pz : I128) →
+  λ (+bxb : I128) → λ (+bzb : I128) →
+  λ (+cxb : I128) → λ (+czb : I128) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+    match prev motive (λ _ → BiasStepW)
+      | biasStepW pw pw2 paxo pazo acc =>
+          (λ (+w : I128) →
+          (λ (+axo : I128) →
+          (λ (+azo : I128) →
+          (λ (+w2 : I128) →
+            mkBiasStepW w w2 axo azo
+              (addBodyBiasW acc b mb
+                (i128Sub axo (i128MulQ40 w2 (i128Sub cxb bxb)))
+                (i128Sub azo (i128MulQ40 w2 (i128Sub czb bzb)))
+                cxb czb bx bz))
+          (i128MulQ40 w w))
+          (i128Sub pazo (i128MulQ40 pw2 (i128Sub bzb pz))))
+          (i128Sub paxo (i128MulQ40 pw2 (i128Sub bxb px))))
+          (i128Add pw vq)
+
+def biasAccW : run Π (bs : BiasStepW) → Vec9W :=
+  λ (bs : BiasStepW) → match bs motive (λ _ → Vec9W) | biasStepW _ _ _ _ acc => acc
+
+def initBiasStepW : run Π (+v2 : I128) → Π (+bx0 : I128) → Π (+bz0 : I128) →
+                        Π (+cx0 : I128) → Π (+cz0 : I128) →
+                        Π (+bx : Vec7W) → Π (+bz : Vec7W) → BiasStepW :=
+  λ (+v2 : I128) → λ (+bx0 : I128) → λ (+bz0 : I128) →
+  λ (+cx0 : I128) → λ (+cz0 : I128) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+    stepBodyBiasW (mkBiasStepW wZero wZero wZero GRAV_UP_W v9ZeroW)
+      0 M_B0W v2 bx0 bz0 bx0 bz0 cx0 cz0 bx bz
+
+def computeBiasGoW : run Π (+rem : Nat) → Π (+b : Nat) →
+                         Π (+bs0 : BiasStepW) → Π (+cur : BiasStepW) →
+                         Π (+qvel : Vec9W) →
+                         Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                         Π (+cx : Vec7W) → Π (+cz : Vec7W) → Vec9W :=
+  λ (+rem : Nat) → λ (+b : Nat) →
+  λ (+bs0 : BiasStepW) → λ (+cur : BiasStepW) →
+  λ (+qvel : Vec9W) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+cx : Vec7W) → λ (+cz : Vec7W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => biasAccW cur
+      | suc r =>
+          (λ (+p : Nat) →
+          (λ (+prev : BiasStepW) →
+          (λ (+nxt : BiasStepW) →
+          (λ (+bs0Next : BiasStepW) →
+            computeBiasGoW r (suc b) bs0Next nxt qvel bx bz cx cz)
+          (match b motive (λ _ → BiasStepW) | 0 => nxt | suc _ => bs0))
+          (stepBodyBiasW prev b (bodyMassW b) (v9GetW qvel (plus 2 b))
+            (v7GetW bx p) (v7GetW bz p)
+            (v7GetW bx b) (v7GetW bz b)
+            (v7GetW cx b) (v7GetW cz b) bx bz))
+          (match b motive (λ _ → BiasStepW)
+            | 0 => cur
+            | suc _ =>
+                (match p motive (λ _ → BiasStepW)
+                  | 0 =>
+                      (match bs0 motive (λ _ → BiasStepW)
+                        | biasStepW w0 w02 axo0 azo0 _ =>
+                            mkBiasStepW w0 w02 axo0 azo0 (biasAccW cur))
+                  | suc _ => cur)))
+          (fkParentW b)
+
+def computeBiasW : run Π (+fk : FKDataW) → Π (+qvel : Vec9W) → Vec9W :=
+  λ (+fk : FKDataW) → λ (+qvel : Vec9W) →
+    match fk motive (λ _ → Vec9W)
+      | fkDataW bx bz _ _ cx cz =>
+          (λ (+initSt : BiasStepW) →
+            computeBiasGoW 7 0 initSt initSt qvel bx bz cx cz)
+          (mkBiasStepW wZero wZero wZero GRAV_UP_W v9ZeroW)
+
+def smoothJointFrcW : run Π (+q : I128) → Π (+v : I128) → Π (+u : I128) →
+                          Π (+k : I128) → Π (+d : I128) → Π (+g : I128) → Π (+bias : I128) → I128 :=
+  λ (+q : I128) → λ (+v : I128) → λ (+u : I128) →
+  λ (+k : I128) → λ (+d : I128) → λ (+g : I128) → λ (+bias : I128) →
+    i128Sub
+      (i128Sub
+        (i128Sub (i128MulQ40 (clampUnitW u) g) (i128MulQ40 q k))
+        (i128MulQ40 v d))
+      bias
+
+def jointKpW : run Π (+i : Nat) → I128 :=
+  λ (+i : Nat) →
+    match i motive (λ _ → I128)
+      | 0 => qPos (toU64 263882790666240)
+      | suc i1 => (match i1 motive (λ _ → I128)
+        | 0 => qPos (toU64 197912092999680)
+        | suc i2 => (match i2 motive (λ _ → I128)
+          | 0 => qPos (toU64 131941395333120)
+          | suc i3 => (match i3 motive (λ _ → I128)
+            | 0 => qPos (toU64 197912092999680)
+            | suc i4 => (match i4 motive (λ _ → I128)
+              | 0 => qPos (toU64 131941395333120)
+              | suc _ => qPos (toU64 65970697666560)))))
+
+def jointKdW : run Π (+i : Nat) → I128 :=
+  λ (+i : Nat) →
+    match i motive (λ _ → I128)
+      | 0 => qPos (toU64 6597069766656)
+      | suc i1 => (match i1 motive (λ _ → I128)
+        | 0 => qPos (toU64 4947802324992)
+        | suc i2 => (match i2 motive (λ _ → I128)
+          | 0 => qPos (toU64 3298534883328)
+          | suc i3 => (match i3 motive (λ _ → I128)
+            | 0 => qPos (toU64 4947802324992)
+            | suc i4 => (match i4 motive (λ _ → I128)
+              | 0 => qPos (toU64 3298534883328)
+              | suc _ => qPos (toU64 1649267441664)))))
+
+def jointGearW : run Π (+i : Nat) → I128 :=
+  λ (+i : Nat) →
+    match i motive (λ _ → I128)
+      | 0 => qPos (toU64 131941395333120)
+      | suc i1 => (match i1 motive (λ _ → I128)
+        | 0 => qPos (toU64 98956046499840)
+        | suc i2 => (match i2 motive (λ _ → I128)
+          | 0 => qPos (toU64 65970697666560)
+          | suc i3 => (match i3 motive (λ _ → I128)
+            | 0 => qPos (toU64 131941395333120)
+            | suc i4 => (match i4 motive (λ _ → I128)
+              | 0 => qPos (toU64 65970697666560)
+              | suc _ => qPos (toU64 32985348833280)))))
+
+def computeSmoothForceGoW : run Π (+rem : Nat) → Π (+qpos : Vec9W) → Π (+qvel : Vec9W) →
+                                Π (+ctrl : Vec6W) → Π (+bias : Vec9W) → Π (+acc : Vec9W) → Vec9W :=
+  λ (+rem : Nat) → λ (+qpos : Vec9W) → λ (+qvel : Vec9W) →
+  λ (+ctrl : Vec6W) → λ (+bias : Vec9W) → λ (+acc : Vec9W) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i =>
+          (λ (+j : Nat) →
+            computeSmoothForceGoW i qpos qvel ctrl bias
+              (v9SetW acc j
+                (smoothJointFrcW
+                  (v9GetW qpos j) (v9GetW qvel j) (v6GetW ctrl i)
+                  (jointKpW i) (jointKdW i) (jointGearW i) (v9GetW bias j))))
+          (plus 3 i)
+
+def computeSmoothForceW : run Π (+qpos : Vec9W) → Π (+qvel : Vec9W) → Π (+ctrl : Vec6W) →
+                              Π (+bias : Vec9W) → Vec9W :=
+  λ (+qpos : Vec9W) → λ (+qvel : Vec9W) → λ (+ctrl : Vec6W) → λ (+bias : Vec9W) →
+    computeSmoothForceGoW 6 qpos qvel ctrl bias
+      (vec9W (i128Neg (v9GetW bias 0)) (i128Neg (v9GetW bias 1)) (i128Neg (v9GetW bias 2))
+             wZero wZero wZero wZero wZero wZero)
+
+-- ---------------------------------------------------------------------------
+-- 5. MuJoCo Soft-Contact and Joint-Limit Constraints (Flat Fixed-Slot)
+-- ---------------------------------------------------------------------------
+
+def computeImpU128 : run Π (+ap : U128) → Π (+width : U128) → U128 :=
+  λ (+ap : U128) → λ (+width : U128) →
+    match (u128Le width ap) motive (λ _ → U128)
+      | wtrue => DMAX_U
+      | wfalse =>
+          (match (u128IsZero ap) motive (λ _ → U128)
+            | wtrue => DMIN_U
+            | wfalse =>
+                (λ (+x : U128) →
+                (λ (+y : U128) → u128Add DMIN_U (u128MulShr40 y DDIFF_U))
+                (match (u128Le x HALF_U) motive (λ _ → U128)
+                  | wtrue => u128Shl1 (u128MulShr40 x x)
+                  | wfalse =>
+                      (λ (+t : U128) → u128Sub SCALE_U (u128Shl1 (u128MulShr40 t t)))
+                      (u128Sub SCALE_U x)))
+                (u128DivShl40 ap width))
+
+def computeDFromImpW : run Π (+impU : U128) → Π (+diagU : U128) → I128 :=
+  λ (+impU : U128) → λ (+diagU : U128) →
+    (λ (+rU : U128) →
+      match (u128IsZero rU) motive (λ _ → I128)
+        | wtrue => wZero
+        | wfalse => i128FromU128 (u128DivShl40 SCALE_U rU))
+    (u128MulShr40 (u128DivShl40 (u128Sub SCALE_U impU) impU) diagU)
+
+data ImpDW : Type where
+  impDW : Π (+impU : U128) → Π (+dVal : I128) → ImpDW
+
+def impDGoW : run Π (+rem : Nat) → Π (+phase : Nat) →
+                  Π (+ap : U128) → Π (+width : U128) → Π (+diagU : U128) →
+                  Π (+impU : U128) → Π (+rU : U128) → ImpDW :=
+  λ (+rem : Nat) → λ (+phase : Nat) →
+  λ (+ap : U128) → λ (+width : U128) → λ (+diagU : U128) →
+  λ (+impU : U128) → λ (+rU : U128) →
+    match rem motive (λ _ → ImpDW)
+      | 0 => impDW impU wZero
+      | suc r =>
+          (λ (+num : U128) →
+          (λ (+den : U128) →
+          (λ (+q : U128) →
+            match phase motive (λ _ → ImpDW)
+              | 0 =>
+                  (λ (+loHalf : WBool) →
+                  (λ (+z : U128) →
+                  (λ (+sq2 : U128) →
+                  (λ (+y : U128) →
+                    impDGoW r 1 ap width diagU (u128Add DMIN_U (u128MulShr40 y DDIFF_U)) u128Zero)
+                  (match loHalf motive (λ _ → U128) | wtrue => sq2 | wfalse => u128Sub SCALE_U sq2))
+                  (u128Shl1 (u128MulShr40 z z)))
+                  (match loHalf motive (λ _ → U128) | wtrue => q | wfalse => u128Sub SCALE_U q))
+                  (u128Le q HALF_U)
+              | suc p1 =>
+                  (match p1 motive (λ _ → ImpDW)
+                    | 0 =>
+                        (λ (+rU2 : U128) →
+                          match (u128IsZero rU2) motive (λ _ → ImpDW)
+                            | wtrue => impDW impU wZero
+                            | wfalse => impDGoW r 2 ap width diagU impU rU2)
+                        (u128MulShr40 q diagU)
+                    | suc _ => impDW impU (i128FromU128 q)))
+          (u128DivShl40 num den))
+          (match phase motive (λ _ → U128)
+            | 0 => width
+            | suc p1 => (match p1 motive (λ _ → U128) | 0 => impU | suc _ => rU)))
+          (match phase motive (λ _ → U128)
+            | 0 => ap
+            | suc p1 => (match p1 motive (λ _ → U128) | 0 => u128Sub SCALE_U impU | suc _ => SCALE_U))
+
+def computeImpAndDW : run Π (+ap : U128) → Π (+width : U128) → Π (+diagU : U128) → ImpDW :=
+  λ (+ap : U128) → λ (+width : U128) → λ (+diagU : U128) →
+    (λ (+ge : WBool) →
+    (λ (+iz : WBool) →
+    (λ (+skip : WBool) →
+      impDGoW
+        (match skip motive (λ _ → Nat) | wtrue => 2 | wfalse => 3)
+        (match skip motive (λ _ → Nat) | wtrue => 1 | wfalse => 0)
+        ap width diagU
+        (match ge motive (λ _ → U128)
+          | wtrue => DMAX_U
+          | wfalse => (match iz motive (λ _ → U128) | wtrue => DMIN_U | wfalse => u128Zero))
+        u128Zero)
+    (wboolOr ge iz))
+    (u128IsZero ap))
+    (u128Le width ap)
+
+def buildEpArefsGoW : run Π (+rem : Nat) → Π (+px : I128) → Π (+hd : I128) → Π (+dVal : I128) →
+                          Π (+kimpd : I128) → Π (+qvel : Vec9W) →
+                          Π (+j0 : Vec9W) → Π (+j1 : Vec9W) → Π (+jn : Vec9W) →
+                          Π (+a0 : I128) → Π (+a1 : I128) → Π (+aN : I128) → EpConW :=
+  λ (+rem : Nat) → λ (+px : I128) → λ (+hd : I128) → λ (+dVal : I128) →
+  λ (+kimpd : I128) → λ (+qvel : Vec9W) →
+  λ (+j0 : Vec9W) → λ (+j1 : Vec9W) → λ (+jn : Vec9W) →
+  λ (+a0 : I128) → λ (+a1 : I128) → λ (+aN : I128) →
+    match rem motive (λ _ → EpConW)
+      | 0 => mkEpConW wtrue px hd dVal a0 a1 aN
+      | suc r =>
+          (λ (+jRow : Vec9W) →
+          (λ (+ar : I128) →
+            match r motive (λ _ → EpConW)
+              | 0 => buildEpArefsGoW r px hd dVal kimpd qvel j0 j1 jn ar a1 aN
+              | suc r1 =>
+                  (match r1 motive (λ _ → EpConW)
+                    | 0 => buildEpArefsGoW r px hd dVal kimpd qvel j0 j1 jn a0 ar aN
+                    | suc _ => buildEpArefsGoW r px hd dVal kimpd qvel j0 j1 jn a0 a1 ar))
+          (i128Sub (i128Neg (i128MulQ40 (v9DotW jRow qvel) B_CONST_W)) kimpd))
+          (match r motive (λ _ → Vec9W)
+            | 0 => j0
+            | suc r1 => (match r1 motive (λ _ → Vec9W) | 0 => j1 | suc _ => jn))
+
+def buildActiveLimitConW : run Π (+neg : WBool) → Π (+d : I128) → Π (+v : I128) → Π (+dofInvw : U128) → LimitConW :=
+  λ (+neg : WBool) → λ (+d : I128) → λ (+v : I128) → λ (+dofInvw : U128) →
+    match (computeImpAndDW (i128Abs d) W_LIM_U dofInvw) motive (λ _ → LimitConW)
+      | impDW impU dVal =>
+          (λ (+vb : I128) →
+          (λ (+vTerm : I128) →
+            mkLimitConW wtrue neg dVal
+              (i128Sub vTerm (i128MulQ40 (i128MulQ40 d (i128FromU128 impU)) K_CONST_W)))
+          (match neg motive (λ _ → I128) | wtrue => vb | wfalse => i128Neg vb))
+          (i128MulQ40 v B_CONST_W)
+
+def buildLimitConW : run Π (+q : I128) → Π (+v : I128) →
+                         Π (+lo : I128) → Π (+hi : I128) → Π (+dofInvw : U128) → LimitConW :=
+  λ (+q : I128) → λ (+v : I128) →
+  λ (+lo : I128) → λ (+hi : I128) → λ (+dofInvw : U128) →
+    (λ (+dlo : I128) →
+    (λ (+dhi : I128) →
+    (λ (+loAct : WBool) →
+    (λ (+hiAct : WBool) →
+      match (wboolOr loAct hiAct) motive (λ _ → LimitConW)
+        | wtrue =>
+            (λ (+d : I128) →
+              buildActiveLimitConW (match loAct motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue) d v dofInvw)
+            (match loAct motive (λ _ → I128) | wtrue => dlo | wfalse => dhi)
+        | wfalse => mkLimitConW wfalse wfalse wZero wZero)
+    (i128IsNeg dhi))
+    (i128IsNeg dlo))
+    (i128Sub hi q))
+    (i128Sub q lo)
+
+def buildEpConW : run Π (+b : Nat) → Π (+lx : I128) → Π (+lz : I128) →
+                      Π (+diagA : U128) → Π (+fk : FKDataW) → Π (+qvel : Vec9W) → EpConW :=
+  λ (+b : Nat) → λ (+lx : I128) → λ (+lz : I128) →
+  λ (+diagA : U128) → λ (+fk : FKDataW) → λ (+qvel : Vec9W) →
+    match fk motive (λ _ → EpConW)
+      | fkDataW bx bz cth sth _ _ =>
+          (λ (+px : I128) →
+          (λ (+pz : I128) →
+          (λ (+dist : I128) →
+            match (i128IsNeg dist) motive (λ _ → EpConW)
+              | wtrue =>
+                  (match (computeImpAndDW (i128Abs dist) W_CON_U diagA) motive (λ _ → EpConW)
+                    | impDW impU dVal =>
+                        (λ (+kimpd : I128) →
+                        (λ (+hd : I128) →
+                          match (pointJacW b px hd bx bz) motive (λ _ → EpConW)
+                            | jacXZW jx jn =>
+                                (λ (+muJx : Vec9W) →
+                                (λ (+j0 : Vec9W) →
+                                (λ (+j1 : Vec9W) →
+                                  buildEpArefsGoW 3 px hd dVal kimpd qvel j0 j1 jn wZero wZero wZero)
+                                (v9AddW jn muJx))
+                                (v9SubW jn muJx))
+                                (v9ScaleW MU_W jx))
+                        (i128HalfTrunc dist))
+                        (i128MulQ40 (i128MulQ40 dist (i128FromU128 impU)) K_CONST_W))
+              | wfalse => mkEpConW wfalse wZero wZero wZero wZero wZero wZero)
+          (i128Sub pz CAPSULE_R_W))
+          (i128Add (v7GetW bz b) (rotZW (v7GetW cth b) (v7GetW sth b) lx lz)))
+          (i128Add (v7GetW bx b) (rotXW (v7GetW cth b) (v7GetW sth b) lx lz))
+
+def limActive : run Π (c : LimitConW) → WBool :=
+  λ (c : LimitConW) → match c motive (λ _ → WBool) | limitConW act _ _ _ => act
+
+def epActive : run Π (c : EpConW) → WBool :=
+  λ (c : EpConW) → match c motive (λ _ → WBool) | epConW act _ _ _ _ _ _ => act
+
+def mkConSetW : run Π (any : WBool) → Π (ls : LimSetW) → Π (es : EpSetW) → ConSetW :=
+  λ (any : WBool) → λ (ls : LimSetW) → λ (es : EpSetW) → conSetW any ls es
+
+def limConZeroW : run LimitConW := mkLimitConW wfalse wfalse wZero wZero
+def epConZeroW  : run EpConW    := mkEpConW wfalse wZero wZero wZero wZero wZero wZero
+
+def limSetZeroW : run LimSetW :=
+  limSetW limConZeroW limConZeroW limConZeroW limConZeroW limConZeroW limConZeroW
+
+def epSetZeroW : run EpSetW :=
+  epSetW epConZeroW epConZeroW epConZeroW epConZeroW
+         epConZeroW epConZeroW epConZeroW epConZeroW
+         epConZeroW epConZeroW epConZeroW epConZeroW
+         epConZeroW epConZeroW epConZeroW epConZeroW
+
+def limSetSetW : run Π (+lims : LimSetW) → Π (+i : Nat) → Π (+c : LimitConW) → LimSetW :=
+  λ (+lims : LimSetW) → λ (+i : Nat) → λ (+c : LimitConW) →
+    match lims motive (λ _ → LimSetW)
+      | limSetW l3 l4 l5 l6 l7 l8 =>
+          (match i motive (λ _ → LimSetW)
+            | 0 => limSetW c l4 l5 l6 l7 l8
+            | suc i1 => (match i1 motive (λ _ → LimSetW)
+              | 0 => limSetW l3 c l5 l6 l7 l8
+              | suc i2 => (match i2 motive (λ _ → LimSetW)
+                | 0 => limSetW l3 l4 c l6 l7 l8
+                | suc i3 => (match i3 motive (λ _ → LimSetW)
+                  | 0 => limSetW l3 l4 l5 c l7 l8
+                  | suc i4 => (match i4 motive (λ _ → LimSetW)
+                    | 0 => limSetW l3 l4 l5 l6 c l8
+                    | suc _ => limSetW l3 l4 l5 l6 l7 c)))))
+
+def epSetSetW : run Π (+eps : EpSetW) → Π (+i : Nat) → Π (+c : EpConW) → EpSetW :=
+  λ (+eps : EpSetW) → λ (+i : Nat) → λ (+c : EpConW) →
+    match eps motive (λ _ → EpSetW)
+      | epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 =>
+          (match i motive (λ _ → EpSetW)
+            | 0 => epSetW c e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+            | suc i1 => (match i1 motive (λ _ → EpSetW)
+              | 0 => epSetW e0 c e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+              | suc i2 => (match i2 motive (λ _ → EpSetW)
+                | 0 => epSetW e0 e1 c e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+                | suc i3 => (match i3 motive (λ _ → EpSetW)
+                  | 0 => epSetW e0 e1 e2 c e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+                  | suc i4 => (match i4 motive (λ _ → EpSetW)
+                    | 0 => epSetW e0 e1 e2 e3 c e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+                    | suc i5 => (match i5 motive (λ _ → EpSetW)
+                      | 0 => epSetW e0 e1 e2 e3 e4 c e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+                      | suc i6 => (match i6 motive (λ _ → EpSetW)
+                        | 0 => epSetW e0 e1 e2 e3 e4 e5 c e7 e8 e9 e10 e11 e12 e13 e14 e15
+                        | suc i7 => (match i7 motive (λ _ → EpSetW)
+                          | 0 => epSetW e0 e1 e2 e3 e4 e5 e6 c e8 e9 e10 e11 e12 e13 e14 e15
+                          | suc i8 => (match i8 motive (λ _ → EpSetW)
+                            | 0 => epSetW e0 e1 e2 e3 e4 e5 e6 e7 c e9 e10 e11 e12 e13 e14 e15
+                            | suc i9 => (match i9 motive (λ _ → EpSetW)
+                              | 0 => epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 c e10 e11 e12 e13 e14 e15
+                              | suc i10 => (match i10 motive (λ _ → EpSetW)
+                                | 0 => epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 c e11 e12 e13 e14 e15
+                                | suc i11 => (match i11 motive (λ _ → EpSetW)
+                                  | 0 => epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 c e12 e13 e14 e15
+                                  | suc i12 => (match i12 motive (λ _ → EpSetW)
+                                    | 0 => epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 c e13 e14 e15
+                                    | suc i13 => (match i13 motive (λ _ → EpSetW)
+                                      | 0 => epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 c e14 e15
+                                      | suc i14 => (match i14 motive (λ _ → EpSetW)
+                                        | 0 => epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 c e15
+                                        | suc _ => epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 c)))))))))))))))
+
+def limLoW : run Π (+i : Nat) → I128 :=
+  λ (+i : Nat) →
+    match i motive (λ _ → I128)
+      | 0 => J3_LOW
+      | suc i1 => (match i1 motive (λ _ → I128)
+        | 0 => J4_LOW
+        | suc i2 => (match i2 motive (λ _ → I128)
+          | 0 => J5_LOW
+          | suc i3 => (match i3 motive (λ _ → I128)
+            | 0 => J6_LOW
+            | suc i4 => (match i4 motive (λ _ → I128)
+              | 0 => J7_LOW
+              | suc _ => J8_LOW))))
+
+def limHiW : run Π (+i : Nat) → I128 :=
+  λ (+i : Nat) →
+    match i motive (λ _ → I128)
+      | 0 => J3_HIW
+      | suc i1 => (match i1 motive (λ _ → I128)
+        | 0 => J4_HIW
+        | suc i2 => (match i2 motive (λ _ → I128)
+          | 0 => J5_HIW
+          | suc i3 => (match i3 motive (λ _ → I128)
+            | 0 => J6_HIW
+            | suc i4 => (match i4 motive (λ _ → I128)
+              | 0 => J7_HIW
+              | suc _ => J8_HIW))))
+
+def limDofInvW : run Π (+i : Nat) → U128 :=
+  λ (+i : Nat) →
+    match i motive (λ _ → U128)
+      | 0 => DOFINVW_J3U
+      | suc i1 => (match i1 motive (λ _ → U128)
+        | 0 => DOFINVW_J4U
+        | suc i2 => (match i2 motive (λ _ → U128)
+          | 0 => DOFINVW_J5U
+          | suc i3 => (match i3 motive (λ _ → U128)
+            | 0 => DOFINVW_J6U
+            | suc i4 => (match i4 motive (λ _ → U128)
+              | 0 => DOFINVW_J7U
+              | suc _ => DOFINVW_J8U))))
+
+def bodyDiagAW : run Π (+b : Nat) → U128 :=
+  λ (+b : Nat) →
+    match b motive (λ _ → U128)
+      | 0 => DIAGA_B0U
+      | suc b1 => (match b1 motive (λ _ → U128)
+        | 0 => DIAGA_B1U
+        | suc b2 => (match b2 motive (λ _ → U128)
+          | 0 => DIAGA_B2U
+          | suc b3 => (match b3 motive (λ _ → U128)
+            | 0 => DIAGA_B3U
+            | suc b4 => (match b4 motive (λ _ → U128)
+              | 0 => DIAGA_B4U
+              | suc b5 => (match b5 motive (λ _ → U128)
+                | 0 => DIAGA_B5U
+                | suc _ => DIAGA_B6U)))))
+
+def epBodyIdxW : run Π (+i : Nat) → Nat :=
+  λ (+i : Nat) →
+    match i motive (λ _ → Nat)
+      | 0 => 0
+      | suc i1 =>
+          (match i1 motive (λ _ → Nat)
+            | 0 => 0
+            | suc i2 =>
+                (match i2 motive (λ _ → Nat)
+                  | 0 => 0
+                  | suc i3 =>
+                      (match i3 motive (λ _ → Nat)
+                        | 0 => 0
+                        | suc i4 =>
+                            (match i4 motive (λ _ → Nat)
+                              | 0 => 1
+                              | suc i5 =>
+                                  (match i5 motive (λ _ → Nat)
+                                    | 0 => 1
+                                    | suc i6 =>
+                                        (match i6 motive (λ _ → Nat)
+                                          | 0 => 2
+                                          | suc i7 =>
+                                              (match i7 motive (λ _ → Nat)
+                                                | 0 => 2
+                                                | suc i8 =>
+                                                    (match i8 motive (λ _ → Nat)
+                                                      | 0 => 3
+                                                      | suc i9 =>
+                                                          (match i9 motive (λ _ → Nat)
+                                                            | 0 => 3
+                                                            | suc i10 =>
+                                                                (match i10 motive (λ _ → Nat)
+                                                                  | 0 => 4
+                                                                  | suc i11 =>
+                                                                      (match i11 motive (λ _ → Nat)
+                                                                        | 0 => 4
+                                                                        | suc i12 =>
+                                                                            (match i12 motive (λ _ → Nat)
+                                                                              | 0 => 5
+                                                                              | suc i13 =>
+                                                                                  (match i13 motive (λ _ → Nat)
+                                                                                    | 0 => 5
+                                                                                    | suc _ => 6)))))))))))))
+
+def epLxW : run Π (+i : Nat) → I128 :=
+  λ (+i : Nat) →
+    match i motive (λ _ → I128)
+      | 0 => qPos (toU64 549755813888)
+      | suc i1 => (match i1 motive (λ _ → I128)
+        | 0 => qNeg (toU64 549755813888)
+        | suc i2 => (match i2 motive (λ _ → I128)
+          | 0 => qPos (toU64 533648693610)
+          | suc i3 => (match i3 motive (λ _ → I128)
+            | 0 => qPos (toU64 785765259721)
+            | suc i4 => (match i4 motive (λ _ → I128)
+              | 0 => qPos (toU64 12403157260)
+              | suc i5 => (match i5 motive (λ _ → I128)
+                | 0 => qPos (toU64 207499168295)
+                | suc i6 => (match i6 motive (λ _ → I128)
+                  | 0 => qNeg (toU64 6090347548)
+                  | suc i7 => (match i7 motive (λ _ → I128)
+                    | 0 => qNeg (toU64 301772908229)
+                    | suc i8 => (match i8 motive (λ _ → I128)
+                      | 0 => qPos (toU64 60553134550)
+                      | suc i9 => (match i9 motive (λ _ → I128)
+                        | 0 => qPos (toU64 5417563117)
+                        | suc i10 => (match i10 motive (λ _ → I128)
+                          | 0 => qNeg (toU64 149627104004)
+                          | suc i11 => (match i11 motive (λ _ → I128)
+                            | 0 => qNeg (toU64 4304523885)
+                            | suc i12 => (match i12 motive (λ _ → I128)
+                              | 0 => qPos (toU64 137276338099)
+                              | suc i13 => (match i13 motive (λ _ → I128)
+                                | 0 => qPos (toU64 5660173512)
+                                | suc i14 => (match i14 motive (λ _ → I128)
+                                  | 0 => qPos (toU64 92936190802)
+                                  | suc _ => qPos (toU64 6019855698)))))))))))))))
+
+def epLzW : run Π (+i : Nat) → I128 :=
+  λ (+i : Nat) →
+    match i motive (λ _ → I128)
+      | 0 => wZero
+      | suc i1 => (match i1 motive (λ _ → I128)
+        | 0 => wZero
+        | suc i2 => (match i2 motive (λ _ → I128)
+          | 0 => qPos (toU64 3602019789)
+          | suc i3 => (match i3 motive (λ _ → I128)
+            | 0 => qPos (toU64 216300305766)
+            | suc i4 => (match i4 motive (λ _ → I128)
+              | 0 => qNeg (toU64 16833173126)
+              | suc i5 => (match i5 motive (λ _ → I128)
+                | 0 => qNeg (toU64 269039850095)
+                | suc i6 => (match i6 motive (λ _ → I128)
+                  | 0 => qNeg (toU64 3864604866)
+                  | suc i7 => (match i7 motive (λ _ → I128)
+                    | 0 => qNeg (toU64 150067023023)
+                    | suc i8 => (match i8 motive (λ _ → I128)
+                      | 0 => qNeg (toU64 206262294759)
+                      | suc i9 => (match i9 motive (λ _ → I128)
+                        | 0 => qNeg (toU64 7042961030)
+                        | suc i10 => (match i10 motive (λ _ → I128)
+                          | 0 => qNeg (toU64 258846973422)
+                          | suc i11 => (match i11 motive (λ _ → I128)
+                            | 0 => qNeg (toU64 5035817244)
+                            | suc i12 => (match i12 motive (λ _ → I128)
+                              | 0 => qNeg (toU64 195147453673)
+                              | suc i13 => (match i13 motive (λ _ → I128)
+                                | 0 => qNeg (toU64 2764639326)
+                                | suc i14 => (match i14 motive (λ _ → I128)
+                                  | 0 => qNeg (toU64 140488441323)
+                                  | suc _ => qNeg (toU64 13443186566)))))))))))))))
+
+def collectEpsGoW : run Π (+rem : Nat) → Π (+qvel : Vec9W) → Π (+fk : FKDataW) →
+                        Π (+lims : LimSetW) → Π (+eps : EpSetW) → Π (+anyAcc : WBool) → ConSetW :=
+  λ (+rem : Nat) → λ (+qvel : Vec9W) → λ (+fk : FKDataW) →
+  λ (+lims : LimSetW) → λ (+eps : EpSetW) → λ (+anyAcc : WBool) →
+    match rem motive (λ _ → ConSetW)
+      | 0 => mkConSetW anyAcc lims eps
+      | suc i =>
+          (λ (+b : Nat) →
+          (λ (+c : EpConW) →
+            collectEpsGoW i qvel fk lims (epSetSetW eps i c) (wboolOr anyAcc (epActive c)))
+          (buildEpConW b (epLxW i) (epLzW i) (bodyDiagAW b) fk qvel))
+          (epBodyIdxW i)
+
+def collectLimsGoW : run Π (+rem : Nat) → Π (+qpos : Vec9W) → Π (+qvel : Vec9W) → Π (+fk : FKDataW) →
+                         Π (+lims : LimSetW) → Π (+anyAcc : WBool) → ConSetW :=
+  λ (+rem : Nat) → λ (+qpos : Vec9W) → λ (+qvel : Vec9W) → λ (+fk : FKDataW) →
+  λ (+lims : LimSetW) → λ (+anyAcc : WBool) →
+    match rem motive (λ _ → ConSetW)
+      | 0 => collectEpsGoW 16 qvel fk lims epSetZeroW anyAcc
+      | suc i =>
+          (λ (+j : Nat) →
+          (λ (+c : LimitConW) →
+            collectLimsGoW i qpos qvel fk (limSetSetW lims i c) (wboolOr anyAcc (limActive c)))
+          (buildLimitConW (v9GetW qpos j) (v9GetW qvel j) (limLoW i) (limHiW i) (limDofInvW i)))
+          (plus 3 i)
+
+def limJointIdxW : run Π (+i : Nat) → Nat :=
+  λ (+i : Nat) →
+    match i motive (λ _ → Nat)
+      | 0 => 3
+      | suc i1 => (match i1 motive (λ _ → Nat)
+        | 0 => 4
+        | suc i2 => (match i2 motive (λ _ → Nat)
+          | 0 => 5
+          | suc i3 => (match i3 motive (λ _ → Nat)
+            | 0 => 6
+            | suc i4 => (match i4 motive (λ _ → Nat)
+              | 0 => 7
+              | suc _ => 8))))
+
+data ConPrepW : Type where
+  conPrepW :
+    Π (+active : WBool) → Π (+negLim : WBool) → Π (+d : I128) → Π (+v : I128) →
+    Π (+px : I128) → Π (+bodyB : Nat) → Π (+width : U128) → Π (+diagU : U128) → ConPrepW
+
+def mkConPrepW : run
+    Π (+active : WBool) → Π (+negLim : WBool) → Π (+d : I128) → Π (+v : I128) →
+    Π (+px : I128) → Π (+bodyB : Nat) → Π (+width : U128) → Π (+diagU : U128) → ConPrepW :=
+  λ (+active : WBool) → λ (+negLim : WBool) → λ (+d : I128) → λ (+v : I128) →
+  λ (+px : I128) → λ (+bodyB : Nat) → λ (+width : U128) → λ (+diagU : U128) →
+    conPrepW active negLim d v px bodyB width diagU
+
+def collectConstraintsGoW : run Π (+rem : Nat) → Π (+limLeft : Nat) →
+                                Π (+qpos : Vec9W) → Π (+qvel : Vec9W) → Π (+fk : FKDataW) →
+                                Π (+lims : LimSetW) → Π (+eps : EpSetW) → Π (+anyAcc : WBool) → ConSetW :=
+  λ (+rem : Nat) → λ (+limLeft : Nat) →
+  λ (+qpos : Vec9W) → λ (+qvel : Vec9W) → λ (+fk : FKDataW) →
+  λ (+lims : LimSetW) → λ (+eps : EpSetW) → λ (+anyAcc : WBool) →
+    match rem motive (λ _ → ConSetW)
+      | 0 => mkConSetW anyAcc lims eps
+      | suc r =>
+          (match (match limLeft motive (λ _ → ConPrepW)
+                    | 0 =>
+                        (λ (+b : Nat) →
+                          match fk motive (λ _ → ConPrepW)
+                            | fkDataW bx bz cth sth _ _ =>
+                                (match (rotXZW (v7GetW cth b) (v7GetW sth b) (epLxW r) (epLzW r)) motive (λ _ → ConPrepW)
+                                  | pairI128W rx rz =>
+                                      (λ (+px : I128) →
+                                      (λ (+dist : I128) →
+                                        mkConPrepW (i128IsNeg dist) wfalse dist wZero px b W_CON_U (bodyDiagAW b))
+                                      (i128Sub (i128Add (v7GetW bz b) rz) CAPSULE_R_W))
+                                      (i128Add (v7GetW bx b) rx)))
+                        (epBodyIdxW r)
+                    | suc li =>
+                        (λ (+j : Nat) →
+                        (λ (+q : I128) →
+                        (λ (+v : I128) →
+                        (λ (+dlo : I128) →
+                        (λ (+dhi : I128) →
+                        (λ (+loAct : WBool) →
+                        (λ (+hiAct : WBool) →
+                          mkConPrepW
+                            (wboolOr loAct hiAct)
+                            (match loAct motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue)
+                            (match loAct motive (λ _ → I128) | wtrue => dlo | wfalse => dhi)
+                            v wZero 0 W_LIM_U (limDofInvW li))
+                        (i128IsNeg dhi))
+                        (i128IsNeg dlo))
+                        (i128Sub (limHiW li) q))
+                        (i128Sub q (limLoW li)))
+                        (v9GetW qvel j))
+                        (v9GetW qpos j))
+                        (limJointIdxW li))
+            motive (λ _ → ConSetW)
+            | conPrepW active negLim d v px bodyB width diagU =>
+                (match active motive (λ _ → ConSetW)
+                  | wtrue =>
+                      (match (computeImpAndDW (i128Abs d) width diagU) motive (λ _ → ConSetW)
+                        | impDW impU dVal =>
+                            (λ (+kimpd : I128) →
+                              match limLeft motive (λ _ → ConSetW)
+                                | 0 =>
+                                    (match fk motive (λ _ → ConSetW)
+                                      | fkDataW bx bz _ _ _ _ =>
+                                          (λ (+hd : I128) →
+                                            match (pointJacW bodyB px hd bx bz) motive (λ _ → ConSetW)
+                                              | jacXZW jx jn =>
+                                                  (λ (+muJx : Vec9W) →
+                                                  (λ (+j0 : Vec9W) →
+                                                  (λ (+j1 : Vec9W) →
+                                                    collectConstraintsGoW r 0 qpos qvel fk lims
+                                                      (epSetSetW eps r
+                                                        (buildEpArefsGoW 3 px hd dVal kimpd qvel j0 j1 jn wZero wZero wZero))
+                                                      wtrue)
+                                                  (v9AddW jn muJx))
+                                                  (v9SubW jn muJx))
+                                                  (v9ScaleW MU_W jx))
+                                          (i128HalfTrunc d))
+                                | suc li =>
+                                    (λ (+vb : I128) →
+                                    (λ (+vTerm : I128) →
+                                      collectConstraintsGoW r li qpos qvel fk
+                                        (limSetSetW lims li (mkLimitConW wtrue negLim dVal (i128Sub vTerm kimpd)))
+                                        eps wtrue)
+                                    (match negLim motive (λ _ → I128) | wtrue => vb | wfalse => i128Neg vb))
+                                    (i128MulQ40 v B_CONST_W))
+                            (i128MulQ40 (i128MulQ40 d (i128FromU128 impU)) K_CONST_W))
+                  | wfalse =>
+                      collectConstraintsGoW r (pred limLeft) qpos qvel fk lims eps anyAcc))
+
+def collectAllConstraintsW : run Π (+qpos : Vec9W) → Π (+qvel : Vec9W) → Π (+fk : FKDataW) → ConSetW :=
+  λ (+qpos : Vec9W) → λ (+qvel : Vec9W) → λ (+fk : FKDataW) →
+    collectConstraintsGoW 22 6 qpos qvel fk limSetZeroW epSetZeroW wfalse
+
+-- ---------------------------------------------------------------------------
+-- 6. Primal Newton QP Solver and Implicit-Damping Semi-Implicit Euler
+-- ---------------------------------------------------------------------------
+
+def ghAddRowOptW : run Π (+needH : WBool) → Π (+gh : GradHessW) → Π (+qacc : Vec9W) →
+                       Π (+jRow : Vec9W) → Π (+dVal : I128) → Π (+aref : I128) → GradHessW :=
+  λ (+needH : WBool) → λ (+gh : GradHessW) → λ (+qacc : Vec9W) →
+  λ (+jRow : Vec9W) → λ (+dVal : I128) → λ (+aref : I128) →
+    (λ (+r : I128) →
+      match (i128IsNeg r) motive (λ _ → GradHessW)
+        | wtrue =>
+            (match gh motive (λ _ → GradHessW)
+              | gradHessW gAcc hAcc =>
+                  gradHessW (v9AxpyW gAcc (i128MulQ40 dVal r) jRow)
+                            (match needH motive (λ _ → Mat9W)
+                              | wtrue => m9AddRank1W hAcc dVal jRow
+                              | wfalse => hAcc))
+        | wfalse => gh)
+    (i128Sub (v9DotW jRow qacc) aref)
+
+def ghAddRowW : run Π (+gh : GradHessW) → Π (+qacc : Vec9W) →
+                    Π (+jRow : Vec9W) → Π (+dVal : I128) → Π (+aref : I128) → GradHessW :=
+  λ (+gh : GradHessW) → λ (+qacc : Vec9W) →
+  λ (+jRow : Vec9W) → λ (+dVal : I128) → λ (+aref : I128) →
+    ghAddRowOptW wtrue gh qacc jRow dVal aref
+
+def mkGradHessW : run Π (g : Vec9W) → Π (h : Mat9W) → GradHessW :=
+  λ (g : Vec9W) → λ (h : Mat9W) → gradHessW g h
+
+def ghAddLimitOptW : run Π (+needH : WBool) → Π (+gh : GradHessW) → Π (+qacc : Vec9W) →
+                         Π (+jIdx : Nat) → Π (+lim : LimitConW) → GradHessW :=
+  λ (+needH : WBool) → λ (+gh : GradHessW) → λ (+qacc : Vec9W) →
+  λ (+jIdx : Nat) → λ (+lim : LimitConW) →
+    match lim motive (λ _ → GradHessW)
+      | limitConW active neg dVal aref =>
+          (match active motive (λ _ → GradHessW)
+            | wtrue =>
+                (λ (+jq : I128) →
+                (λ (+r : I128) →
+                  match (i128IsNeg r) motive (λ _ → GradHessW)
+                    | wtrue =>
+                        (match gh motive (λ _ → GradHessW)
+                          | gradHessW gAcc hAcc =>
+                              (λ (+dr : I128) →
+                              (λ (+gDelta : I128) →
+                                mkGradHessW
+                                  (v9SetW gAcc jIdx (i128Add (v9GetW gAcc jIdx) gDelta))
+                                  (match needH motive (λ _ → Mat9W)
+                                    | wtrue => m9SetW hAcc jIdx jIdx (i128Add (m9GetW hAcc jIdx jIdx) dVal)
+                                    | wfalse => hAcc))
+                              (match neg motive (λ _ → I128) | wtrue => i128Neg dr | wfalse => dr))
+                              (i128MulQ40 dVal r))
+                    | wfalse => gh)
+                (i128Sub jq aref))
+                (match neg motive (λ _ → I128)
+                  | wtrue => i128Neg (v9GetW qacc jIdx)
+                  | wfalse => v9GetW qacc jIdx)
+            | wfalse => gh)
+
+def ghAddLimitW : run Π (+gh : GradHessW) → Π (+qacc : Vec9W) →
+                      Π (+jIdx : Nat) → Π (+lim : LimitConW) → GradHessW :=
+  λ (+gh : GradHessW) → λ (+qacc : Vec9W) →
+  λ (+jIdx : Nat) → λ (+lim : LimitConW) →
+    ghAddLimitOptW wtrue gh qacc jIdx lim
+
+def ghAddEpRowsOptW : run Π (+needH : WBool) → Π (+rem : Nat) → Π (+gh : GradHessW) → Π (+qacc : Vec9W) →
+                          Π (+j0 : Vec9W) → Π (+j1 : Vec9W) → Π (+jn : Vec9W) →
+                          Π (+dVal : I128) → Π (+aref0 : I128) → Π (+aref1 : I128) → Π (+arefN : I128) → GradHessW :=
+  λ (+needH : WBool) → λ (+rem : Nat) → λ (+gh : GradHessW) → λ (+qacc : Vec9W) →
+  λ (+j0 : Vec9W) → λ (+j1 : Vec9W) → λ (+jn : Vec9W) →
+  λ (+dVal : I128) → λ (+aref0 : I128) → λ (+aref1 : I128) → λ (+arefN : I128) →
+    match rem motive (λ _ → GradHessW)
+      | 0 => gh
+      | suc r =>
+          (λ (+jRow : Vec9W) →
+          (λ (+dv : I128) →
+          (λ (+ar : I128) →
+            ghAddEpRowsOptW needH r (ghAddRowOptW needH gh qacc jRow dv ar) qacc j0 j1 jn dVal aref0 aref1 arefN)
+          (match r motive (λ _ → I128)
+            | 0 => aref0
+            | suc r1 => (match r1 motive (λ _ → I128) | 0 => aref1 | suc _ => arefN)))
+          (match r motive (λ _ → I128)
+            | 0 => dVal
+            | suc r1 => (match r1 motive (λ _ → I128) | 0 => dVal | suc _ => i128Dbl dVal)))
+          (match r motive (λ _ → Vec9W)
+            | 0 => j0
+            | suc r1 => (match r1 motive (λ _ → Vec9W) | 0 => j1 | suc _ => jn))
+
+def ghAddEpOptW : run Π (+needH : WBool) → Π (+gh : GradHessW) → Π (+qacc : Vec9W) →
+                      Π (+b : Nat) → Π (+ep : EpConW) →
+                      Π (+bx : Vec7W) → Π (+bz : Vec7W) → GradHessW :=
+  λ (+needH : WBool) → λ (+gh : GradHessW) → λ (+qacc : Vec9W) →
+  λ (+b : Nat) → λ (+ep : EpConW) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+    match ep motive (λ _ → GradHessW)
+      | epConW active px hd dVal aref0 aref1 arefN =>
+          (match active motive (λ _ → GradHessW)
+            | wtrue =>
+                (match (pointJacW b px hd bx bz) motive (λ _ → GradHessW)
+                  | jacXZW jx jn =>
+                      (λ (+muJx : Vec9W) →
+                      (λ (+j0 : Vec9W) →
+                      (λ (+j1 : Vec9W) →
+                        ghAddEpRowsOptW needH 3 gh qacc j0 j1 jn dVal aref0 aref1 arefN)
+                      (v9AddW jn muJx))
+                      (v9SubW jn muJx))
+                      (v9ScaleW MU_W jx))
+            | wfalse => gh)
+
+def ghAddEpW : run Π (+gh : GradHessW) → Π (+qacc : Vec9W) →
+                   Π (+b : Nat) → Π (+ep : EpConW) →
+                   Π (+bx : Vec7W) → Π (+bz : Vec7W) → GradHessW :=
+  λ (+gh : GradHessW) → λ (+qacc : Vec9W) →
+  λ (+b : Nat) → λ (+ep : EpConW) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+    ghAddEpOptW wtrue gh qacc b ep bx bz
+
+def epGetW : run Π (+eps : EpSetW) → Π (+i : Nat) → EpConW :=
+  λ (+eps : EpSetW) → λ (+i : Nat) →
+    match eps motive (λ _ → EpConW)
+      | epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 =>
+          (match i motive (λ _ → EpConW)
+            | 0 => e0
+            | suc i1 =>
+                (match i1 motive (λ _ → EpConW)
+                  | 0 => e1
+                  | suc i2 =>
+                      (match i2 motive (λ _ → EpConW)
+                        | 0 => e2
+                        | suc i3 =>
+                            (match i3 motive (λ _ → EpConW)
+                              | 0 => e3
+                              | suc i4 =>
+                                  (match i4 motive (λ _ → EpConW)
+                                    | 0 => e4
+                                    | suc i5 =>
+                                        (match i5 motive (λ _ → EpConW)
+                                          | 0 => e5
+                                          | suc i6 =>
+                                              (match i6 motive (λ _ → EpConW)
+                                                | 0 => e6
+                                                | suc i7 =>
+                                                    (match i7 motive (λ _ → EpConW)
+                                                      | 0 => e7
+                                                      | suc i8 =>
+                                                          (match i8 motive (λ _ → EpConW)
+                                                            | 0 => e8
+                                                            | suc i9 =>
+                                                                (match i9 motive (λ _ → EpConW)
+                                                                  | 0 => e9
+                                                                  | suc i10 =>
+                                                                      (match i10 motive (λ _ → EpConW)
+                                                                        | 0 => e10
+                                                                        | suc i11 =>
+                                                                            (match i11 motive (λ _ → EpConW)
+                                                                              | 0 => e11
+                                                                              | suc i12 =>
+                                                                                  (match i12 motive (λ _ → EpConW)
+                                                                                    | 0 => e12
+                                                                                    | suc i13 =>
+                                                                                        (match i13 motive (λ _ → EpConW)
+                                                                                          | 0 => e13
+                                                                                          | suc i14 =>
+                                                                                              (match i14 motive (λ _ → EpConW)
+                                                                                                | 0 => e14
+                                                                                                | suc _ => e15)))))))))))))))
+
+def limGetW : run Π (+lims : LimSetW) → Π (+i : Nat) → LimitConW :=
+  λ (+lims : LimSetW) → λ (+i : Nat) →
+    match lims motive (λ _ → LimitConW)
+      | limSetW l3 l4 l5 l6 l7 l8 =>
+          (match i motive (λ _ → LimitConW)
+            | 0 => l3
+            | suc i1 =>
+                (match i1 motive (λ _ → LimitConW)
+                  | 0 => l4
+                  | suc i2 =>
+                      (match i2 motive (λ _ → LimitConW)
+                        | 0 => l5
+                        | suc i3 =>
+                            (match i3 motive (λ _ → LimitConW)
+                              | 0 => l6
+                              | suc i4 =>
+                                  (match i4 motive (λ _ → LimitConW)
+                                    | 0 => l7
+                                    | suc _ => l8)))))
+
+def evalGradHessEpsOptW : run Π (+needH : WBool) → Π (+eps : EpSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                              Π (+qacc : Vec9W) → Π (+gh : GradHessW) → Π (+rem : Nat) → GradHessW :=
+  λ (+needH : WBool) → λ (+eps : EpSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+gh : GradHessW) → λ (+rem : Nat) →
+    match rem motive (λ _ → GradHessW)
+      | 0 => gh
+      | suc i =>
+          (match (epGetW eps i) motive (λ _ → GradHessW)
+            | epConW active px hd dVal aref0 aref1 arefN =>
+                (match active motive (λ _ → GradHessW)
+                  | wtrue =>
+                      evalGradHessEpsOptW needH eps bx bz qacc
+                        (ghAddEpOptW needH gh qacc (epBodyIdxW i) (epConW wtrue px hd dVal aref0 aref1 arefN) bx bz)
+                        i
+                  | wfalse => evalGradHessEpsOptW needH eps bx bz qacc gh i))
+
+def evalGradHessLimsOptW : run Π (+needH : WBool) → Π (+lims : LimSetW) → Π (+qacc : Vec9W) →
+                               Π (+gh : GradHessW) → Π (+rem : Nat) → GradHessW :=
+  λ (+needH : WBool) → λ (+lims : LimSetW) → λ (+qacc : Vec9W) → λ (+gh : GradHessW) → λ (+rem : Nat) →
+    match rem motive (λ _ → GradHessW)
+      | 0 => gh
+      | suc i =>
+          (match (limGetW lims i) motive (λ _ → GradHessW)
+            | limitConW active neg dVal aref =>
+                (match active motive (λ _ → GradHessW)
+                  | wtrue =>
+                      evalGradHessLimsOptW needH lims qacc
+                        (ghAddLimitOptW needH gh qacc (plus 3 i) (limitConW wtrue neg dVal aref))
+                        i
+                  | wfalse => evalGradHessLimsOptW needH lims qacc gh i))
+
+def evalGradHessOptW : run Π (+needH : WBool) → Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                           Π (+qacc : Vec9W) → Π (+g0 : Vec9W) → Π (+h0 : Mat9W) → GradHessW :=
+  λ (+needH : WBool) → λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+g0 : Vec9W) → λ (+h0 : Mat9W) →
+    match cs motive (λ _ → GradHessW)
+      | conSetW _ lims eps =>
+          evalGradHessLimsOptW needH lims qacc
+            (evalGradHessEpsOptW needH eps bx bz qacc (gradHessW g0 h0) 16)
+            6
+
+def evalGradHessW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                        Π (+qacc : Vec9W) → Π (+g0 : Vec9W) → Π (+h0 : Mat9W) → GradHessW :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+g0 : Vec9W) → λ (+h0 : Mat9W) →
+    evalGradHessOptW wtrue cs bx bz qacc g0 h0
+
+def buildResLimW : run Π (+lim : LimitConW) → Π (+jIdx : Nat) →
+                       Π (+qacc : Vec9W) → Π (+da : Vec9W) → ResLimW :=
+  λ (+lim : LimitConW) → λ (+jIdx : Nat) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+    match lim motive (λ _ → ResLimW)
+      | limitConW active neg dVal aref =>
+          (match active motive (λ _ → ResLimW)
+            | wtrue =>
+                (match neg motive (λ _ → ResLimW)
+                  | wtrue =>
+                      resLimW wtrue dVal
+                        (i128Sub (i128Neg (v9GetW qacc jIdx)) aref)
+                        (i128Neg (v9GetW da jIdx))
+                  | wfalse =>
+                      resLimW wtrue dVal
+                        (i128Sub (v9GetW qacc jIdx) aref)
+                        (v9GetW da jIdx))
+            | wfalse => resLimW wfalse wZero wZero wZero)
+
+def buildResEpW : run Π (+ep : EpConW) → Π (+b : Nat) →
+                      Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                      Π (+qacc : Vec9W) → Π (+da : Vec9W) → ResEpW :=
+  λ (+ep : EpConW) → λ (+b : Nat) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+    match ep motive (λ _ → ResEpW)
+      | epConW active px hd dVal aref0 aref1 arefN =>
+          (match active motive (λ _ → ResEpW)
+            | wtrue =>
+                (match (pointJacW b px hd bx bz) motive (λ _ → ResEpW)
+                  | jacXZW jx jn =>
+                      (λ (+muJx : Vec9W) →
+                      (λ (+j0 : Vec9W) →
+                      (λ (+j1 : Vec9W) →
+                        mkResEpW wtrue dVal
+                          (i128Sub (v9DotW jn qacc) arefN) (v9DotW jn da)
+                          (i128Sub (v9DotW j1 qacc) aref1) (v9DotW j1 da)
+                          (i128Sub (v9DotW j0 qacc) aref0) (v9DotW j0 da))
+                      (v9AddW jn muJx))
+                      (v9SubW jn muJx))
+                      (v9ScaleW MU_W jx))
+            | wfalse => mkResEpW wfalse wZero wZero wZero wZero wZero wZero wZero)
+
+def buildResSetW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                       Π (+qacc : Vec9W) → Π (+da : Vec9W) → ResSetW :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+    match cs motive (λ _ → ResSetW)
+      | conSetW _ lims eps =>
+          (match lims motive (λ _ → ResSetW)
+            | limSetW l3 l4 l5 l6 l7 l8 =>
+                (match eps motive (λ _ → ResSetW)
+                  | epSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 =>
+                      resSetW
+                        (resLimSetW
+                          (buildResLimW l3 3 qacc da) (buildResLimW l4 4 qacc da)
+                          (buildResLimW l5 5 qacc da) (buildResLimW l6 6 qacc da)
+                          (buildResLimW l7 7 qacc da) (buildResLimW l8 8 qacc da))
+                        (resEpSetW
+                          (buildResEpW e0 0 bx bz qacc da) (buildResEpW e1 0 bx bz qacc da)
+                          (buildResEpW e2 0 bx bz qacc da) (buildResEpW e3 0 bx bz qacc da)
+                          (buildResEpW e4 1 bx bz qacc da) (buildResEpW e5 1 bx bz qacc da)
+                          (buildResEpW e6 2 bx bz qacc da) (buildResEpW e7 2 bx bz qacc da)
+                          (buildResEpW e8 3 bx bz qacc da) (buildResEpW e9 3 bx bz qacc da)
+                          (buildResEpW e10 4 bx bz qacc da) (buildResEpW e11 4 bx bz qacc da)
+                          (buildResEpW e12 5 bx bz qacc da) (buildResEpW e13 5 bx bz qacc da)
+                          (buildResEpW e14 6 bx bz qacc da) (buildResEpW e15 6 bx bz qacc da))))
+
+def phiAddTermW : run Π (+pd : PhiDW) → Π (+alpha : I128) →
+                      Π (+dVal : I128) → Π (+r0 : I128) → Π (+jda : I128) → PhiDW :=
+  λ (+pd : PhiDW) → λ (+alpha : I128) →
+  λ (+dVal : I128) → λ (+r0 : I128) → λ (+jda : I128) →
+    (λ (+ra : I128) →
+      match (i128IsNeg ra) motive (λ _ → PhiDW)
+        | wtrue =>
+            (match pd motive (λ _ → PhiDW)
+              | phiDW p1 p2 =>
+                  (λ (+dj : I128) →
+                    mkPhiDW (i128Add p1 (i128MulQ40 dj ra)) (i128Add p2 (i128MulQ40 dj jda)))
+                  (i128MulQ40 dVal jda))
+        | wfalse => pd)
+    (i128Add r0 (i128MulQ40 alpha jda))
+
+def phiAddLimW : run Π (+pd : PhiDW) → Π (+alpha : I128) → Π (+rl : ResLimW) → PhiDW :=
+  λ (+pd : PhiDW) → λ (+alpha : I128) → λ (+rl : ResLimW) →
+    match rl motive (λ _ → PhiDW)
+      | resLimW active dVal r0 jda =>
+          (match active motive (λ _ → PhiDW)
+            | wtrue => phiAddTermW pd alpha dVal r0 jda
+            | wfalse => pd)
+
+def phiAddEpW : run Π (+pd : PhiDW) → Π (+alpha : I128) → Π (+re : ResEpW) → PhiDW :=
+  λ (+pd : PhiDW) → λ (+alpha : I128) → λ (+re : ResEpW) →
+    match re motive (λ _ → PhiDW)
+      | resEpW active dVal r0n jdan r01 jda1 r00 jda0 =>
+          (match active motive (λ _ → PhiDW)
+            | wtrue =>
+                phiAddTermW
+                  (phiAddTermW
+                    (phiAddTermW pd alpha (i128Dbl dVal) r0n jdan)
+                    alpha dVal r01 jda1)
+                  alpha dVal r00 jda0
+            | wfalse => pd)
+
+def resEpGetW : run Π (+eps : ResEpSetW) → Π (+i : Nat) → ResEpW :=
+  λ (+eps : ResEpSetW) → λ (+i : Nat) →
+    match eps motive (λ _ → ResEpW)
+      | resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 =>
+          (match i motive (λ _ → ResEpW)
+            | 0 => e0
+            | suc i1 =>
+                (match i1 motive (λ _ → ResEpW)
+                  | 0 => e1
+                  | suc i2 =>
+                      (match i2 motive (λ _ → ResEpW)
+                        | 0 => e2
+                        | suc i3 =>
+                            (match i3 motive (λ _ → ResEpW)
+                              | 0 => e3
+                              | suc i4 =>
+                                  (match i4 motive (λ _ → ResEpW)
+                                    | 0 => e4
+                                    | suc i5 =>
+                                        (match i5 motive (λ _ → ResEpW)
+                                          | 0 => e5
+                                          | suc i6 =>
+                                              (match i6 motive (λ _ → ResEpW)
+                                                | 0 => e6
+                                                | suc i7 =>
+                                                    (match i7 motive (λ _ → ResEpW)
+                                                      | 0 => e7
+                                                      | suc i8 =>
+                                                          (match i8 motive (λ _ → ResEpW)
+                                                            | 0 => e8
+                                                            | suc i9 =>
+                                                                (match i9 motive (λ _ → ResEpW)
+                                                                  | 0 => e9
+                                                                  | suc i10 =>
+                                                                      (match i10 motive (λ _ → ResEpW)
+                                                                        | 0 => e10
+                                                                        | suc i11 =>
+                                                                            (match i11 motive (λ _ → ResEpW)
+                                                                              | 0 => e11
+                                                                              | suc i12 =>
+                                                                                  (match i12 motive (λ _ → ResEpW)
+                                                                                    | 0 => e12
+                                                                                    | suc i13 =>
+                                                                                        (match i13 motive (λ _ → ResEpW)
+                                                                                          | 0 => e13
+                                                                                          | suc i14 =>
+                                                                                              (match i14 motive (λ _ → ResEpW)
+                                                                                                | 0 => e14
+                                                                                                | suc _ => e15)))))))))))))))
+
+def resLimGetW : run Π (+lims : ResLimSetW) → Π (+i : Nat) → ResLimW :=
+  λ (+lims : ResLimSetW) → λ (+i : Nat) →
+    match lims motive (λ _ → ResLimW)
+      | resLimSetW l3 l4 l5 l6 l7 l8 =>
+          (match i motive (λ _ → ResLimW)
+            | 0 => l3
+            | suc i1 =>
+                (match i1 motive (λ _ → ResLimW)
+                  | 0 => l4
+                  | suc i2 =>
+                      (match i2 motive (λ _ → ResLimW)
+                        | 0 => l5
+                        | suc i3 =>
+                            (match i3 motive (λ _ → ResLimW)
+                              | 0 => l6
+                              | suc i4 =>
+                                  (match i4 motive (λ _ → ResLimW)
+                                    | 0 => l7
+                                    | suc _ => l8)))))
+
+def phiDerivsEpsW : run Π (+eps : ResEpSetW) → Π (+alpha : I128) → Π (+pd : PhiDW) → Π (+rem : Nat) → PhiDW :=
+  λ (+eps : ResEpSetW) → λ (+alpha : I128) → λ (+pd : PhiDW) → λ (+rem : Nat) →
+    match rem motive (λ _ → PhiDW)
+      | 0 => pd
+      | suc i => phiDerivsEpsW eps alpha (phiAddEpW pd alpha (resEpGetW eps i)) i
+
+def phiDerivsLimsW : run Π (+lims : ResLimSetW) → Π (+alpha : I128) → Π (+pd : PhiDW) → Π (+rem : Nat) → PhiDW :=
+  λ (+lims : ResLimSetW) → λ (+alpha : I128) → λ (+pd : PhiDW) → λ (+rem : Nat) →
+    match rem motive (λ _ → PhiDW)
+      | 0 => pd
+      | suc i => phiDerivsLimsW lims alpha (phiAddLimW pd alpha (resLimGetW lims i)) i
+
+def phiDerivsW : run Π (+rs : ResSetW) → Π (+dMa : I128) → Π (+dMd : I128) →
+                     Π (+alpha : I128) → PhiDW :=
+  λ (+rs : ResSetW) → λ (+dMa : I128) → λ (+dMd : I128) → λ (+alpha : I128) →
+    match rs motive (λ _ → PhiDW)
+      | resSetW lims eps =>
+          phiDerivsLimsW lims alpha
+            (phiDerivsEpsW eps alpha (mkPhiDW (i128Add dMa (i128MulQ40 alpha dMd)) dMd) 16)
+            6
+
+def phiAddDirectLimW : run Π (+pd : PhiDW) → Π (+alpha : I128) →
+                           Π (+jIdx : Nat) → Π (+lim : LimitConW) →
+                           Π (+qacc : Vec9W) → Π (+da : Vec9W) → PhiDW :=
+  λ (+pd : PhiDW) → λ (+alpha : I128) →
+  λ (+jIdx : Nat) → λ (+lim : LimitConW) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+    match lim motive (λ _ → PhiDW)
+      | limitConW active neg dVal aref =>
+          (match active motive (λ _ → PhiDW)
+            | wtrue =>
+                (λ (+q0 : I128) →
+                (λ (+da0 : I128) →
+                (λ (+jq : I128) →
+                (λ (+jda : I128) →
+                  phiAddTermW pd alpha dVal (i128Sub jq aref) jda)
+                (match neg motive (λ _ → I128) | wtrue => i128Neg da0 | wfalse => da0))
+                (match neg motive (λ _ → I128) | wtrue => i128Neg q0 | wfalse => q0))
+                (v9GetW da jIdx))
+                (v9GetW qacc jIdx)
+            | wfalse => pd)
+
+def phiAddDirectEpRowsW : run Π (+rem : Nat) → Π (+pd : PhiDW) → Π (+alpha : I128) →
+                              Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                              Π (+j0 : Vec9W) → Π (+j1 : Vec9W) → Π (+jn : Vec9W) →
+                              Π (+dVal : I128) → Π (+aref0 : I128) → Π (+aref1 : I128) → Π (+arefN : I128) → PhiDW :=
+  λ (+rem : Nat) → λ (+pd : PhiDW) → λ (+alpha : I128) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+  λ (+j0 : Vec9W) → λ (+j1 : Vec9W) → λ (+jn : Vec9W) →
+  λ (+dVal : I128) → λ (+aref0 : I128) → λ (+aref1 : I128) → λ (+arefN : I128) →
+    match rem motive (λ _ → PhiDW)
+      | 0 => pd
+      | suc r =>
+          (λ (+jRow : Vec9W) →
+          (λ (+dv : I128) →
+          (λ (+ar : I128) →
+            phiAddDirectEpRowsW r
+              (phiAddTermW pd alpha dv (i128Sub (v9DotW jRow qacc) ar) (v9DotW jRow da))
+              alpha qacc da j0 j1 jn dVal aref0 aref1 arefN)
+          (match r motive (λ _ → I128)
+            | 0 => aref0
+            | suc r1 => (match r1 motive (λ _ → I128) | 0 => aref1 | suc _ => arefN)))
+          (match r motive (λ _ → I128)
+            | 0 => dVal
+            | suc r1 => (match r1 motive (λ _ → I128) | 0 => dVal | suc _ => i128Dbl dVal)))
+          (match r motive (λ _ → Vec9W)
+            | 0 => j0
+            | suc r1 => (match r1 motive (λ _ → Vec9W) | 0 => j1 | suc _ => jn))
+
+def phiAddDirectEpW : run Π (+pd : PhiDW) → Π (+alpha : I128) →
+                          Π (+b : Nat) → Π (+ep : EpConW) →
+                          Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                          Π (+qacc : Vec9W) → Π (+da : Vec9W) → PhiDW :=
+  λ (+pd : PhiDW) → λ (+alpha : I128) →
+  λ (+b : Nat) → λ (+ep : EpConW) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+    match ep motive (λ _ → PhiDW)
+      | epConW active px hd dVal aref0 aref1 arefN =>
+          (match active motive (λ _ → PhiDW)
+            | wtrue =>
+                (match (pointJacW b px hd bx bz) motive (λ _ → PhiDW)
+                  | jacXZW jx jn =>
+                      (λ (+muJx : Vec9W) →
+                      (λ (+j0 : Vec9W) →
+                      (λ (+j1 : Vec9W) →
+                        phiAddDirectEpRowsW 3 pd alpha qacc da j0 j1 jn dVal aref0 aref1 arefN)
+                      (v9AddW jn muJx))
+                      (v9SubW jn muJx))
+                      (v9ScaleW MU_W jx))
+            | wfalse => pd)
+
+def phiDerivsDirectEpsW : run Π (+eps : EpSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                              Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                              Π (+alpha : I128) → Π (+pd : PhiDW) → Π (+rem : Nat) → PhiDW :=
+  λ (+eps : EpSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+  λ (+alpha : I128) → λ (+pd : PhiDW) → λ (+rem : Nat) →
+    match rem motive (λ _ → PhiDW)
+      | 0 => pd
+      | suc i =>
+          (match (epGetW eps i) motive (λ _ → PhiDW)
+            | epConW active px hd dVal aref0 aref1 arefN =>
+                (match active motive (λ _ → PhiDW)
+                  | wtrue =>
+                      phiDerivsDirectEpsW eps bx bz qacc da alpha
+                        (phiAddDirectEpW pd alpha (epBodyIdxW i)
+                          (epConW wtrue px hd dVal aref0 aref1 arefN) bx bz qacc da)
+                        i
+                  | wfalse => phiDerivsDirectEpsW eps bx bz qacc da alpha pd i))
+
+def phiDerivsDirectLimsW : run Π (+lims : LimSetW) → Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                               Π (+alpha : I128) → Π (+pd : PhiDW) → Π (+rem : Nat) → PhiDW :=
+  λ (+lims : LimSetW) → λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+  λ (+alpha : I128) → λ (+pd : PhiDW) → λ (+rem : Nat) →
+    match rem motive (λ _ → PhiDW)
+      | 0 => pd
+      | suc i =>
+          (match (limGetW lims i) motive (λ _ → PhiDW)
+            | limitConW active neg dVal aref =>
+                (match active motive (λ _ → PhiDW)
+                  | wtrue =>
+                      phiDerivsDirectLimsW lims qacc da alpha
+                        (phiAddDirectLimW pd alpha (plus 3 i) (limitConW wtrue neg dVal aref) qacc da)
+                        i
+                  | wfalse => phiDerivsDirectLimsW lims qacc da alpha pd i))
+
+data PhiRowTripleW : Type where
+  phiRowTripleW : Π (+dv : I128) → Π (+r0 : I128) → Π (+jda : I128) → PhiRowTripleW
+
+def mkPhiRowTripleW : run Π (+dv : I128) → Π (+r0 : I128) → Π (+jda : I128) → PhiRowTripleW :=
+  λ (+dv : I128) → λ (+r0 : I128) → λ (+jda : I128) → phiRowTripleW dv r0 jda
+
+def phiAddUnifiedRowsW : run Π (+rem : Nat) → Π (+isLim : WBool) →
+                             Π (+pd : PhiDW) → Π (+alpha : I128) →
+                             Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                             Π (+j0 : Vec9W) → Π (+j1 : Vec9W) → Π (+jn : Vec9W) →
+                             Π (+dVal : I128) → Π (+aref0 : I128) → Π (+aref1 : I128) → Π (+arefN : I128) →
+                             Π (+limR0 : I128) → Π (+limJda : I128) → PhiDW :=
+  λ (+rem : Nat) → λ (+isLim : WBool) →
+  λ (+pd : PhiDW) → λ (+alpha : I128) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+  λ (+j0 : Vec9W) → λ (+j1 : Vec9W) → λ (+jn : Vec9W) →
+  λ (+dVal : I128) → λ (+aref0 : I128) → λ (+aref1 : I128) → λ (+arefN : I128) →
+  λ (+limR0 : I128) → λ (+limJda : I128) →
+    match rem motive (λ _ → PhiDW)
+      | 0 => pd
+      | suc r =>
+          (match (match isLim motive (λ _ → PhiRowTripleW)
+                    | wtrue => mkPhiRowTripleW dVal limR0 limJda
+                    | wfalse =>
+                        (λ (+jRow : Vec9W) →
+                        (λ (+dv : I128) →
+                        (λ (+ar : I128) →
+                          mkPhiRowTripleW dv (i128Sub (v9DotW jRow qacc) ar) (v9DotW jRow da))
+                        (match r motive (λ _ → I128)
+                          | 0 => aref0
+                          | suc r1 => (match r1 motive (λ _ → I128) | 0 => aref1 | suc _ => arefN)))
+                        (match r motive (λ _ → I128)
+                          | 0 => dVal
+                          | suc r1 => (match r1 motive (λ _ → I128) | 0 => dVal | suc _ => i128Dbl dVal)))
+                        (match r motive (λ _ → Vec9W)
+                          | 0 => j0
+                          | suc r1 => (match r1 motive (λ _ → Vec9W) | 0 => j1 | suc _ => jn)))
+            motive (λ _ → PhiDW)
+            | phiRowTripleW dv r0 jda =>
+                phiAddUnifiedRowsW r isLim (phiAddTermW pd alpha dv r0 jda)
+                  alpha qacc da j0 j1 jn dVal aref0 aref1 arefN limR0 limJda)
+
+data PhiSlotW : Type where
+  phiSlotW :
+    Π (+active : WBool) → Π (+isLim : WBool) → Π (+dVal : I128) →
+    Π (+j0 : Vec9W) → Π (+j1 : Vec9W) → Π (+jn : Vec9W) →
+    Π (+aref0 : I128) → Π (+aref1 : I128) → Π (+arefN : I128) →
+    Π (+limR0 : I128) → Π (+limJda : I128) → PhiSlotW
+
+def mkPhiSlotW : run
+    Π (+active : WBool) → Π (+isLim : WBool) → Π (+dVal : I128) →
+    Π (+j0 : Vec9W) → Π (+j1 : Vec9W) → Π (+jn : Vec9W) →
+    Π (+aref0 : I128) → Π (+aref1 : I128) → Π (+arefN : I128) →
+    Π (+limR0 : I128) → Π (+limJda : I128) → PhiSlotW :=
+  λ (+active : WBool) → λ (+isLim : WBool) → λ (+dVal : I128) →
+  λ (+j0 : Vec9W) → λ (+j1 : Vec9W) → λ (+jn : Vec9W) →
+  λ (+aref0 : I128) → λ (+aref1 : I128) → λ (+arefN : I128) →
+  λ (+limR0 : I128) → λ (+limJda : I128) →
+    phiSlotW active isLim dVal j0 j1 jn aref0 aref1 arefN limR0 limJda
+
+def phiDerivsDirectGoW : run Π (+rem : Nat) → Π (+epLeft : Nat) →
+                             Π (+lims : LimSetW) → Π (+eps : EpSetW) →
+                             Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                             Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                             Π (+alpha : I128) → Π (+pd : PhiDW) → PhiDW :=
+  λ (+rem : Nat) → λ (+epLeft : Nat) →
+  λ (+lims : LimSetW) → λ (+eps : EpSetW) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+  λ (+alpha : I128) → λ (+pd : PhiDW) →
+    match rem motive (λ _ → PhiDW)
+      | 0 => pd
+      | suc r =>
+          (match (match epLeft motive (λ _ → PhiSlotW)
+                    | 0 =>
+                        (match (limGetW lims r) motive (λ _ → PhiSlotW)
+                          | limitConW active neg dVal aref =>
+                              (match active motive (λ _ → PhiSlotW)
+                                | wtrue =>
+                                    (λ (+jIdx : Nat) →
+                                    (λ (+q0 : I128) →
+                                    (λ (+da0 : I128) →
+                                    (λ (+jq : I128) →
+                                    (λ (+jda : I128) →
+                                      mkPhiSlotW wtrue wtrue dVal v9ZeroW v9ZeroW v9ZeroW
+                                        wZero wZero wZero (i128Sub jq aref) jda)
+                                    (match neg motive (λ _ → I128) | wtrue => i128Neg da0 | wfalse => da0))
+                                    (match neg motive (λ _ → I128) | wtrue => i128Neg q0 | wfalse => q0))
+                                    (v9GetW da jIdx))
+                                    (v9GetW qacc jIdx))
+                                    (limJointIdxW r)
+                                | wfalse =>
+                                    mkPhiSlotW wfalse wtrue wZero v9ZeroW v9ZeroW v9ZeroW wZero wZero wZero wZero wZero))
+                    | suc ei =>
+                        (match (epGetW eps ei) motive (λ _ → PhiSlotW)
+                          | epConW active px hd dVal aref0 aref1 arefN =>
+                              (match active motive (λ _ → PhiSlotW)
+                                | wtrue =>
+                                    (match (pointJacW (epBodyIdxW ei) px hd bx bz) motive (λ _ → PhiSlotW)
+                                      | jacXZW jx jn =>
+                                          (λ (+muJx : Vec9W) →
+                                            mkPhiSlotW wtrue wfalse dVal
+                                              (v9SubW jn muJx) (v9AddW jn muJx) jn
+                                              aref0 aref1 arefN wZero wZero)
+                                          (v9ScaleW MU_W jx))
+                                | wfalse =>
+                                    mkPhiSlotW wfalse wfalse wZero v9ZeroW v9ZeroW v9ZeroW wZero wZero wZero wZero wZero)))
+            motive (λ _ → PhiDW)
+            | phiSlotW active isLim dVal j0 j1 jn aref0 aref1 arefN limR0 limJda =>
+                phiDerivsDirectGoW r (pred epLeft) lims eps bx bz qacc da alpha
+                  (match active motive (λ _ → PhiDW)
+                    | wtrue =>
+                        phiAddUnifiedRowsW
+                          (match isLim motive (λ _ → Nat) | wtrue => 1 | wfalse => 3)
+                          isLim pd alpha qacc da j0 j1 jn dVal aref0 aref1 arefN limR0 limJda
+                    | wfalse => pd))
+
+def phiDerivsDirectW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                           Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                           Π (+dMa : I128) → Π (+dMd : I128) → Π (+alpha : I128) → PhiDW :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+  λ (+dMa : I128) → λ (+dMd : I128) → λ (+alpha : I128) →
+    match cs motive (λ _ → PhiDW)
+      | conSetW _ lims eps =>
+          phiDerivsDirectGoW 22 16 lims eps bx bz qacc da alpha
+            (mkPhiDW (i128Add dMa (i128MulQ40 alpha dMd)) dMd)
+
+def lineSearchStepW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                          Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                          Π (+dMa : I128) → Π (+dMd : I128) →
+                          Π (+lo : I128) → Π (+hi : I128) → Π (+alpha : I128) →
+                          Π (+rem : Nat) → I128 :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+  λ (+dMa : I128) → λ (+dMd : I128) →
+  λ (+lo : I128) → λ (+hi : I128) → λ (+alpha : I128) →
+  λ (+rem : Nat) →
+    match rem motive (λ _ → I128)
+      | 0 => alpha
+      | suc r =>
+          (match (phiDerivsDirectW cs bx bz qacc da dMa dMd alpha) motive (λ _ → I128)
+            | phiDW p1 p2 =>
+                (match (i128IsZero p1) motive (λ _ → I128)
+                  | wtrue => alpha
+                  | wfalse =>
+                      (match (u128Le (i128Abs (i128Sub hi lo)) u128One) motive (λ _ → I128)
+                        | wtrue => alpha
+                        | wfalse =>
+                            (λ (+lo2 : I128) →
+                            (λ (+hi2 : I128) →
+                            (λ (+mid : I128) →
+                            (λ (+cand : I128) →
+                            (λ (+nxt : I128) →
+                              lineSearchStepW cs bx bz qacc da dMa dMd lo2 hi2 nxt r)
+                            (match (i128Lt lo2 cand) motive (λ _ → I128)
+                              | wtrue =>
+                                  (match (i128Lt cand hi2) motive (λ _ → I128)
+                                    | wtrue => cand
+                                    | wfalse => mid)
+                              | wfalse => mid))
+                            (match (i128IsPos p2) motive (λ _ → I128)
+                              | wtrue => i128Sub alpha (i128DivQ40 p1 p2)
+                              | wfalse => mid))
+                            (i128HalfTrunc (i128Add lo2 hi2)))
+                            (match (i128IsNeg p1) motive (λ _ → I128) | wtrue => hi | wfalse => alpha))
+                            (match (i128IsNeg p1) motive (λ _ → I128) | wtrue => alpha | wfalse => lo))))
+
+def lineSearchGoW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                        Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                        Π (+dMa : I128) → Π (+dMd : I128) →
+                        Π (+isFirst : WBool) → Π (+lo : I128) → Π (+hi : I128) → Π (+alpha : I128) →
+                        Π (+rem : Nat) → I128 :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+  λ (+dMa : I128) → λ (+dMd : I128) →
+  λ (+isFirst : WBool) → λ (+lo : I128) → λ (+hi : I128) → λ (+alpha : I128) →
+  λ (+rem : Nat) →
+    match rem motive (λ _ → I128)
+      | 0 => alpha
+      | suc r =>
+          (match (phiDerivsDirectW cs bx bz qacc da dMa dMd alpha) motive (λ _ → I128)
+            | phiDW p1 p2 =>
+                (match isFirst motive (λ _ → I128)
+                  | wtrue =>
+                      (match (i128IsPos p1) motive (λ _ → I128)
+                        | wtrue => lineSearchGoW cs bx bz qacc da dMa dMd wfalse wZero wOne wHalf r
+                        | wfalse => wOne)
+                  | wfalse =>
+                      (match (i128IsZero p1) motive (λ _ → I128)
+                        | wtrue => alpha
+                        | wfalse =>
+                            (match (u128Le (i128Abs (i128Sub hi lo)) u128One) motive (λ _ → I128)
+                              | wtrue => alpha
+                              | wfalse =>
+                                  (λ (+lo2 : I128) →
+                                  (λ (+hi2 : I128) →
+                                  (λ (+mid : I128) →
+                                  (λ (+cand : I128) →
+                                  (λ (+nxt : I128) →
+                                    lineSearchGoW cs bx bz qacc da dMa dMd wfalse lo2 hi2 nxt r)
+                                  (match (i128Lt lo2 cand) motive (λ _ → I128)
+                                    | wtrue =>
+                                        (match (i128Lt cand hi2) motive (λ _ → I128)
+                                          | wtrue => cand
+                                          | wfalse => mid)
+                                    | wfalse => mid))
+                                  (match (i128IsPos p2) motive (λ _ → I128)
+                                    | wtrue => i128Sub alpha (i128DivQ40 p1 p2)
+                                    | wfalse => mid))
+                                  (i128HalfTrunc (i128Add lo2 hi2)))
+                                  (match (i128IsNeg p1) motive (λ _ → I128) | wtrue => hi | wfalse => alpha))
+                                  (match (i128IsNeg p1) motive (λ _ → I128) | wtrue => alpha | wfalse => lo)))))
+
+def resLimZeroW : run ResLimW := resLimW wfalse wZero wZero wZero
+def resEpZeroW  : run ResEpW  := mkResEpW wfalse wZero wZero wZero wZero wZero wZero wZero
+
+def resLimSetZeroW : run ResLimSetW :=
+  resLimSetW resLimZeroW resLimZeroW resLimZeroW resLimZeroW resLimZeroW resLimZeroW
+
+def resEpSetZeroW : run ResEpSetW :=
+  resEpSetW resEpZeroW resEpZeroW resEpZeroW resEpZeroW
+            resEpZeroW resEpZeroW resEpZeroW resEpZeroW
+            resEpZeroW resEpZeroW resEpZeroW resEpZeroW
+            resEpZeroW resEpZeroW resEpZeroW resEpZeroW
+
+def resLimSetSetW : run Π (+lims : ResLimSetW) → Π (+i : Nat) → Π (+c : ResLimW) → ResLimSetW :=
+  λ (+lims : ResLimSetW) → λ (+i : Nat) → λ (+c : ResLimW) →
+    match lims motive (λ _ → ResLimSetW)
+      | resLimSetW l3 l4 l5 l6 l7 l8 =>
+          (match i motive (λ _ → ResLimSetW)
+            | 0 => resLimSetW c l4 l5 l6 l7 l8
+            | suc i1 => (match i1 motive (λ _ → ResLimSetW)
+              | 0 => resLimSetW l3 c l5 l6 l7 l8
+              | suc i2 => (match i2 motive (λ _ → ResLimSetW)
+                | 0 => resLimSetW l3 l4 c l6 l7 l8
+                | suc i3 => (match i3 motive (λ _ → ResLimSetW)
+                  | 0 => resLimSetW l3 l4 l5 c l7 l8
+                  | suc i4 => (match i4 motive (λ _ → ResLimSetW)
+                    | 0 => resLimSetW l3 l4 l5 l6 c l8
+                    | suc _ => resLimSetW l3 l4 l5 l6 l7 c)))))
+
+def resEpSetSetW : run Π (+eps : ResEpSetW) → Π (+i : Nat) → Π (+c : ResEpW) → ResEpSetW :=
+  λ (+eps : ResEpSetW) → λ (+i : Nat) → λ (+c : ResEpW) →
+    match eps motive (λ _ → ResEpSetW)
+      | resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 =>
+          (match i motive (λ _ → ResEpSetW)
+            | 0 => resEpSetW c e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+            | suc i1 => (match i1 motive (λ _ → ResEpSetW)
+              | 0 => resEpSetW e0 c e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+              | suc i2 => (match i2 motive (λ _ → ResEpSetW)
+                | 0 => resEpSetW e0 e1 c e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+                | suc i3 => (match i3 motive (λ _ → ResEpSetW)
+                  | 0 => resEpSetW e0 e1 e2 c e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+                  | suc i4 => (match i4 motive (λ _ → ResEpSetW)
+                    | 0 => resEpSetW e0 e1 e2 e3 c e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+                    | suc i5 => (match i5 motive (λ _ → ResEpSetW)
+                      | 0 => resEpSetW e0 e1 e2 e3 e4 c e6 e7 e8 e9 e10 e11 e12 e13 e14 e15
+                      | suc i6 => (match i6 motive (λ _ → ResEpSetW)
+                        | 0 => resEpSetW e0 e1 e2 e3 e4 e5 c e7 e8 e9 e10 e11 e12 e13 e14 e15
+                        | suc i7 => (match i7 motive (λ _ → ResEpSetW)
+                          | 0 => resEpSetW e0 e1 e2 e3 e4 e5 e6 c e8 e9 e10 e11 e12 e13 e14 e15
+                          | suc i8 => (match i8 motive (λ _ → ResEpSetW)
+                            | 0 => resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 c e9 e10 e11 e12 e13 e14 e15
+                            | suc i9 => (match i9 motive (λ _ → ResEpSetW)
+                              | 0 => resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 c e10 e11 e12 e13 e14 e15
+                              | suc i10 => (match i10 motive (λ _ → ResEpSetW)
+                                | 0 => resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 c e11 e12 e13 e14 e15
+                                | suc i11 => (match i11 motive (λ _ → ResEpSetW)
+                                  | 0 => resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 c e12 e13 e14 e15
+                                  | suc i12 => (match i12 motive (λ _ → ResEpSetW)
+                                    | 0 => resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 c e13 e14 e15
+                                    | suc i13 => (match i13 motive (λ _ → ResEpSetW)
+                                      | 0 => resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 c e14 e15
+                                      | suc i14 => (match i14 motive (λ _ → ResEpSetW)
+                                        | 0 => resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 c e15
+                                        | suc _ => resEpSetW e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 c)))))))))))))))
+
+def buildResLimsGoW : run Π (+rem : Nat) → Π (+lims : LimSetW) →
+                          Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                          Π (+acc : ResLimSetW) → ResLimSetW :=
+  λ (+rem : Nat) → λ (+lims : LimSetW) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) → λ (+acc : ResLimSetW) →
+    match rem motive (λ _ → ResLimSetW)
+      | 0 => acc
+      | suc i =>
+          (match (limGetW lims i) motive (λ _ → ResLimSetW)
+            | limitConW active neg dVal aref =>
+                (match active motive (λ _ → ResLimSetW)
+                  | wtrue =>
+                      (λ (+jIdx : Nat) →
+                      (λ (+q0 : I128) →
+                      (λ (+da0 : I128) →
+                      (λ (+jq : I128) →
+                      (λ (+jda : I128) →
+                        buildResLimsGoW i lims qacc da
+                          (resLimSetSetW acc i (resLimW wtrue dVal (i128Sub jq aref) jda)))
+                      (match neg motive (λ _ → I128) | wtrue => i128Neg da0 | wfalse => da0))
+                      (match neg motive (λ _ → I128) | wtrue => i128Neg q0 | wfalse => q0))
+                      (v9GetW da jIdx))
+                      (v9GetW qacc jIdx))
+                      (limJointIdxW i)
+                  | wfalse => buildResLimsGoW i lims qacc da acc))
+
+def buildResEpsGoW : run Π (+rem : Nat) → Π (+eps : EpSetW) →
+                         Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                         Π (+qacc : Vec9W) → Π (+da : Vec9W) →
+                         Π (+acc : ResEpSetW) → ResEpSetW :=
+  λ (+rem : Nat) → λ (+eps : EpSetW) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) → λ (+acc : ResEpSetW) →
+    match rem motive (λ _ → ResEpSetW)
+      | 0 => acc
+      | suc i =>
+          (match (epGetW eps i) motive (λ _ → ResEpSetW)
+            | epConW active px hd dVal aref0 aref1 arefN =>
+                (match active motive (λ _ → ResEpSetW)
+                  | wtrue =>
+                      (match (pointJacW (epBodyIdxW i) px hd bx bz) motive (λ _ → ResEpSetW)
+                        | jacXZW jx jn =>
+                            (λ (+muJx : Vec9W) →
+                            (λ (+j0 : Vec9W) →
+                            (λ (+j1 : Vec9W) →
+                              buildResEpsGoW i eps bx bz qacc da
+                                (resEpSetSetW acc i
+                                  (mkResEpW wtrue dVal
+                                    (i128Sub (v9DotW jn qacc) arefN) (v9DotW jn da)
+                                    (i128Sub (v9DotW j1 qacc) aref1) (v9DotW j1 da)
+                                    (i128Sub (v9DotW j0 qacc) aref0) (v9DotW j0 da))))
+                            (v9AddW jn muJx))
+                            (v9SubW jn muJx))
+                            (v9ScaleW MU_W jx))
+                  | wfalse => buildResEpsGoW i eps bx bz qacc da acc))
+
+def buildResSetLoopW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                           Π (+qacc : Vec9W) → Π (+da : Vec9W) → ResSetW :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+da : Vec9W) →
+    match cs motive (λ _ → ResSetW)
+      | conSetW _ lims eps =>
+          resSetW
+            (buildResLimsGoW 6 lims qacc da resLimSetZeroW)
+            (buildResEpsGoW 16 eps bx bz qacc da resEpSetZeroW)
+
+def phiAddResRowsGoW : run Π (+rem : Nat) → Π (+pd : PhiDW) → Π (+alpha : I128) →
+                           Π (+dVal : I128) →
+                           Π (+r0n : I128) → Π (+jdan : I128) →
+                           Π (+r01 : I128) → Π (+jda1 : I128) →
+                           Π (+r00 : I128) → Π (+jda0 : I128) → PhiDW :=
+  λ (+rem : Nat) → λ (+pd : PhiDW) → λ (+alpha : I128) →
+  λ (+dVal : I128) →
+  λ (+r0n : I128) → λ (+jdan : I128) →
+  λ (+r01 : I128) → λ (+jda1 : I128) →
+  λ (+r00 : I128) → λ (+jda0 : I128) →
+    match rem motive (λ _ → PhiDW)
+      | 0 => pd
+      | suc r =>
+          (λ (+dv : I128) →
+          (λ (+r0 : I128) →
+          (λ (+jd : I128) →
+            phiAddResRowsGoW r (phiAddTermW pd alpha dv r0 jd) alpha dVal r0n jdan r01 jda1 r00 jda0)
+          (match r motive (λ _ → I128)
+            | 0 => jda0
+            | suc r1 => (match r1 motive (λ _ → I128) | 0 => jda1 | suc _ => jdan)))
+          (match r motive (λ _ → I128)
+            | 0 => r00
+            | suc r1 => (match r1 motive (λ _ → I128) | 0 => r01 | suc _ => r0n)))
+          (match r motive (λ _ → I128)
+            | 0 => dVal
+            | suc r1 => (match r1 motive (λ _ → I128) | 0 => dVal | suc _ => i128Dbl dVal))
+
+def phiDerivsResGoW : run Π (+rem : Nat) → Π (+epLeft : Nat) →
+                          Π (+lims : ResLimSetW) → Π (+eps : ResEpSetW) →
+                          Π (+alpha : I128) → Π (+pd : PhiDW) → PhiDW :=
+  λ (+rem : Nat) → λ (+epLeft : Nat) →
+  λ (+lims : ResLimSetW) → λ (+eps : ResEpSetW) →
+  λ (+alpha : I128) → λ (+pd : PhiDW) →
+    match rem motive (λ _ → PhiDW)
+      | 0 => pd
+      | suc r =>
+          (match epLeft motive (λ _ → PhiDW)
+            | 0 =>
+                (match (resLimGetW lims r) motive (λ _ → PhiDW)
+                  | resLimW active dVal r0 jda =>
+                      phiDerivsResGoW r 0 lims eps alpha
+                        (match active motive (λ _ → PhiDW)
+                          | wtrue => phiAddResRowsGoW 1 pd alpha dVal wZero wZero wZero wZero r0 jda
+                          | wfalse => pd))
+            | suc ei =>
+                (match (resEpGetW eps ei) motive (λ _ → PhiDW)
+                  | resEpW active dVal r0n jdan r01 jda1 r00 jda0 =>
+                      phiDerivsResGoW r ei lims eps alpha
+                        (match active motive (λ _ → PhiDW)
+                          | wtrue => phiAddResRowsGoW 3 pd alpha dVal r0n jdan r01 jda1 r00 jda0
+                          | wfalse => pd)))
+
+def phiDerivsResW : run Π (+rs : ResSetW) → Π (+dMa : I128) → Π (+dMd : I128) →
+                        Π (+alpha : I128) → PhiDW :=
+  λ (+rs : ResSetW) → λ (+dMa : I128) → λ (+dMd : I128) → λ (+alpha : I128) →
+    match rs motive (λ _ → PhiDW)
+      | resSetW lims eps =>
+          phiDerivsResGoW 22 16 lims eps alpha
+            (mkPhiDW (i128Add dMa (i128MulQ40 alpha dMd)) dMd)
+
+def lineSearchResGoW : run Π (+rs : ResSetW) →
+                           Π (+dMa : I128) → Π (+dMd : I128) →
+                           Π (+isFirst : WBool) → Π (+lo : I128) → Π (+hi : I128) → Π (+alpha : I128) →
+                           Π (+rem : Nat) → I128 :=
+  λ (+rs : ResSetW) →
+  λ (+dMa : I128) → λ (+dMd : I128) →
+  λ (+isFirst : WBool) → λ (+lo : I128) → λ (+hi : I128) → λ (+alpha : I128) →
+  λ (+rem : Nat) →
+    match rem motive (λ _ → I128)
+      | 0 => alpha
+      | suc r =>
+          (match (phiDerivsResW rs dMa dMd alpha) motive (λ _ → I128)
+            | phiDW p1 p2 =>
+                (match isFirst motive (λ _ → I128)
+                  | wtrue =>
+                      (match (i128IsPos p1) motive (λ _ → I128)
+                        | wtrue => lineSearchResGoW rs dMa dMd wfalse wZero wOne wHalf r
+                        | wfalse => wOne)
+                  | wfalse =>
+                      (match (i128IsZero p1) motive (λ _ → I128)
+                        | wtrue => alpha
+                        | wfalse =>
+                            (match (u128Le (i128Abs (i128Sub hi lo)) u128One) motive (λ _ → I128)
+                              | wtrue => alpha
+                              | wfalse =>
+                                  (λ (+lo2 : I128) →
+                                  (λ (+hi2 : I128) →
+                                  (λ (+mid : I128) →
+                                  (λ (+cand : I128) →
+                                  (λ (+nxt : I128) →
+                                    lineSearchResGoW rs dMa dMd wfalse lo2 hi2 nxt r)
+                                  (match (i128Lt lo2 cand) motive (λ _ → I128)
+                                    | wtrue =>
+                                        (match (i128Lt cand hi2) motive (λ _ → I128)
+                                          | wtrue => cand
+                                          | wfalse => mid)
+                                    | wfalse => mid))
+                                  (match (i128IsPos p2) motive (λ _ → I128)
+                                    | wtrue => i128Sub alpha (i128DivQ40 p1 p2)
+                                    | wfalse => mid))
+                                  (i128HalfTrunc (i128Add lo2 hi2)))
+                                  (match (i128IsNeg p1) motive (λ _ → I128) | wtrue => hi | wfalse => alpha))
+                                  (match (i128IsNeg p1) motive (λ _ → I128) | wtrue => alpha | wfalse => lo)))))
+
+def lineSearchWithMDiffW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                                 Π (+mMat : Mat9W) → Π (+qacc : Vec9W) → Π (+mDiff : Vec9W) →
+                                 Π (+da : Vec9W) → I128 :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+mMat : Mat9W) → λ (+qacc : Vec9W) → λ (+mDiff : Vec9W) →
+  λ (+da : Vec9W) →
+    (λ (+dMd : I128) →
+    (λ (+dMa : I128) →
+    (λ (+rs : ResSetW) →
+      lineSearchResGoW rs dMa dMd wtrue wZero wOne wOne 11)
+    (buildResSetLoopW cs bx bz qacc da))
+    (v9DotW da mDiff))
+    (v9DotW da (m9MulVecW mMat da))
+
+def lineSearchW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                      Π (+mMat : Mat9W) → Π (+qacc : Vec9W) → Π (+qaccSmooth : Vec9W) →
+                      Π (+da : Vec9W) → I128 :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+mMat : Mat9W) → λ (+qacc : Vec9W) → λ (+qaccSmooth : Vec9W) →
+  λ (+da : Vec9W) →
+    lineSearchWithMDiffW cs bx bz mMat qacc (m9MulVecW mMat (v9SubW qacc qaccSmooth)) da
+
+def newtonSolveGoW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                         Π (+mMat : Mat9W) → Π (+qaccSmooth : Vec9W) →
+                         Π (+qacc : Vec9W) → Π (+iters : Nat) → Vec9W :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+mMat : Mat9W) → λ (+qaccSmooth : Vec9W) →
+  λ (+qacc : Vec9W) → λ (+iters : Nat) →
+    match iters motive (λ _ → Vec9W)
+      | 0 => qacc
+      | suc r =>
+          (match (evalGradHessW cs bx bz qacc (m9MulVecW mMat (v9SubW qacc qaccSmooth)) mMat)
+            motive (λ _ → Vec9W)
+            | gradHessW g hMat =>
+                (match (u128Le (v9MaxAbsW g) (u128FromU32 (toU32 2))) motive (λ _ → Vec9W)
+                  | wtrue => qacc
+                  | wfalse =>
+                      (λ (+da : Vec9W) →
+                        newtonSolveGoW cs bx bz mMat qaccSmooth
+                          (v9AxpyW qacc (lineSearchW cs bx bz mMat qacc qaccSmooth da) da) r)
+                      (ldltSolve9W hMat (v9NegW g))))
+
+def cfAddRowW : run Π (+acc : Vec9W) → Π (+qacc : Vec9W) →
+                    Π (+jRow : Vec9W) → Π (+dVal : I128) → Π (+aref : I128) → Vec9W :=
+  λ (+acc : Vec9W) → λ (+qacc : Vec9W) →
+  λ (+jRow : Vec9W) → λ (+dVal : I128) → λ (+aref : I128) →
+    (λ (+r : I128) →
+      match (i128IsNeg r) motive (λ _ → Vec9W)
+        | wtrue => v9AxpyW acc (i128Neg (i128MulQ40 dVal r)) jRow
+        | wfalse => acc)
+    (i128Sub (v9DotW jRow qacc) aref)
+
+def cfAddLimitW : run Π (+acc : Vec9W) → Π (+qacc : Vec9W) →
+                      Π (+jIdx : Nat) → Π (+lim : LimitConW) → Vec9W :=
+  λ (+acc : Vec9W) → λ (+qacc : Vec9W) →
+  λ (+jIdx : Nat) → λ (+lim : LimitConW) →
+    match lim motive (λ _ → Vec9W)
+      | limitConW active neg dVal aref =>
+          (match active motive (λ _ → Vec9W)
+            | wtrue =>
+                (λ (+jq : I128) →
+                (λ (+r : I128) →
+                  match (i128IsNeg r) motive (λ _ → Vec9W)
+                    | wtrue =>
+                        (λ (+ndr : I128) →
+                        (λ (+delta : I128) →
+                          v9SetW acc jIdx (i128Add (v9GetW acc jIdx) delta))
+                        (match neg motive (λ _ → I128) | wtrue => i128Neg ndr | wfalse => ndr))
+                        (i128Neg (i128MulQ40 dVal r))
+                    | wfalse => acc)
+                (i128Sub jq aref))
+                (match neg motive (λ _ → I128)
+                  | wtrue => i128Neg (v9GetW qacc jIdx)
+                  | wfalse => v9GetW qacc jIdx)
+            | wfalse => acc)
+
+def cfAddEpRowsW : run Π (+rem : Nat) → Π (+acc : Vec9W) → Π (+qacc : Vec9W) →
+                       Π (+j0 : Vec9W) → Π (+j1 : Vec9W) → Π (+jn : Vec9W) →
+                       Π (+dVal : I128) → Π (+aref0 : I128) → Π (+aref1 : I128) → Π (+arefN : I128) → Vec9W :=
+  λ (+rem : Nat) → λ (+acc : Vec9W) → λ (+qacc : Vec9W) →
+  λ (+j0 : Vec9W) → λ (+j1 : Vec9W) → λ (+jn : Vec9W) →
+  λ (+dVal : I128) → λ (+aref0 : I128) → λ (+aref1 : I128) → λ (+arefN : I128) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc r =>
+          (λ (+jRow : Vec9W) →
+          (λ (+dv : I128) →
+          (λ (+ar : I128) →
+            cfAddEpRowsW r (cfAddRowW acc qacc jRow dv ar) qacc j0 j1 jn dVal aref0 aref1 arefN)
+          (match r motive (λ _ → I128)
+            | 0 => aref0
+            | suc r1 => (match r1 motive (λ _ → I128) | 0 => aref1 | suc _ => arefN)))
+          (match r motive (λ _ → I128)
+            | 0 => dVal
+            | suc r1 => (match r1 motive (λ _ → I128) | 0 => dVal | suc _ => i128Dbl dVal)))
+          (match r motive (λ _ → Vec9W)
+            | 0 => j0
+            | suc r1 => (match r1 motive (λ _ → Vec9W) | 0 => j1 | suc _ => jn))
+
+def cfAddEpW : run Π (+acc : Vec9W) → Π (+qacc : Vec9W) →
+                   Π (+b : Nat) → Π (+ep : EpConW) →
+                   Π (+bx : Vec7W) → Π (+bz : Vec7W) → Vec9W :=
+  λ (+acc : Vec9W) → λ (+qacc : Vec9W) →
+  λ (+b : Nat) → λ (+ep : EpConW) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+    match ep motive (λ _ → Vec9W)
+      | epConW active px hd dVal aref0 aref1 arefN =>
+          (match active motive (λ _ → Vec9W)
+            | wtrue =>
+                (match (pointJacW b px hd bx bz) motive (λ _ → Vec9W)
+                  | jacXZW jx jn =>
+                      (λ (+muJx : Vec9W) →
+                      (λ (+j0 : Vec9W) →
+                      (λ (+j1 : Vec9W) →
+                        cfAddEpRowsW 3 acc qacc j0 j1 jn dVal aref0 aref1 arefN)
+                      (v9AddW jn muJx))
+                      (v9SubW jn muJx))
+                      (v9ScaleW MU_W jx))
+            | wfalse => acc)
+
+def constraintForceEpsW : run Π (+eps : EpSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                              Π (+qacc : Vec9W) → Π (+acc : Vec9W) → Π (+rem : Nat) → Vec9W :=
+  λ (+eps : EpSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+qacc : Vec9W) → λ (+acc : Vec9W) → λ (+rem : Nat) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i =>
+          (match (epGetW eps i) motive (λ _ → Vec9W)
+            | epConW active px hd dVal aref0 aref1 arefN =>
+                (match active motive (λ _ → Vec9W)
+                  | wtrue =>
+                      constraintForceEpsW eps bx bz qacc
+                        (cfAddEpW acc qacc (epBodyIdxW i) (epConW wtrue px hd dVal aref0 aref1 arefN) bx bz)
+                        i
+                  | wfalse => constraintForceEpsW eps bx bz qacc acc i))
+
+def constraintForceLimsW : run Π (+lims : LimSetW) → Π (+qacc : Vec9W) →
+                               Π (+acc : Vec9W) → Π (+rem : Nat) → Vec9W :=
+  λ (+lims : LimSetW) → λ (+qacc : Vec9W) → λ (+acc : Vec9W) → λ (+rem : Nat) →
+    match rem motive (λ _ → Vec9W)
+      | 0 => acc
+      | suc i =>
+          (match (limGetW lims i) motive (λ _ → Vec9W)
+            | limitConW active neg dVal aref =>
+                (match active motive (λ _ → Vec9W)
+                  | wtrue =>
+                      constraintForceLimsW lims qacc
+                        (cfAddLimitW acc qacc (plus 3 i) (limitConW wtrue neg dVal aref))
+                        i
+                  | wfalse => constraintForceLimsW lims qacc acc i))
+
+def constraintForceW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                           Π (+qacc : Vec9W) → Vec9W :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) → λ (+qacc : Vec9W) →
+    match cs motive (λ _ → Vec9W)
+      | conSetW _ lims eps =>
+          constraintForceLimsW lims qacc
+            (constraintForceEpsW eps bx bz qacc v9ZeroW 16)
+            6
+
+def solveConstraintForceW : run Π (+cs : ConSetW) → Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                                Π (+mMat : Mat9W) → Π (+qaccSmooth : Vec9W) → Vec9W :=
+  λ (+cs : ConSetW) → λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+mMat : Mat9W) → λ (+qaccSmooth : Vec9W) →
+    match cs motive (λ _ → Vec9W)
+      | conSetW anyActive _ _ =>
+          (match anyActive motive (λ _ → Vec9W)
+            | wtrue =>
+                constraintForceW cs bx bz (newtonSolveGoW cs bx bz mMat qaccSmooth qaccSmooth 10)
+            | wfalse => v9ZeroW)
+
+data SolveReqW : Type where
+  solveReqW : Π (+doSolve : WBool) → Π (+nextPhase : Nat) → Π (+aMat : Mat9W) → Π (+bVec : Vec9W) →
+              Π (+mDiff : Vec9W) → Π (+qfrcConOut : Vec9W) → SolveReqW
+
+def substepSolveGoW : run Π (+rem : Nat) → Π (+phase : Nat) → Π (+newtonRem : Nat) →
+                          Π (+qpos : Vec9W) → Π (+qvel : Vec9W) →
+                          Π (+bx : Vec7W) → Π (+bz : Vec7W) →
+                          Π (+mMat : Mat9W) → Π (+qfrcSmooth : Vec9W) → Π (+cs : ConSetW) →
+                          Π (+qaccSmooth : Vec9W) → Π (+qacc : Vec9W) → Π (+qfrcCon : Vec9W) → QV9W :=
+  λ (+rem : Nat) → λ (+phase : Nat) → λ (+newtonRem : Nat) →
+  λ (+qpos : Vec9W) → λ (+qvel : Vec9W) →
+  λ (+bx : Vec7W) → λ (+bz : Vec7W) →
+  λ (+mMat : Mat9W) → λ (+qfrcSmooth : Vec9W) → λ (+cs : ConSetW) →
+  λ (+qaccSmooth : Vec9W) → λ (+qacc : Vec9W) → λ (+qfrcCon : Vec9W) →
+    match rem motive (λ _ → QV9W)
+      | 0 => mkQV9W qpos qvel
+      | suc r =>
+          (λ (+req : SolveReqW) →
+            match req motive (λ _ → QV9W)
+              | solveReqW doSolve nextPhase aMat bVec mDiff qfrcConOut =>
+                  (match doSolve motive (λ _ → QV9W)
+                    | wtrue =>
+                        (λ (+sol : Vec9W) →
+                          match phase motive (λ _ → QV9W)
+                            | 0 =>
+                                (match cs motive (λ _ → QV9W)
+                                  | conSetW anyActive _ _ =>
+                                      (match anyActive motive (λ _ → QV9W)
+                                        | wtrue =>
+                                            substepSolveGoW r 1 10 qpos qvel bx bz mMat qfrcSmooth cs
+                                              sol sol v9ZeroW
+                                        | wfalse =>
+                                            substepSolveGoW r 3 0 qpos qvel bx bz mMat qfrcSmooth cs
+                                              sol sol v9ZeroW))
+                            | suc p1 =>
+                                (match p1 motive (λ _ → QV9W)
+                                  | 0 =>
+                                      (λ (+qacc2 : Vec9W) →
+                                        substepSolveGoW r 1 (pred newtonRem) qpos qvel bx bz mMat qfrcSmooth cs
+                                          qaccSmooth qacc2 qfrcCon)
+                                      (v9AxpyW qacc (lineSearchWithMDiffW cs bx bz mMat qacc mDiff sol) sol)
+                                  | suc _ =>
+                                      (λ (+qvelNew : Vec9W) →
+                                        mkQV9W (v9AxpyW qpos H_W qvelNew) qvelNew)
+                                      (v9AxpyW qvel H_W sol)))
+                        (ldltSolve9W aMat bVec)
+                    | wfalse =>
+                        substepSolveGoW r nextPhase 0 qpos qvel bx bz mMat qfrcSmooth cs
+                          qaccSmooth qacc qfrcConOut))
+          ((λ (+isP1 : WBool) →
+          (λ (+needGH : WBool) →
+            match needGH motive (λ _ → SolveReqW)
+              | wtrue =>
+                  (λ (+mDiff0 : Vec9W) →
+                    match (evalGradHessOptW isP1 cs bx bz qacc mDiff0
+                            (match isP1 motive (λ _ → Mat9W) | wtrue => mMat | wfalse => m9ZeroW))
+                      motive (λ _ → SolveReqW)
+                      | gradHessW g hMat =>
+                          (match isP1 motive (λ _ → SolveReqW)
+                            | wtrue =>
+                                (match (u128Le (v9MaxAbsW g) (u128FromU32 (toU32 2))) motive (λ _ → SolveReqW)
+                                  | wtrue => solveReqW wfalse 2 mMat v9ZeroW v9ZeroW qfrcCon
+                                  | wfalse => solveReqW wtrue 1 hMat (v9NegW g) mDiff0 qfrcCon)
+                            | wfalse => solveReqW wfalse 3 mMat v9ZeroW v9ZeroW (v9NegW g)))
+                  (match isP1 motive (λ _ → Vec9W)
+                    | wtrue => m9MulVecW mMat (v9SubW qacc qaccSmooth)
+                    | wfalse => v9ZeroW)
+              | wfalse =>
+                  (match phase motive (λ _ → SolveReqW)
+                    | 0 => solveReqW wtrue 1 mMat qfrcSmooth v9ZeroW qfrcCon
+                    | suc p1 =>
+                        (match p1 motive (λ _ → SolveReqW)
+                          | 0 => solveReqW wfalse 2 mMat v9ZeroW v9ZeroW qfrcCon
+                          | suc _ =>
+                              solveReqW wtrue 3 (m9AddDiagW mMat HDAMP_VECW) (v9AddW qfrcSmooth qfrcCon) v9ZeroW qfrcCon)))
+          (match phase motive (λ _ → WBool)
+            | 0 => wfalse
+            | suc p1 =>
+                (match p1 motive (λ _ → WBool)
+                  | 0 => (match newtonRem motive (λ _ → WBool) | 0 => wfalse | suc _ => wtrue)
+                  | suc p2 => (match p2 motive (λ _ → WBool) | 0 => wtrue | suc _ => wfalse))))
+          (match phase motive (λ _ → WBool)
+            | 0 => wfalse
+            | suc p1 => (match p1 motive (λ _ → WBool) | 0 => wtrue | suc _ => wfalse)))
+
+def substepHCW : run Π (+qpos : Vec9W) → Π (+qvel : Vec9W) → Π (+ctrl : Vec6W) → QV9W :=
+  λ (+qpos : Vec9W) → λ (+qvel : Vec9W) → λ (+ctrl : Vec6W) →
+    match (computeFKW qpos) motive (λ _ → QV9W)
+      | fkDataW bx bz cth sth cx cz =>
+          (λ (+fk : FKDataW) →
+          (λ (+mMat : Mat9W) →
+          (λ (+qfrcSmooth : Vec9W) →
+          (λ (+cs : ConSetW) →
+            substepSolveGoW 16 0 10 qpos qvel bx bz mMat qfrcSmooth cs v9ZeroW v9ZeroW v9ZeroW)
+          (collectAllConstraintsW qpos qvel fk))
+          (computeSmoothForceW qpos qvel ctrl (computeBiasW fk qvel)))
+          (computeMassMatrixW fk))
+          (fkDataW bx bz cth sth cx cz)
+
+def runSubstepsW : run Π (+n : Nat) → Π (+qpos : Vec9W) → Π (+qvel : Vec9W) →
+                       Π (+ctrl : Vec6W) → QV9W :=
+  λ (+n : Nat) → λ (+qpos : Vec9W) → λ (+qvel : Vec9W) → λ (+ctrl : Vec6W) →
+    match n motive (λ _ → QV9W)
+      | 0 => mkQV9W qpos qvel
+      | suc r =>
+          (match (substepHCW qpos qvel ctrl) motive (λ _ → QV9W)
+            | qv9W q1 v1 => runSubstepsW r q1 v1 ctrl)
+
+def ctrlCostVec6GoW : run Π (+rem : Nat) → Π (+ctrl : Vec6W) → Π (+acc : I128) → I128 :=
+  λ (+rem : Nat) → λ (+ctrl : Vec6W) → λ (+acc : I128) →
+    match rem motive (λ _ → I128)
+      | 0 => acc
+      | suc i =>
+          (λ (+ai : I128) →
+            ctrlCostVec6GoW i ctrl (i128Add acc (i128MulQ40 ai ai)))
+          (v6GetW ctrl i)
+
+def ctrlCostVec6W : run Π (+ctrl : Vec6W) → I128 :=
+  λ (+ctrl : Vec6W) →
+    i128MulQ40 (ctrlCostVec6GoW 6 ctrl wZero) CTRL_COST_W
+
+def forwardRewardFromXW : run Π (+xBefore : I128) → Π (+xAfter : I128) → I128 :=
+  λ (+xBefore : I128) → λ (+xAfter : I128) →
+    i128MulQ40 (i128Sub xAfter xBefore) INV_DT_ENV_W
+
+def finishStepW : run Π (+qpos : Vec9W) → Π (+next : QV9W) → Π (+ctrl : Vec6W) → Π (+st : U32) → HCStepOutW :=
+  λ (+qpos : Vec9W) → λ (+next : QV9W) → λ (+ctrl : Vec6W) → λ (+st : U32) →
+    match next motive (λ _ → HCStepOutW)
+      | qv9W q1 v1 =>
+          hcStepOutW
+            (hcStateW q1 v1 (addi st (toU32 1)))
+            (i128Sub (forwardRewardFromXW (v9GetW qpos 0) (v9GetW q1 0)) (ctrlCostVec6W ctrl))
+
+def stepContW : run Π (+s : HCStateW) → Π (+ctrl : Vec6W) → HCStepOutW :=
+  λ (+s : HCStateW) → λ (+ctrl : Vec6W) →
+    match s motive (λ _ → HCStepOutW)
+      | hcStateW qpos qvel st =>
+          finishStepW qpos (runSubstepsW FRAME_SKIP_W qpos qvel ctrl) ctrl st
+
+def stepDiscreteW : run Π (+s : HCStateW) → Π (+a : ActionW) → HCStepOutW :=
+  λ (+s : HCStateW) → λ (+a : ActionW) →
+    stepContW s (actionWToVec6W a)
+
+def stepDiscreteCodeW : run Π (+s : HCStateW) → Π (+code : U32) → HCStepOutW :=
+  λ (+s : HCStateW) → λ (+code : U32) →
+    stepContW s (codeToVec6W code)
+
+-- ---------------------------------------------------------------------------
+-- 7. Phase-Clock and Phase-Indexed State-Feedback Policy Rollout Evaluators
+-- ---------------------------------------------------------------------------
+
+-- Each joint packed in U32: off (bits 0..3), wid (bits 4..7), lo (bits 8..9), hi (bits 10..11)
+-- where lo, hi in {0 = -1, 1 = 0, 2 = +1}.
+data PhasePolicyW : Type where
+  phasePolicyW :
+    Π (+period : U32) →
+    Π (+j0 : U32) → Π (+j1 : U32) → Π (+j2 : U32) →
+    Π (+j3 : U32) → Π (+j4 : U32) → Π (+j5 : U32) → PhasePolicyW
+
+-- Optional phase-indexed linear state-feedback rule:
+-- active at phase phi when ((phaseMask >> phi) & 1) != 0 and jointIdx < 6;
+-- overrides jointIdx to overrideCode when w0 * state[dim0] + w1 * state[dim1] < thr.
+data FeedbackRuleW : Type where
+  feedbackRuleW :
+    Π (+dim0 : U32) → Π (+w0 : I64) →
+    Π (+dim1 : U32) → Π (+w1 : I64) →
+    Π (+thr : I128) →
+    Π (+phaseMask : U32) → Π (+jointIdx : U32) → Π (+overrideCode : U32) → FeedbackRuleW
+
+data FeedbackPolicyW : Type where
+  feedbackPolicyW :
+    Π (+base : PhasePolicyW) →
+    Π (+r0 : FeedbackRuleW) → Π (+r1 : FeedbackRuleW) → FeedbackPolicyW
+
+data PhaseRolloutInW : Type where
+  phaseRolloutInW : Π (+s0 : HCStateW) → Π (+pol : PhasePolicyW) → Π (+pitchLimit : I128) → PhaseRolloutInW
+
+data FeedbackRolloutInW : Type where
+  feedbackRolloutInW : Π (+s0 : HCStateW) → Π (+pol : FeedbackPolicyW) → Π (+pitchLimit : I128) → FeedbackRolloutInW
+
+data RolloutOutW : Type where
+  rolloutOutW :
+    Π (+finalState : HCStateW) →
+    Π (+totalReturn : I128) →
+    Π (+maxAbsPitch : U128) →
+    Π (+firstFailStep : U32) → RolloutOutW
+
+def mkRolloutOutW : run Π (+fs : HCStateW) → Π (+tr : I128) → Π (+mp : U128) → Π (+ff : U32) → RolloutOutW :=
+  λ (+fs : HCStateW) → λ (+tr : I128) → λ (+mp : U128) → λ (+ff : U32) → rolloutOutW fs tr mp ff
+
+def evalPhaseJointCodeW : run Π (+phi : U32) → Π (+period : U32) → Π (+packed : U32) → U32 :=
+  λ (+phi : U32) → λ (+period : U32) → λ (+packed : U32) →
+    (λ (+off : U32) →
+    (λ (+wid : U32) →
+    (λ (+lo : U32) →
+    (λ (+hi : U32) →
+    (λ (+sum : U32) →
+    (λ (+r : U32) →
+      match (lti r wid) motive (λ _ → U32)
+        | wtrue => lo
+        | wfalse => hi)
+    (match (lei period sum) motive (λ _ → U32) | wtrue => subi sum period | wfalse => sum))
+    (addi phi off))
+    (andi (shri packed 10) (toU32 3)))
+    (andi (shri packed 8) (toU32 3)))
+    (andi (shri packed 4) (toU32 15)))
+    (andi packed (toU32 15))
+
+def evalPhasePolicyCodeW : run Π (+phi : U32) → Π (+pol : PhasePolicyW) → U32 :=
+  λ (+phi : U32) → λ (+pol : PhasePolicyW) →
+    match pol motive (λ _ → U32)
+      | phasePolicyW period j0 j1 j2 j3 j4 j5 =>
+          ori
+            (ori (evalPhaseJointCodeW phi period j0)
+                 (shli (evalPhaseJointCodeW phi period j1) 2))
+            (ori
+              (ori (shli (evalPhaseJointCodeW phi period j2) 4)
+                   (shli (evalPhaseJointCodeW phi period j3) 6))
+              (ori (shli (evalPhaseJointCodeW phi period j4) 8)
+                   (shli (evalPhaseJointCodeW phi period j5) 10)))
+
+def hcStateDimW : run Π (+s : HCStateW) → Π (+d : U32) → I128 :=
+  λ (+s : HCStateW) → λ (+d : U32) →
+    match s motive (λ _ → I128)
+      | hcStateW qpos qvel _ =>
+          (match (lti d (toU32 9)) motive (λ _ → I128)
+            | wtrue =>
+                (match (eqi d (toU32 0)) motive (λ _ → I128) | wtrue => v9GetW qpos 0 | wfalse =>
+                (match (eqi d (toU32 1)) motive (λ _ → I128) | wtrue => v9GetW qpos 1 | wfalse =>
+                (match (eqi d (toU32 2)) motive (λ _ → I128) | wtrue => v9GetW qpos 2 | wfalse =>
+                (match (eqi d (toU32 3)) motive (λ _ → I128) | wtrue => v9GetW qpos 3 | wfalse =>
+                (match (eqi d (toU32 4)) motive (λ _ → I128) | wtrue => v9GetW qpos 4 | wfalse =>
+                (match (eqi d (toU32 5)) motive (λ _ → I128) | wtrue => v9GetW qpos 5 | wfalse =>
+                (match (eqi d (toU32 6)) motive (λ _ → I128) | wtrue => v9GetW qpos 6 | wfalse =>
+                (match (eqi d (toU32 7)) motive (λ _ → I128) | wtrue => v9GetW qpos 7 | wfalse =>
+                  v9GetW qpos 8))))))))
+            | wfalse =>
+                (λ (+k : U32) →
+                  (match (eqi k (toU32 0)) motive (λ _ → I128) | wtrue => v9GetW qvel 0 | wfalse =>
+                  (match (eqi k (toU32 1)) motive (λ _ → I128) | wtrue => v9GetW qvel 1 | wfalse =>
+                  (match (eqi k (toU32 2)) motive (λ _ → I128) | wtrue => v9GetW qvel 2 | wfalse =>
+                  (match (eqi k (toU32 3)) motive (λ _ → I128) | wtrue => v9GetW qvel 3 | wfalse =>
+                  (match (eqi k (toU32 4)) motive (λ _ → I128) | wtrue => v9GetW qvel 4 | wfalse =>
+                  (match (eqi k (toU32 5)) motive (λ _ → I128) | wtrue => v9GetW qvel 5 | wfalse =>
+                  (match (eqi k (toU32 6)) motive (λ _ → I128) | wtrue => v9GetW qvel 6 | wfalse =>
+                  (match (eqi k (toU32 7)) motive (λ _ → I128) | wtrue => v9GetW qvel 7 | wfalse =>
+                    v9GetW qvel 8)))))))))
+                (subi d (toU32 9)))
+
+def setJointCodeW : run Π (+code : U32) → Π (+jointIdx : U32) → Π (+val : U32) → U32 :=
+  λ (+code : U32) → λ (+jointIdx : U32) → λ (+val : U32) →
+    (λ (+v : U32) →
+      match (eqi jointIdx (toU32 0)) motive (λ _ → U32)
+        | wtrue => ori (andi code (noti (toU32 3))) v
+        | wfalse =>
+            (match (eqi jointIdx (toU32 1)) motive (λ _ → U32)
+              | wtrue => ori (andi code (noti (shli (toU32 3) 2))) (shli v 2)
+              | wfalse =>
+                  (match (eqi jointIdx (toU32 2)) motive (λ _ → U32)
+                    | wtrue => ori (andi code (noti (shli (toU32 3) 4))) (shli v 4)
+                    | wfalse =>
+                        (match (eqi jointIdx (toU32 3)) motive (λ _ → U32)
+                          | wtrue => ori (andi code (noti (shli (toU32 3) 6))) (shli v 6)
+                          | wfalse =>
+                              (match (eqi jointIdx (toU32 4)) motive (λ _ → U32)
+                                | wtrue => ori (andi code (noti (shli (toU32 3) 8))) (shli v 8)
+                                | wfalse =>
+                                    (match (eqi jointIdx (toU32 5)) motive (λ _ → U32)
+                                      | wtrue => ori (andi code (noti (shli (toU32 3) 10))) (shli v 10)
+                                      | wfalse => code))))))
+    (andi val (toU32 3))
+
+def phaseBitActiveW : run Π (+mask : U32) → Π (+phi : U32) → WBool :=
+  λ (+mask : U32) → λ (+phi : U32) →
+    match (eqi phi (toU32 0)) motive (λ _ → WBool) | wtrue => eqi (andi mask (toU32 1)) (toU32 1) | wfalse =>
+    (match (eqi phi (toU32 1)) motive (λ _ → WBool) | wtrue => eqi (andi (shri mask 1) (toU32 1)) (toU32 1) | wfalse =>
+    (match (eqi phi (toU32 2)) motive (λ _ → WBool) | wtrue => eqi (andi (shri mask 2) (toU32 1)) (toU32 1) | wfalse =>
+    (match (eqi phi (toU32 3)) motive (λ _ → WBool) | wtrue => eqi (andi (shri mask 3) (toU32 1)) (toU32 1) | wfalse =>
+    (match (eqi phi (toU32 4)) motive (λ _ → WBool) | wtrue => eqi (andi (shri mask 4) (toU32 1)) (toU32 1) | wfalse =>
+    (match (eqi phi (toU32 5)) motive (λ _ → WBool) | wtrue => eqi (andi (shri mask 5) (toU32 1)) (toU32 1) | wfalse =>
+    (match (eqi phi (toU32 6)) motive (λ _ → WBool) | wtrue => eqi (andi (shri mask 6) (toU32 1)) (toU32 1) | wfalse =>
+      eqi (andi (shri mask 7) (toU32 1)) (toU32 1)))))))
+
+def applyFeedbackRuleW : run Π (+code : U32) → Π (+phi : U32) → Π (+s : HCStateW) →
+                             Π (+rule : FeedbackRuleW) → U32 :=
+  λ (+code : U32) → λ (+phi : U32) → λ (+s : HCStateW) → λ (+rule : FeedbackRuleW) →
+    match rule motive (λ _ → U32)
+      | feedbackRuleW dim0 w0 dim1 w1 thr phaseMask jointIdx overrideCode =>
+          (match (lti jointIdx (toU32 6)) motive (λ _ → U32)
+            | wtrue =>
+                (match (phaseBitActiveW phaseMask phi) motive (λ _ → U32)
+                  | wtrue =>
+                      (λ (+lhs : I128) →
+                        match (i128Lt lhs thr) motive (λ _ → U32)
+                          | wtrue => setJointCodeW code jointIdx overrideCode
+                          | wfalse => code)
+                      (i128Add
+                        (i128Mul (i128FromI64 w0) (hcStateDimW s dim0))
+                        (i128Mul (i128FromI64 w1) (hcStateDimW s dim1)))
+                  | wfalse => code)
+            | wfalse => code)
+
+def evalFeedbackPolicyCodeW : run Π (+phi : U32) → Π (+s : HCStateW) → Π (+pol : FeedbackPolicyW) → U32 :=
+  λ (+phi : U32) → λ (+s : HCStateW) → λ (+pol : FeedbackPolicyW) →
+    match pol motive (λ _ → U32)
+      | feedbackPolicyW base r0 r1 =>
+          applyFeedbackRuleW
+            (applyFeedbackRuleW (evalPhasePolicyCodeW phi base) phi s r0)
+            phi s r1
+
+def nextPhiW : run Π (+phi : U32) → Π (+period : U32) → U32 :=
+  λ (+phi : U32) → λ (+period : U32) →
+    (λ (+p1 : U32) →
+      match (lei period p1) motive (λ _ → U32) | wtrue => toU32 0 | wfalse => p1)
+    (addi phi (toU32 1))
+
+def phasePolicyPeriodW : run Π (pol : PhasePolicyW) → U32 :=
+  λ (pol : PhasePolicyW) → match pol motive (λ _ → U32) | phasePolicyW p _ _ _ _ _ _ => p
+
+def rolloutPhaseGoW : run Π (+rem : Nat) → Π (+stepIdx : U32) → Π (+phi : U32) → Π (+period : U32) →
+                          Π (+pol : PhasePolicyW) → Π (+pitchLim : U128) →
+                          Π (+s : HCStateW) → Π (+retAcc : I128) →
+                          Π (+maxPitch : U128) → Π (+failStep : U32) → RolloutOutW :=
+  λ (+rem : Nat) → λ (+stepIdx : U32) → λ (+phi : U32) → λ (+period : U32) →
+  λ (+pol : PhasePolicyW) → λ (+pitchLim : U128) →
+  λ (+s : HCStateW) → λ (+retAcc : I128) →
+  λ (+maxPitch : U128) → λ (+failStep : U32) →
+    match rem motive (λ _ → RolloutOutW)
+      | 0 => mkRolloutOutW s retAcc maxPitch failStep
+      | suc r =>
+          (match (stepDiscreteCodeW s (evalPhasePolicyCodeW phi pol)) motive (λ _ → RolloutOutW)
+            | hcStepOutW s2 rew =>
+                (λ (+pAbs : U128) →
+                (λ (+mp2 : U128) →
+                (λ (+stNext : U32) →
+                (λ (+fs2 : U32) →
+                  rolloutPhaseGoW r stNext (nextPhiW phi period) period pol pitchLim s2
+                    (i128Add retAcc rew) mp2 fs2)
+                (match (eqi failStep (toU32 0)) motive (λ _ → U32)
+                  | wtrue =>
+                      (match (u128Lt pitchLim pAbs) motive (λ _ → U32)
+                        | wtrue => stNext
+                        | wfalse => toU32 0)
+                  | wfalse => failStep))
+                (addi stepIdx (toU32 1)))
+                (u128Max maxPitch pAbs))
+                (i128Abs (v9GetW (hcQposW s2) 2)))
+
+def rolloutPhasePolicyW : run Π (+horizon : Nat) → Π (+inp : PhaseRolloutInW) → RolloutOutW :=
+  λ (+horizon : Nat) → λ (+inp : PhaseRolloutInW) →
+    match inp motive (λ _ → RolloutOutW)
+      | phaseRolloutInW s0 pol pitchLim =>
+          rolloutPhaseGoW horizon (toU32 0) (toU32 0) (phasePolicyPeriodW pol) pol
+            (i128Abs pitchLim) s0 wZero (i128Abs (v9GetW (hcQposW s0) 2)) (toU32 0)
+
+def rolloutFeedbackGoW : run Π (+rem : Nat) → Π (+stepIdx : U32) → Π (+phi : U32) → Π (+period : U32) →
+                             Π (+pol : FeedbackPolicyW) → Π (+pitchLim : U128) →
+                             Π (+s : HCStateW) → Π (+retAcc : I128) →
+                             Π (+maxPitch : U128) → Π (+failStep : U32) → RolloutOutW :=
+  λ (+rem : Nat) → λ (+stepIdx : U32) → λ (+phi : U32) → λ (+period : U32) →
+  λ (+pol : FeedbackPolicyW) → λ (+pitchLim : U128) →
+  λ (+s : HCStateW) → λ (+retAcc : I128) →
+  λ (+maxPitch : U128) → λ (+failStep : U32) →
+    match rem motive (λ _ → RolloutOutW)
+      | 0 => mkRolloutOutW s retAcc maxPitch failStep
+      | suc r =>
+          (match (stepDiscreteCodeW s (evalFeedbackPolicyCodeW phi s pol)) motive (λ _ → RolloutOutW)
+            | hcStepOutW s2 rew =>
+                (λ (+pAbs : U128) →
+                (λ (+mp2 : U128) →
+                (λ (+stNext : U32) →
+                (λ (+fs2 : U32) →
+                  rolloutFeedbackGoW r stNext (nextPhiW phi period) period pol pitchLim s2
+                    (i128Add retAcc rew) mp2 fs2)
+                (match (eqi failStep (toU32 0)) motive (λ _ → U32)
+                  | wtrue =>
+                      (match (u128Lt pitchLim pAbs) motive (λ _ → U32)
+                        | wtrue => stNext
+                        | wfalse => toU32 0)
+                  | wfalse => failStep))
+                (addi stepIdx (toU32 1)))
+                (u128Max maxPitch pAbs))
+                (i128Abs (v9GetW (hcQposW s2) 2)))
+
+def rolloutFeedbackPolicyW : run Π (+horizon : Nat) → Π (+inp : FeedbackRolloutInW) → RolloutOutW :=
+  λ (+horizon : Nat) → λ (+inp : FeedbackRolloutInW) →
+    match inp motive (λ _ → RolloutOutW)
+      | feedbackRolloutInW s0 pol pitchLim =>
+          (match pol motive (λ _ → RolloutOutW)
+            | feedbackPolicyW base _ _ =>
+                rolloutFeedbackGoW horizon (toU32 0) (toU32 0) (phasePolicyPeriodW base) pol
+                  (i128Abs pitchLim) s0 wZero (i128Abs (v9GetW (hcQposW s0) 2)) (toU32 0))
+
+-- ---------------------------------------------------------------------------
+-- 8. Checked Formal Evidence (Zero Axioms, Zero Holes)
+-- ---------------------------------------------------------------------------
+
+def finishStepW-step-inc : evidence
+    Π (+qpos : Vec9W) → Π (+next : QV9W) → Π (+ctrl : Vec6W) → Π (+st : U32) →
+    {hcStepW (match (finishStepW qpos next ctrl st) motive (λ _ → HCStateW) | hcStepOutW s _ => s)
+     ≡ addi st (toU32 1) : U32} :=
+  λ (+qpos : Vec9W) → λ (+next : QV9W) → λ (+ctrl : Vec6W) → λ (+st : U32) →
+    match next motive (λ (p : QV9W) →
+      {hcStepW (match (finishStepW qpos p ctrl st) motive (λ _ → HCStateW) | hcStepOutW s _ => s)
+       ≡ addi st (toU32 1) : U32})
+      | qv9W _ _ => refl
+
+def stepContW-step-inc : evidence
+    Π (+s : HCStateW) → Π (+ctrl : Vec6W) →
+    {hcStepW (match (stepContW s ctrl) motive (λ _ → HCStateW) | hcStepOutW s2 _ => s2)
+     ≡ addi (hcStepW s) (toU32 1) : U32} :=
+  λ (+s : HCStateW) → λ (+ctrl : Vec6W) →
+    match s motive (λ (x : HCStateW) →
+      {hcStepW (match (stepContW x ctrl) motive (λ _ → HCStateW) | hcStepOutW s2 _ => s2)
+       ≡ addi (hcStepW x) (toU32 1) : U32})
+      | hcStateW qpos qvel st =>
+          finishStepW-step-inc qpos (runSubstepsW FRAME_SKIP_W qpos qvel ctrl) ctrl st
+
+def finishStepW-reward-eq : evidence
+    Π (+qpos : Vec9W) → Π (+next : QV9W) → Π (+ctrl : Vec6W) → Π (+st : U32) →
+    {(match (finishStepW qpos next ctrl st) motive (λ _ → I128) | hcStepOutW _ r => r)
+     ≡ i128Sub (forwardRewardFromXW (v9GetW qpos 0)
+                 (v9GetW (hcQposW (match (finishStepW qpos next ctrl st) motive (λ _ → HCStateW) | hcStepOutW s _ => s)) 0))
+               (ctrlCostVec6W ctrl) : I128} :=
+  λ (+qpos : Vec9W) → λ (+next : QV9W) → λ (+ctrl : Vec6W) → λ (+st : U32) →
+    match next motive (λ (p : QV9W) →
+      {(match (finishStepW qpos p ctrl st) motive (λ _ → I128) | hcStepOutW _ r => r)
+       ≡ i128Sub (forwardRewardFromXW (v9GetW qpos 0)
+                   (v9GetW (hcQposW (match (finishStepW qpos p ctrl st) motive (λ _ → HCStateW) | hcStepOutW s _ => s)) 0))
+                 (ctrlCostVec6W ctrl) : I128})
+      | qv9W _ _ => refl
+
+def stepDiscreteW-eq-stepContW : evidence
+    Π (+s : HCStateW) → Π (+a : ActionW) →
+    {stepDiscreteW s a ≡ stepContW s (actionWToVec6W a) : HCStepOutW} :=
+  λ (+s : HCStateW) → λ (+a : ActionW) → refl
+
+def actionCode-roundtrip-eq : evidence
+    {codeToVec6W (actionWToCode (mkActW twPos twNeg twZero twPos twNeg twZero))
+     ≡ actionWToVec6W (mkActW twPos twNeg twZero twPos twNeg twZero) : Vec6W} := refl
+
+def ctrlCostVec6W-zero-eq : evidence
+    {ctrlCostVec6W (vec6W wZero wZero wZero wZero wZero wZero) ≡ wZero : I128} := refl
+
+def sincosW-zero-eq : evidence {sinCosQ40W wZero ≡ sinCosW wZero wOne : SinCosW} := refl
+def sincosW-halfpi-eq : evidence {sinCosQ40W (i128FromU128 HALF_PI_U) ≡ sinCosW wOne wZero : SinCosW} := refl
+def impW-zero-eq : evidence {computeImpU128 u128Zero W_CON_U ≡ DMIN_U : U128} := refl
+def impW-full-eq : evidence {computeImpU128 W_CON_U W_CON_U ≡ DMAX_U : U128} := refl
+def fkW-origin-torso-z-eq : evidence
+    {match (computeFKW v9ZeroW) motive (λ _ → I128)
+       | fkDataW _ bz _ _ _ _ => v7GetW bz 0
+     ≡ qPos (toU64 769658139443) : I128} := refl

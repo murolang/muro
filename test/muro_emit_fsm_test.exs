@@ -543,13 +543,21 @@ defmodule Muro.EmitFsmTest do
   # the way that gate does, so the test writes a temporary Mix project.
   @tag timeout: 600_000
   test "every example state machine compiles with --warnings-as-errors" do
-    # `gpu_kernels.muro` and `cross_backend_hello.muro` emit calls to host
-    # runtime helpers (`Muro.Word` / `Muro.F32`) that require `:muro` on the
-    # compile path rather than a dependency-free standalone Mix project.
+    # GPU kernel books and `cross_backend_hello.muro` inherit `session device`
+    # from `std:gpu.muro` while emitting host runtime helper calls
+    # (`Muro.Word` / `Muro.F32`) that require `:muro` on the compile path
+    # rather than a dependency-free standalone Mix project.
+    gpu_host_examples = [
+      "examples/gpu_kernels.muro",
+      "examples/cross_backend_hello.muro",
+      "examples/rl_halfcheetah_gpu.muro",
+      "examples/rl_halfcheetah_synth_policy.muro"
+    ]
+
     paths =
       "examples/**/*.muro"
       |> Path.wildcard()
-      |> Enum.reject(&(&1 in ["examples/gpu_kernels.muro", "examples/cross_backend_hello.muro"]))
+      |> Enum.reject(&(&1 in gpu_host_examples))
       |> Enum.sort()
 
     {emitted, refused} =

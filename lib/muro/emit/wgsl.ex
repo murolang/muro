@@ -90,8 +90,9 @@ defmodule Muro.Emit.Wgsl do
   Write `DIR/kernels/<name>.wgsl` and a wgpu crate at `DIR`.
   Refused runs are comments in `src/lib.rs`, not shader files.
   """
-  def write(book, stem, dir) when is_list(book) and is_binary(stem) and is_binary(dir) do
-    ks = kernels(book)
+  def write(book, stem, dir, opts \\ [])
+      when is_list(book) and is_binary(stem) and is_binary(dir) and is_list(opts) do
+    ks = kernels(book, opts)
     kdir = Path.join(dir, "kernels")
     File.mkdir_p!(kdir)
     src = Path.join(dir, "src")
@@ -102,15 +103,41 @@ defmodule Muro.Emit.Wgsl do
         path = Path.join(kdir, name <> ".wgsl")
         File.write!(path, wgsl)
 
-        case k.wgsl_add do
-          nil ->
-            [path]
+        vm_wgsl_paths =
+          case Map.get(k, :wgsl_vm) do
+            vm_src when is_binary(vm_src) ->
+              vm_path = Path.join(kdir, name <> "_vm.wgsl")
+              File.write!(vm_path, vm_src)
+              [vm_path]
 
-          add ->
-            extra = Path.join(kdir, name <> "_add.wgsl")
-            File.write!(extra, add)
-            [path, extra]
-        end
+            _ ->
+              []
+          end
+
+        bc_paths =
+          case Map.get(k, :vm_bc) do
+            words when is_list(words) and words != [] ->
+              bc_path = Path.join(kdir, name <> ".bc")
+              bc_bytes = for w <- words, into: <<>>, do: <<w::little-unsigned-32>>
+              File.write!(bc_path, bc_bytes)
+              [bc_path]
+
+            _ ->
+              []
+          end
+
+        add_paths =
+          case k.wgsl_add do
+            nil ->
+              []
+
+            add ->
+              extra = Path.join(kdir, name <> "_add.wgsl")
+              File.write!(extra, add)
+              [extra]
+          end
+
+        [path] ++ vm_wgsl_paths ++ bc_paths ++ add_paths
       end
       |> List.flatten()
 
@@ -169,21 +196,28 @@ defmodule Muro.Emit.Wgsl do
   end
 
   @doc false
-  def kernels(book) when is_list(book) do
+  def kernels(book, opts \\ []) when is_list(book) and is_list(opts) do
     defs = Map.new(Muro.Emit.run_defs(book), &{&1.name, &1})
 
     book
     |> Muro.Emit.run_defs()
-    |> Enum.map(&classify(&1, defs))
+    |> Enum.map(&classify(&1, defs, book, opts))
   end
 
   defp image(%{status: :refused, name: name, reason: reason}) do
     "// refused #{one(name)}: #{one(reason)}"
   end
 
-  defp image(%{status: :ok, name: name, wgsl: wgsl, wgsl_add: add}) do
-    extra = if add, do: "\n" <> add, else: ""
-    "// kernel #{one(name)}\n#{wgsl}#{extra}"
+  defp image(%{status: :ok, name: name, wgsl: wgsl, wgsl_add: add} = k) do
+    extra_add = if add, do: "\n" <> add, else: ""
+
+    extra_vm =
+      case Map.get(k, :wgsl_vm) do
+        vm when is_binary(vm) -> "\n" <> vm
+        _ -> ""
+      end
+
+    "// kernel #{one(name)}\n#{wgsl}#{extra_add}#{extra_vm}"
   end
 
   defp one(s), do: s |> to_string() |> String.replace(~r/\s+/, " ") |> String.trim()
@@ -196,26 +230,64 @@ defmodule Muro.Emit.Wgsl do
   # an element combinator or gfold2. That path emits gmap, gzip, ggen,
   # ggatherf, and gfold2, and spec names the greduce and gscan refusals.
   # Tensor, addt, and the other machine forms are still refused here.
-  defp classify(defn, defs) do
+  # Element combinators (gmap, gzip, ggen) using U64/I64, divi/remi,
+  # non-recursive data structs, or tail-recursive Nat loops fall through
+  # to `Muro.Emit.Wgsl.Structured`.
+  defp classify(defn, defs, book, opts) do
     name = defn.name
     reason = forbidden(defn.type) || forbidden(defn.body)
+    force_vm? = Keyword.get(opts, :force_vm, false)
 
     cond do
+      force_vm? and structured_candidate?(defn, defs) ->
+        case Muro.Emit.Wgsl.Structured.build(defn, book, opts) do
+          {:ok, kernel} -> kernel
+          {:error, {:arena_error, msg}} -> refused(name, msg)
+          {:error, msg} -> refused(name, msg)
+        end
+
       reason == nil ->
-        finish(defn, defs)
+        finish(defn, defs, book, opts)
 
       f32_pass?(defn, defs) ->
-        finish(defn, defs)
+        finish(defn, defs, book, opts)
+
+      structured_candidate?(defn, defs) ->
+        case Muro.Emit.Wgsl.Structured.build(defn, book, opts) do
+          {:ok, kernel} -> kernel
+          {:error, {:arena_error, msg}} -> refused(name, msg)
+          {:error, _} -> refused(name, reason)
+        end
 
       true ->
         refused(name, reason)
     end
   end
 
-  defp finish(defn, defs) do
+  defp finish(defn, defs, book, opts) do
     case build(defn, defs) do
-      {:ok, kernel} -> kernel
-      {:error, reason} -> refused(defn.name, reason)
+      {:ok, kernel} ->
+        kernel
+
+      {:error, reason} ->
+        if structured_candidate?(defn, defs) do
+          case Muro.Emit.Wgsl.Structured.build(defn, book, opts) do
+            {:ok, kernel} -> kernel
+            {:error, {:arena_error, msg}} -> refused(defn.name, msg)
+            {:error, _} -> refused(defn.name, reason)
+          end
+        else
+          refused(defn.name, reason)
+        end
+    end
+  end
+
+  defp structured_candidate?(defn, defs) do
+    {_, body} = lams(defn.body)
+
+    case root_form(body, defs, [defn.name]) do
+      {:ok, comb, _} when comb in ~w(gmap gzip ggen) -> true
+      _ -> false
     end
   end
 
@@ -608,38 +680,39 @@ defmodule Muro.Emit.Wgsl do
   # Resolve free parameter references in a vector length expression by
   # positional id, stopping at local binders in @binder_tags so shadowed
   # names inside compound lengths stay distinct.
-  defp resolve_len(term, scope) when map_size(scope) == 0, do: term
+  @doc false
+  def resolve_len(term, scope) when map_size(scope) == 0, do: term
 
-  defp resolve_len({:var, name}, scope) do
+  def resolve_len({:var, name}, scope) do
     case Map.fetch(scope, name) do
       {:ok, id} -> {:param, id}
       :error -> {:var, name}
     end
   end
 
-  defp resolve_len({:lam, q, ty, bname, body}, scope) do
+  def resolve_len({:lam, q, ty, bname, body}, scope) do
     {:lam, q, resolve_len(ty, scope), bname, resolve_len(body, Map.delete(scope, bname))}
   end
 
-  defp resolve_len({:pi, q, ty, bname, body}, scope) do
+  def resolve_len({:pi, q, ty, bname, body}, scope) do
     {:pi, q, resolve_len(ty, scope), bname, resolve_len(body, Map.delete(scope, bname))}
   end
 
-  defp resolve_len({:letp, e, a, b, body}, scope) do
+  def resolve_len({:letp, e, a, b, body}, scope) do
     inner = scope |> Map.delete(a) |> Map.delete(b)
     {:letp, resolve_len(e, scope), a, b, resolve_len(body, inner)}
   end
 
-  defp resolve_len({:nu, bname, body}, scope) do
+  def resolve_len({:nu, bname, body}, scope) do
     {:nu, bname, resolve_len(body, Map.delete(scope, bname))}
   end
 
-  defp resolve_len({:mnat, e, x, p, z, y, s}, scope) do
+  def resolve_len({:mnat, e, x, p, z, y, s}, scope) do
     {:mnat, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)), resolve_len(z, scope),
      y, resolve_len(s, Map.delete(scope, y))}
   end
 
-  defp resolve_len({tag, e, x, p, bs}, scope) when tag in [:mdata, :mwbool, :mopt] do
+  def resolve_len({tag, e, x, p, bs}, scope) when tag in [:mdata, :mwbool, :mopt] do
     bs2 =
       Enum.map(bs, fn {ctor, binders, body} ->
         inner = if is_list(binders), do: Map.drop(scope, binders), else: scope
@@ -649,50 +722,50 @@ defmodule Muro.Emit.Wgsl do
     {tag, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)), bs2}
   end
 
-  defp resolve_len({:memp, e, x, p}, scope) do
+  def resolve_len({:memp, e, x, p}, scope) do
     {:memp, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x))}
   end
 
-  defp resolve_len({:munit, e, x, p, u}, scope) do
+  def resolve_len({:munit, e, x, p, u}, scope) do
     {:munit, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)),
      resolve_len(u, scope)}
   end
 
-  defp resolve_len({:rwt, e, x, p, t}, scope) do
+  def resolve_len({:rwt, e, x, p, t}, scope) do
     {:rwt, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)), resolve_len(t, scope)}
   end
 
-  defp resolve_len({:matom, e, x, p, bs}, scope) do
+  def resolve_len({:matom, e, x, p, bs}, scope) do
     bs2 = Enum.map(bs, fn {ctor, body} -> {ctor, resolve_len(body, scope)} end)
     {:matom, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)), bs2}
   end
 
-  defp resolve_len({:pathp, x, ty, a, b}, scope) do
+  def resolve_len({:pathp, x, ty, a, b}, scope) do
     {:pathp, x, resolve_len(ty, Map.delete(scope, x)), resolve_len(a, scope),
      resolve_len(b, scope)}
   end
 
-  defp resolve_len({:plam, x, body}, scope) do
+  def resolve_len({:plam, x, body}, scope) do
     {:plam, x, resolve_len(body, Map.delete(scope, x))}
   end
 
-  defp resolve_len({:coe, r, s, i, a, e}, scope) do
+  def resolve_len({:coe, r, s, i, a, e}, scope) do
     {:coe, resolve_len(r, scope), resolve_len(s, scope), i, resolve_len(a, Map.delete(scope, i)),
      resolve_len(e, scope)}
   end
 
-  defp resolve_len({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, scope) do
+  def resolve_len({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, scope) do
     {:hcom, resolve_len(r, scope), resolve_len(s, scope), j, resolve_len(a, Map.delete(scope, j)),
      resolve_len(x, scope), k0, resolve_len(u0, Map.delete(scope, k0)), k1,
      resolve_len(u1, Map.delete(scope, k1)), jc, resolve_len(c, Map.delete(scope, jc))}
   end
 
-  defp resolve_len(t, scope) when is_tuple(t) do
+  def resolve_len(t, scope) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.map(&resolve_len(&1, scope)) |> List.to_tuple()
   end
 
-  defp resolve_len(t, scope) when is_list(t), do: Enum.map(t, &resolve_len(&1, scope))
-  defp resolve_len(other, _scope), do: other
+  def resolve_len(t, scope) when is_list(t), do: Enum.map(t, &resolve_len(&1, scope))
+  def resolve_len(other, _scope), do: other
 
   defp vec_len_param_ids(vecs) do
     Enum.reduce(vecs, MapSet.new(), fn entry, acc ->
@@ -1808,7 +1881,8 @@ defmodule Muro.Emit.Wgsl do
 
   defp shift_amount(n) do
     case nat_lit(n) do
-      {:ok, v} -> {:ok, "#{v}u"}
+      {:ok, v} when v <= 0xFFFF_FFFF -> {:ok, "#{v}u"}
+      {:ok, v} -> {:error, "Nat literal #{v} exceeds u32 in WGSL fragment"}
       :error -> {:error, "non-scalar body is outside the U32 fragment"}
     end
   end

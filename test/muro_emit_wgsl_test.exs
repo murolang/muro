@@ -126,10 +126,6 @@ defmodule Muro.EmitWgslTest do
              "// refused plain: not a combinator kernel"
 
     for {op, expr} <- [
-          {"divi",
-           "(match (divi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)"},
-          {"remi",
-           "(match (remi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)"},
           {"toNat", "toU32 (toNat x)"}
         ] do
       text =
@@ -141,6 +137,23 @@ defmodule Muro.EmitWgslTest do
         """)
 
       assert text =~ "// refused bad: #{op} is outside the U32 fragment", text
+    end
+
+    # divi and remi inside gmap/gzip/ggen now lower through the structured WGSL path.
+    for expr <- [
+          "(match (divi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)",
+          "(match (remi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)"
+        ] do
+      text =
+        refuse("""
+        import "std:gpu.muro"
+        def okDiv : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+          λ (-n : Nat) → λ (xs : Vec U32 n) →
+            gmap U32 U32 n (λ (x : U32) → #{expr}) xs
+        """)
+
+      assert text =~ "// kernel okDiv\n", text
+      refute text =~ "// refused okDiv:", text
     end
 
     for op <- ["addc", "subc", "mulc"] do
@@ -1718,6 +1731,1513 @@ defmodule Muro.EmitWgslTest do
     assert host.linear_group(1024, 1024) == 67_108_864
   end
 
+  test "structured WGSL filters erased constructor fields by quantity in leading, middle, and trailing positions" do
+    src = """
+    import "std:gpu.muro"
+
+    data BoxTrail : Type where
+      mkBoxTrail : Π (+ x : U32) → Π (+ y : U32) → Π (- p : Unit) → BoxTrail
+
+    data BoxMid : Type where
+      mkBoxMid : Π (+ x : U32) → Π (- p : Unit) → Π (+ y : U32) → BoxMid
+
+    data BoxAll : Type where
+      mkBoxAll : Π (- p0 : Unit) → Π (+ x : U32) → Π (- p1 : Unit) → Π (+ y : U32) → Π (- p2 : Unit) → BoxAll
+
+    data BigBoxErased : Type where
+      mkBigBoxErased :
+        Π (- p0 : Unit) →
+        Π (+ f0 : U32) → Π (+ f1 : U32) → Π (- p1 : Unit) →
+        Π (+ f2 : U32) → Π (+ f3 : U32) → Π (+ f4 : U32) →
+        Π (+ f5 : U32) → Π (+ f6 : U32) → Π (+ f7 : U32) →
+        Π (- p2 : Unit) → BigBoxErased
+
+    def readTrailY : run Π (- n : Nat) → Π (xs : Vec BoxTrail n) → Vec U32 n :=
+      λ (- n : Nat) → λ (xs : Vec BoxTrail n) →
+        gmap BoxTrail U32 n (λ (b : BoxTrail) → match b motive (λ _ → U32) | mkBoxTrail _ y _ => y) xs
+
+    def readMidY : run Π (- n : Nat) → Π (xs : Vec BoxMid n) → Vec U32 n :=
+      λ (- n : Nat) → λ (xs : Vec BoxMid n) →
+        gmap BoxMid U32 n (λ (b : BoxMid) → match b motive (λ _ → U32) | mkBoxMid _ _ y => y) xs
+
+    def readAllSum : run Π (- n : Nat) → Π (xs : Vec BoxAll n) → Vec U32 n :=
+      λ (- n : Nat) → λ (xs : Vec BoxAll n) →
+        gmap BoxAll U32 n (λ (b : BoxAll) → match b motive (λ _ → U32) | mkBoxAll _ x _ y _ => addi x y) xs
+
+    def bigPickHelper : run Π (+ b : BigBoxErased) → U32 :=
+      λ (+ b : BigBoxErased) →
+        match b motive (λ _ → U32)
+          | mkBigBoxErased _ _ a1 _ _ _ _ _ _ a7 _ => addi a1 a7
+
+    def readBigErased : run Π (- n : Nat) → Π (xs : Vec BigBoxErased n) → Vec U32 n :=
+      λ (- n : Nat) → λ (xs : Vec BigBoxErased n) →
+        gmap BigBoxErased U32 n (λ (b : BigBoxErased) → bigPickHelper b) xs
+    """
+
+    dir = tmp("erased_fields")
+    muro_path = Path.join(dir, "erased_fields.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    trail = read!.("readTrailY")
+    assert trail =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f1;/
+    refute trail =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f0;/
+
+    mid = read!.("readMidY")
+    assert mid =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f1;/
+    refute mid =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f0;/
+
+    all = read!.("readAllSum")
+    assert all =~ ~r/let _t\d+_x: u32 = _t\d+_d\.f0;/
+    assert all =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f1;/
+
+    big = read!.("readBigErased")
+    assert big =~ "ptr<function, MuroD_BigBoxErased>"
+    assert big =~ ~r/let _t\d+_a1: u32 = \(\*p0_b\)\.f1;/
+    assert big =~ ~r/let _t\d+_a7: u32 = \(\*p0_b\)\.f7;/
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 4
+    naga_check!(files)
+    cargo_check_crate(dir)
+  end
+
+  test "structured WGSL host matches shader layouts for Opt, Pair, WBool, and conditional Eq on F32 structs" do
+    src = """
+    import "std:gpu.muro"
+
+    data OptBox : Type where
+      mkOptBox :
+        Π (+ o : Opt U32) →
+        Π (+ o64 : Opt I64) →
+        Π (+ p : U32 × U64) →
+        Π (+ flag : WBool) →
+        Π (+ tag : U32) → OptBox
+
+    data FPair : Type where
+      mkFPair : Π (+ x : F32) → Π (+ y : F32) → FPair
+
+    data OuterF : Type where
+      mkOuterF : Π (+ fp : FPair) → Π (+ tag : U32) → OuterF
+
+    data OuterPairF : Type where
+      mkOuterPairF : Π (+ p : U32 × FPair) → OuterPairF
+
+    def divOpt32 : run Π (- n : Nat) → Π (xs : Vec U32 n) → Vec (Opt U32) n :=
+      λ (- n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 (Opt U32) n (λ (x : U32) → divi x (toU32 2)) xs
+
+    def divOpt64 : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec (Opt U64) n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 (Opt U64) n (λ (x : U64) → divi x (toU64 2)) xs
+
+    def optI64Id : run Π (- n : Nat) → Π (xs : Vec (Opt I64) n) → Vec (Opt I64) n :=
+      λ (- n : Nat) → λ (xs : Vec (Opt I64) n) →
+        gmap (Opt I64) (Opt I64) n (λ (o : Opt I64) → o) xs
+
+    def pairSwap : run Π (- n : Nat) → Π (xs : Vec (U32 × U64) n) → Vec (U64 × U32) n :=
+      λ (- n : Nat) → λ (xs : Vec (U32 × U64) n) →
+        gmap (U32 × U64) (U64 × U32) n (λ (p : U32 × U64) → let (a, b) = p in (b, a)) xs
+
+    def boolNot : run Π (- n : Nat) → Π (xs : Vec WBool n) → Vec WBool n :=
+      λ (- n : Nat) → λ (xs : Vec WBool n) →
+        gmap WBool WBool n (λ (b : WBool) → match b motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue) xs
+
+    def optBoxId : run Π (- n : Nat) → Π (xs : Vec OptBox n) → Vec OptBox n :=
+      λ (- n : Nat) → λ (xs : Vec OptBox n) →
+        gmap OptBox OptBox n (λ (b : OptBox) → b) xs
+
+    def outerFMap : run Π (- n : Nat) → Π (xs : Vec OuterF n) → Vec OuterF n :=
+      λ (- n : Nat) → λ (xs : Vec OuterF n) →
+        gmap OuterF OuterF n (λ (o : OuterF) →
+          match o motive (λ _ → OuterF)
+            | mkOuterF fp tag =>
+                (match fp motive (λ _ → OuterF)
+                  | mkFPair x y => mkOuterF (mkFPair (fadd x y) y) (addi tag (toU32 1)))) xs
+
+    def outerPairFId : run Π (- n : Nat) → Π (xs : Vec OuterPairF n) → Vec OuterPairF n :=
+      λ (- n : Nat) → λ (xs : Vec OuterPairF n) →
+        gmap OuterPairF OuterPairF n (λ (o : OuterPairF) → o) xs
+    """
+
+    dir = tmp("host_layouts")
+    muro_path = Path.join(dir, "host_layouts.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    # Top-level Opt, Pair, and WBool signatures and word counts match WGSL.
+    assert lib =~ "pub fn divOpt32(gpu: &Gpu, xs: &[u32]) -> Result<Vec<Option<u32>>, GpuError>"
+    assert rust_fn_src(lib, "divOpt32") =~ "out_len: muro_n.checked_mul(2)"
+
+    assert lib =~ "pub fn divOpt64(gpu: &Gpu, xs: &[u64]) -> Result<Vec<Option<u64>>, GpuError>"
+    assert rust_fn_src(lib, "divOpt64") =~ "out_len: muro_n.checked_mul(3)"
+
+    assert lib =~
+             "pub fn optI64Id(gpu: &Gpu, xs: &[Option<i64>]) -> Result<Vec<Option<i64>>, GpuError>"
+
+    assert rust_fn_src(lib, "optI64Id") =~ "out_len: muro_n.checked_mul(3)"
+
+    assert lib =~
+             "pub fn pairSwap(gpu: &Gpu, xs: &[(u32, u64)]) -> Result<Vec<(u64, u32)>, GpuError>"
+
+    assert rust_fn_src(lib, "pairSwap") =~ "out_len: muro_n.checked_mul(3)"
+
+    assert lib =~ "pub fn boolNot(gpu: &Gpu, xs: &[bool]) -> Result<Vec<bool>, GpuError>"
+
+    # OptBox derives Eq (no f32 fields); FPair, OuterF, OuterPairF omit Eq transitively.
+    assert lib =~ "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct OptBox {"
+    assert lib =~ "pub o: Option<u32>,"
+    assert lib =~ "pub o64: Option<i64>,"
+    assert lib =~ "pub p: (u32, u64),"
+    assert lib =~ "pub flag: bool,"
+    assert lib =~ "pub tag: u32,"
+    assert lib =~ "pub const WORDS: usize = 10;"
+
+    assert lib =~ "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct FPair {"
+    assert lib =~ "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct OuterF {"
+    assert lib =~ "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct OuterPairF {"
+    refute lib =~ "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct FPair"
+    refute lib =~ "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct OuterF"
+    refute lib =~ "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct OuterPairF"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 8
+    naga_check!(files)
+    cargo_check_crate(dir)
+    cargo_clippy_crate(dir)
+    run_host_layout_roundtrip_harness!(dir, lib)
+  end
+
+  test "structured WGSL respects redefined pred/plus/minus/times and refuses unbounded or overflowing Nat" do
+    # 1a. User redefinitions of plus, minus, times must compile as written.
+    redef_src = """
+    import "std:gpu.muro"
+
+    def plus : run Π (+ a : Nat) → Π (+ b : Nat) → Nat := λ (+ a : Nat) → λ (+ b : Nat) → 42
+    def minus : run Π (+ a : Nat) → Π (+ b : Nat) → Nat := λ (+ a : Nat) → λ (+ b : Nat) → 22
+    def times : run Π (+ a : Nat) → Π (+ b : Nat) → Nat := λ (+ a : Nat) → λ (+ b : Nat) → 33
+
+    def useRedefPlus : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (plus 1 2))) xs
+
+    def useRedefAll : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) →
+          addi x (addi (toU64 (minus 9 3)) (toU64 (times 2 3)))) xs
+    """
+
+    dir = tmp("nat_redef")
+    muro_path = Path.join(dir, "nat_redef.muro")
+    File.write!(muro_path, redef_src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    redef_plus = read!.("useRedefPlus")
+    assert redef_plus =~ "fn muro_f_plus("
+    assert redef_plus =~ "return 42u;"
+    assert redef_plus =~ "MuroU64(muro_f_plus(1u, 2u), 0u)"
+    refute redef_plus =~ "(1u + 2u)"
+
+    redef_all = read!.("useRedefAll")
+    assert redef_all =~ "fn muro_f_minus("
+    assert redef_all =~ "return 22u;"
+    assert redef_all =~ "fn muro_f_times("
+    assert redef_all =~ "return 33u;"
+    refute redef_all =~ "select((9u - 3u)"
+    refute redef_all =~ "(2u * 3u)"
+
+    naga_check!(Enum.filter(paths, &String.ends_with?(&1, ".wgsl")))
+
+    # 1b. User redefinition of pred (without std:gpu.muro's own pred) compiles as written.
+    redef_pred_src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def gmap : run Π (- A : Type) → Π (- B : Type) → Π (- n : Nat) → Π (+ f : A → B) → Vec A n → Vec B n :=
+      λ (- A : Type) → λ (- B : Type) → λ (- n : Nat) → λ (+ f : A → B) → λ (xs : Vec A n) →
+        match xs motive (λ (k : Nat) → λ (_ : Vec A k) → Vec B k)
+          | vnil => vnil
+          | vcons m x rest => vcons m (f x) (gmap A B m f rest)
+
+    def pred : run Π (+ n : Nat) → Nat := λ (+ n : Nat) → 11
+
+    def useRedefPred : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (pred 9))) xs
+    """
+
+    pdir = tmp("nat_redef_pred")
+    ppath = Path.join(pdir, "nat_redef_pred.muro")
+    File.write!(ppath, redef_pred_src)
+    assert Muro.check_file(ppath) == :ok
+    assert {:ok, ptext} = Muro.emit_wgsl(ppath)
+    redef_pred = kernel_src(ptext, "useRedefPred")
+    assert redef_pred =~ "fn muro_f_pred("
+    assert redef_pred =~ "return 11u;"
+    assert redef_pred =~ "MuroU64(muro_f_pred(9u), 0u)"
+    refute redef_pred =~ "select((9u - 1u)"
+
+    # 2. Standard Nat ops: statically bounded ops succeed; overflowing/unbounded ops are refused.
+    bounds_src = """
+    import "std:gpu.muro"
+    import "std:word.muro"
+
+    def addLoop : run Π (+ rem : Nat) → Π (+ acc : Nat) → Nat :=
+      λ (+ rem : Nat) → λ (+ acc : Nat) →
+        match rem motive (λ _ → Nat)
+          | 0 => acc
+          | suc r => addLoop r (suc acc)
+
+    def doubleLoop : run Π (+ rem : Nat) → Π (+ acc : Nat) → Nat :=
+      λ (+ rem : Nat) → λ (+ acc : Nat) →
+        match rem motive (λ _ → Nat)
+          | 0 => acc
+          | suc r => doubleLoop r (plus acc acc)
+
+    def okBoundedPlus : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (plus 1 2))) xs
+
+    def okBoundedLoop : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (addLoop 9 0))) xs
+
+    def okPredScalar : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (pred h))) xs
+
+    def badPlusWrap : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (plus 4294967295 5))) xs
+
+    def badTimesWrap : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (times 65536 65536))) xs
+
+    def badClosedSucWrap : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x ((λ (+ k : Nat) → toU64 k) (suc 4294967295))) xs
+
+    def badDynSuc : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (suc h))) xs
+
+    def badDynPlus : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (plus h 1))) xs
+
+    def badDynTimes : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (times h 2))) xs
+
+    def badLoopOverflow : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (addLoop 4294967295 5))) xs
+
+    def badLoopScalarPlus1 : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (addLoop h 1))) xs
+
+    def badDoubleLoop : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (doubleLoop 40 1))) xs
+    """
+
+    bdir = tmp("nat_bounds")
+    bpath = Path.join(bdir, "nat_bounds.muro")
+    File.write!(bpath, bounds_src)
+    assert Muro.check_file(bpath) == :ok
+    assert {:ok, text} = Muro.emit_wgsl(bpath)
+
+    for ok_k <- ~w(okBoundedPlus okBoundedLoop okPredScalar) do
+      assert text =~ "// kernel #{ok_k}\n", "expected #{ok_k} to emit"
+      refute text =~ "// refused #{ok_k}:", "unexpected refusal of #{ok_k}"
+    end
+
+    assert kernel_src(text, "okBoundedPlus") =~ "(1u + 2u)"
+
+    for bad_k <- ~w(
+          badPlusWrap badTimesWrap badClosedSucWrap badDynSuc
+          badDynPlus badDynTimes badLoopOverflow badLoopScalarPlus1 badDoubleLoop
+        ) do
+      assert text =~ "// refused #{bad_k}:", "expected #{bad_k} to be refused"
+      refute text =~ "// kernel #{bad_k}\n", "unexpected emission of #{bad_k}"
+    end
+
+    assert {:ok, bpaths} = Muro.emit_wgsl(bpath, out: bdir)
+    naga_check!(Enum.filter(bpaths, &String.ends_with?(&1, ".wgsl")))
+  end
+
+  test "structured WGSL host avoids collisions with local packing vars and 64-bit helper names" do
+    src = """
+    import "std:gpu.muro"
+
+    data MyStruct : Type where
+      mkMyStruct : Π (+ a : U32) → Π (+ b : U64) → MyStruct
+
+    def kStructV : run Π (- n : Nat) → Π (v : Vec MyStruct n) → Vec MyStruct n :=
+      λ (- n : Nat) → λ (v : Vec MyStruct n) →
+        gmap MyStruct MyStruct n (λ (x : MyStruct) → x) v
+
+    def kStructVItem : run Π (- n : Nat) → Π (v : Vec MyStruct n) → Π (item : Vec MyStruct n) → Vec U32 n :=
+      λ (- n : Nat) → λ (v : Vec MyStruct n) → λ (item : Vec MyStruct n) →
+        gzip MyStruct MyStruct U32 n v
+          (λ (a : MyStruct) → λ (b : MyStruct) →
+            match a motive (λ _ → U32)
+              | mkMyStruct x _ =>
+                  (match b motive (λ _ → U32)
+                    | mkMyStruct y _ => addi x y))
+          item
+
+    def kStructMuroV : run Π (- n : Nat) → Π (muro_v : Vec MyStruct n) → Π (muro_item : Vec MyStruct n) → Vec U32 n :=
+      λ (- n : Nat) → λ (muro_v : Vec MyStruct n) → λ (muro_item : Vec MyStruct n) →
+        gzip MyStruct MyStruct U32 n muro_v
+          (λ (a : MyStruct) → λ (b : MyStruct) →
+            match a motive (λ _ → U32)
+              | mkMyStruct x _ =>
+                  (match b motive (λ _ → U32)
+                    | mkMyStruct y _ => addi x y))
+          muro_item
+
+    def kU64Shadow : run Π (- n : Nat) → Π (u64_words : Vec U64 n) → Π (words_u64 : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (u64_words : Vec U64 n) → λ (words_u64 : Vec U64 n) →
+        gzip U64 U64 U64 n u64_words (λ (a : U64) → λ (b : U64) → addi a b) words_u64
+
+    def kI64Shadow : run Π (- n : Nat) → Π (i64_words : Vec I64 n) → Π (words_i64 : Vec I64 n) → Vec I64 n :=
+      λ (- n : Nat) → λ (i64_words : Vec I64 n) → λ (words_i64 : Vec I64 n) →
+        gzip I64 I64 I64 n i64_words (λ (a : I64) → λ (b : I64) → addi a b) words_i64
+
+    def kOptPairV : run Π (- n : Nat) → Π (v : Vec (Opt U64) n) → Π (item : Vec (U32 × I64) n) → Vec (Opt U64) n :=
+      λ (- n : Nat) → λ (v : Vec (Opt U64) n) → λ (item : Vec (U32 × I64) n) →
+        gzip (Opt U64) (U32 × I64) (Opt U64) n v (λ (o : Opt U64) → λ (_p : U32 × I64) → o) item
+
+    def kHostScalars : run Π (+ run : U64) → Π (+ muro_n : I64) → Π (+ muro_job : U32) → Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (+ run : U64) → λ (+ muro_n : I64) → λ (+ muro_job : U32) → λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x run) xs
+    """
+
+    dir = tmp("host_shadow")
+    muro_path = Path.join(dir, "host_shadow.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    assert rust_fn_src(lib, "kStructV") =~ "pub fn kStructV(gpu: &Gpu, v: &[MyStruct])"
+    assert rust_fn_src(lib, "kStructV") =~ "let mut muro_v = Vec::with_capacity(v.len()"
+
+    assert rust_fn_src(lib, "kStructV") =~
+             "for muro_item in v { muro_item.to_words(&mut muro_v); }"
+
+    assert rust_fn_src(lib, "kStructVItem") =~
+             "pub fn kStructVItem(gpu: &Gpu, v: &[MyStruct], item: &[MyStruct])"
+
+    assert rust_fn_src(lib, "kStructMuroV") =~
+             "pub fn kStructMuroV(gpu: &Gpu, muro_v_1: &[MyStruct], muro_item_1: &[MyStruct])"
+
+    assert rust_fn_src(lib, "kU64Shadow") =~
+             "pub fn kU64Shadow(gpu: &Gpu, u64_words_1: &[u64], words_u64_1: &[u64])"
+
+    assert rust_fn_src(lib, "kU64Shadow") =~
+             "inputs: vec![u64_words(u64_words_1), u64_words(words_u64_1)]"
+
+    assert rust_fn_src(lib, "kU64Shadow") =~ "run(gpu, muro_job).map(words_u64)"
+
+    assert rust_fn_src(lib, "kI64Shadow") =~
+             "pub fn kI64Shadow(gpu: &Gpu, i64_words_1: &[i64], words_i64_1: &[i64])"
+
+    assert rust_fn_src(lib, "kI64Shadow") =~
+             "inputs: vec![i64_words(i64_words_1), i64_words(words_i64_1)]"
+
+    assert rust_fn_src(lib, "kI64Shadow") =~ "run(gpu, muro_job).map(words_i64)"
+
+    assert rust_fn_src(lib, "kOptPairV") =~
+             "pub fn kOptPairV(gpu: &Gpu, v: &[Option<u64>], item: &[(u32, i64)])"
+
+    assert rust_fn_src(lib, "kHostScalars") =~
+             "pub fn kHostScalars(gpu: &Gpu, run_1: u64, muro_n_1: i64, muro_job_1: u32, xs: &[u64])"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 7
+    naga_check!(files)
+    cargo_check_crate!(dir)
+    cargo_clippy_crate(dir)
+  end
+
+  test "structured WGSL host deduplicates colliding sanitized struct field names" do
+    src = """
+    import "std:gpu.muro"
+
+    data CollideFields : Type where
+      mkCollideFields :
+        Π (+ a-b : U32) →
+        Π (+ a_b : U32) →
+        Π (+ a_b_1 : U32) → CollideFields
+
+    data CollideOrder : Type where
+      mkCollideOrder :
+        Π (+ a_b_1 : U32) →
+        Π (+ a-b : U32) →
+        Π (+ a_b : U32) → CollideOrder
+
+    data CollideKinds : Type where
+      mkCollideKinds :
+        Π (+ _ : U32) →
+        Π (+ f0 : U32) →
+        Π (+ type : U32) →
+        Π (+ type_f : U32) →
+        Π (+ x : U32) →
+        Π (+ x : U64) → CollideKinds
+
+    def idCollideFields : run Π (- n : Nat) → Π (xs : Vec CollideFields n) → Vec CollideFields n :=
+      λ (- n : Nat) → λ (xs : Vec CollideFields n) →
+        gmap CollideFields CollideFields n (λ (c : CollideFields) → c) xs
+
+    def idCollideOrder : run Π (- n : Nat) → Π (xs : Vec CollideOrder n) → Vec CollideOrder n :=
+      λ (- n : Nat) → λ (xs : Vec CollideOrder n) →
+        gmap CollideOrder CollideOrder n (λ (c : CollideOrder) → c) xs
+
+    def idCollideKinds : run Π (- n : Nat) → Π (xs : Vec CollideKinds n) → Vec CollideKinds n :=
+      λ (- n : Nat) → λ (xs : Vec CollideKinds n) →
+        gmap CollideKinds CollideKinds n (λ (c : CollideKinds) → c) xs
+    """
+
+    dir = tmp("host_field_dedup")
+    muro_path = Path.join(dir, "host_field_dedup.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    assert lib =~ """
+           pub struct CollideFields {
+               pub a_b: u32,
+               pub a_b_1: u32,
+               pub a_b_1_1: u32,
+           }
+           """
+
+    assert lib =~ """
+           pub struct CollideOrder {
+               pub a_b_1: u32,
+               pub a_b: u32,
+               pub a_b_2: u32,
+           }
+           """
+
+    assert lib =~ """
+           pub struct CollideKinds {
+               pub f0: u32,
+               pub f0_1: u32,
+               pub type_f: u32,
+               pub type_f_1: u32,
+               pub x: u32,
+               pub x_1: u64,
+           }
+           """
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 3
+    naga_check!(files)
+    cargo_check_crate!(dir)
+    cargo_clippy_crate(dir)
+
+    # Verify exact word-offset round-trip serialization on deduplicated fields.
+    rustc =
+      System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc")
+
+    assert is_binary(rustc) and File.exists?(rustc), "rustc executable not found"
+
+    [_, rest] =
+      String.split(lib, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct CollideFields",
+        parts: 2
+      )
+
+    [structs_src | _] = String.split(rest, "\npub fn idCollideFields(", parts: 2)
+
+    harness = """
+    #![allow(non_snake_case, dead_code)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct CollideFields#{structs_src}
+
+    #[test]
+    fn deduplicated_fields_roundtrip() {
+        let cf = CollideFields { a_b: 11, a_b_1: 22, a_b_1_1: 33 };
+        let mut w = Vec::new();
+        cf.to_words(&mut w);
+        assert_eq!(w, vec![11, 22, 33]);
+        assert_eq!(CollideFields::from_words(&w), cf);
+
+        let co = CollideOrder { a_b_1: 44, a_b: 55, a_b_2: 66 };
+        let mut w2 = Vec::new();
+        co.to_words(&mut w2);
+        assert_eq!(w2, vec![44, 55, 66]);
+        assert_eq!(CollideOrder::from_words(&w2), co);
+
+        let ck = CollideKinds {
+            f0: 1,
+            f0_1: 2,
+            type_f: 3,
+            type_f_1: 4,
+            x: 5,
+            x_1: 0x0102_0304_0506_0708,
+        };
+        let mut w3 = Vec::new();
+        ck.to_words(&mut w3);
+        assert_eq!(w3.len(), CollideKinds::WORDS);
+        assert_eq!(CollideKinds::WORDS, 7);
+        assert_eq!(CollideKinds::from_words(&w3), ck);
+    }
+    """
+
+    harness_path = Path.join(dir, "src/dedup_harness.rs")
+    bin_path = Path.join(dir, "dedup_harness")
+    File.write!(harness_path, harness)
+
+    {out, status} =
+      System.cmd(rustc, ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+    assert run_status == 0, run_out
+  end
+
+  defp run_host_layout_roundtrip_harness!(dir, lib) do
+    case System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc") do
+      path when is_binary(path) ->
+        if File.exists?(path) do
+          [_, rest] = String.split(lib, "fn u64_words(", parts: 2)
+          [emitted_fns | _] = String.split(rest, "\nconst LAST_NONZERO_FOR_TEST", parts: 2)
+
+          harness = """
+          #![allow(non_snake_case, dead_code)]
+          use std::cell::RefCell;
+
+          pub struct Gpu {
+              last: RefCell<Option<(u32, u32, Vec<Vec<u32>>)>>,
+          }
+
+          impl Gpu {
+              fn mock() -> Self {
+                  Self { last: RefCell::new(None) }
+              }
+              fn last(&self) -> (u32, u32, Vec<Vec<u32>>) {
+                  self.last.borrow().clone().expect("expected run call")
+              }
+          }
+
+          #[derive(Debug)]
+          pub enum GpuError {
+              Submit,
+          }
+
+          enum Kind {
+              Element,
+              Reduce,
+              Scan,
+          }
+
+          struct Job {
+              kind: Kind,
+              shader: &'static str,
+              shader_add: Option<&'static str>,
+              n: u32,
+              out_len: u32,
+              arena_words: u32,
+              identity: u32,
+              scalars: Vec<u32>,
+              inputs: Vec<Vec<u32>>,
+          }
+
+          fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+              let out_len = job.out_len as usize;
+              let inp = job.inputs.clone();
+              *gpu.last.borrow_mut() = Some((job.n, job.out_len, job.inputs));
+              // Echo input words when sizes match so identity kernels test exact round-trip.
+              if inp.len() == 1 && inp[0].len() == out_len {
+                  Ok(inp[0].clone())
+              } else {
+                  Ok(vec![0; out_len])
+              }
+          }
+
+          fn u64_words(#{emitted_fns}
+
+          #[test]
+          fn opt_pair_wbool_and_f32_struct_host_layouts_roundtrip() {
+              let gpu = Gpu::mock();
+
+              // OptBox: 10 words per element, exact stride for multiple elements
+              let boxes = vec![
+                  OptBox { o: Some(0x1234_5678), o64: Some(-42), p: (7, 0x0102_0304_0506_0708), flag: true, tag: 99 },
+                  OptBox { o: None, o64: None, p: (8, 0), flag: false, tag: 100 },
+              ];
+              let mut packed = Vec::new();
+              for b in &boxes {
+                  b.to_words(&mut packed);
+              }
+              assert_eq!(packed.len(), boxes.len() * OptBox::WORDS);
+              assert_eq!(OptBox::WORDS, 10);
+              let got_boxes = optBoxId(&gpu, &boxes).unwrap();
+              assert_eq!(got_boxes, boxes);
+              assert_eq!(gpu.last().0, 2);
+              assert_eq!(gpu.last().1, 20);
+
+              // Top-level Opt U32 / U64 / I64
+              let _ = divOpt32(&gpu, &[10, 20, 30]).unwrap();
+              assert_eq!(gpu.last().0, 3);
+              assert_eq!(gpu.last().1, 6);
+
+              let _ = divOpt64(&gpu, &[10, 20]).unwrap();
+              assert_eq!(gpu.last().0, 2);
+              assert_eq!(gpu.last().1, 6);
+
+              let opt_i64s = vec![Some(i64::MIN), None, Some(1234567890123)];
+              assert_eq!(optI64Id(&gpu, &opt_i64s).unwrap(), opt_i64s);
+              assert_eq!(gpu.last().0, 3);
+              assert_eq!(gpu.last().1, 9);
+
+              // Top-level Pair (u32, u64): lane count is pairs.len(), NOT word count!
+              let pairs = vec![(1u32, 0xDEAD_BEEF_CAFE_BABEu64), (2u32, 42u64)];
+              let _ = pairSwap(&gpu, &pairs).unwrap();
+              assert_eq!(gpu.last().0, 2);
+              assert_eq!(gpu.last().1, 6);
+              assert_eq!(gpu.last().2[0].len(), 6);
+
+              // Top-level WBool
+              let flags = vec![true, false, true];
+              let _ = boolNot(&gpu, &flags).unwrap();
+              assert_eq!(gpu.last().0, 3);
+              assert_eq!(gpu.last().1, 3);
+              assert_eq!(gpu.last().2[0], vec![1, 0, 1]);
+
+              // F32-bearing structs (direct and nested, incl. inside pair)
+              let of = vec![OuterF { fp: FPair { x: 1.5, y: -2.25 }, tag: 5 }];
+              assert_eq!(outerFMap(&gpu, &of).unwrap(), of);
+
+              let opf = vec![OuterPairF { p: (7, FPair { x: 3.25, y: -0.5 }) }];
+              assert_eq!(outerPairFId(&gpu, &opf).unwrap(), opf);
+              assert_eq!(OuterPairF::WORDS, 3);
+          }
+          """
+
+          harness_path = Path.join(dir, "src/host_layout_harness.rs")
+          bin_path = Path.join(dir, "host_layout_harness")
+          File.write!(harness_path, harness)
+
+          {out, status} =
+            System.cmd(
+              path,
+              ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+              stderr_to_stdout: true
+            )
+
+          assert status == 0, out
+          {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+          assert run_status == 0, run_out
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  test "structured WGSL handles self-named parameters and pattern binders without false self-recursion" do
+    src = """
+    import "std:gpu.muro"
+
+    data GradedBox : Type where
+      mkGradedBox : Π (-ghost : String) → Π (val : U32) → GradedBox
+
+    def bump : run Π (-ghost : String) → Π (bump : U32) → U32 :=
+      λ (-ghost : String) → λ (bump : U32) →
+        addi bump (toU32 1)
+
+    def pick : run Π (b : GradedBox) → U32 :=
+      λ (b : GradedBox) →
+        match b motive (λ _ → U32)
+          | mkGradedBox g pick => bump g pick
+
+    def mapGraded : run Π (-n : Nat) → Π (xs : Vec GradedBox n) → Vec U32 n :=
+      λ (-n : Nat) → λ (xs : Vec GradedBox n) →
+        gmap GradedBox U32 n pick xs
+    """
+
+    assert {:ok, wgsl} = emit_src(src)
+    assert wgsl =~ "// kernel mapGraded\n", wgsl
+    refute wgsl =~ "// refused mapGraded:", wgsl
+    assert wgsl =~ "struct MuroD_GradedBox"
+    assert wgsl =~ "f0: u32,"
+    refute wgsl =~ "f1:"
+    assert wgsl =~ "fn muro_f_bump(p0_bump: u32) -> u32"
+    assert wgsl =~ "fn muro_f_pick(p0_b: MuroD_GradedBox) -> u32"
+
+    out = tmp("graded_shadow_wgsl")
+    assert {:ok, _paths} = emit_src(src, out)
+    lib_rs = File.read!(Path.join(out, "src/lib.rs"))
+    assert lib_rs =~ "pub const WORDS: usize = 1;"
+  end
+
+  test "structured WGSL handles shadowed ggen/Vec lengths, refuses non-parameter ggen lengths, dead Vec Nat, and empty data" do
+    src = """
+    import "std:gpu.muro"
+
+    data Void : Type where
+
+    def genShadowNat : run Π (+n : Nat) → Π (+n : Nat) → Vec U64 n :=
+      λ (+n : Nat) → λ (+n : Nat) →
+        ggen U64 n (λ (i : Fin n) → toU64 7)
+
+    def genShadowNatBody : run Π (+n : Nat) → Π (+n : Nat) → Vec U64 n :=
+      λ (+n : Nat) → λ (+n : Nat) →
+        ggen U64 n (λ (i : Fin n) → toU64 n)
+
+    def shadowErasedVecLen : run Π (+n : Nat) → Π (-n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (+n : Nat) → λ (-n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → x) xs
+
+    def genConstLen : run Π (+k : Nat) → Vec U64 4 :=
+      λ (+k : Nat) →
+        ggen U64 4 (λ (i : Fin 4) → toU64 7)
+
+    def genSucLen : run Π (+n : Nat) → Vec U64 (suc n) :=
+      λ (+n : Nat) →
+        ggen U64 (suc n) (λ (i : Fin (suc n)) → toU64 7)
+
+    def shadowVecNat : run Π (+n : Nat) → Π (xs : Vec U64 n) → Π (+n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (+n : Nat) → λ (xs : Vec U64 n) → λ (+n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → x) xs
+
+    def sucVecLen : run Π (+m : Nat) → Π (xs : Vec U64 (suc m)) → Vec U64 (suc m) :=
+      λ (+m : Nat) → λ (xs : Vec U64 (suc m)) →
+        gmap U64 U64 (suc m) (λ (x : U64) → x) xs
+
+    def deadVecNat : run Π (-n : Nat) → Π (xs : Vec Nat n) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (-n : Nat) → λ (xs : Vec Nat n) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → x) xs
+
+    def mapVoid : run Π (-n : Nat) → Π (xs : Vec Void n) → Vec Void n :=
+      λ (-n : Nat) → λ (xs : Vec Void n) →
+        gmap Void Void n (λ (x : Void) → x) xs
+    """
+
+    dir = tmp("struct_len_shadow")
+    muro_path = Path.join(dir, "struct_len_shadow.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, text} = Muro.emit_wgsl(muro_path)
+
+    for ok_k <- ~w(genShadowNat genShadowNatBody shadowErasedVecLen shadowVecNat sucVecLen) do
+      assert text =~ "// kernel #{ok_k}\n", "expected #{ok_k} to emit:\n#{text}"
+      refute text =~ "// refused #{ok_k}:", "unexpected refusal of #{ok_k}"
+    end
+
+    for bad_k <- ~w(genConstLen genSucLen deadVecNat mapVoid) do
+      assert text =~ "// refused #{bad_k}:", "expected #{bad_k} to be refused:\n#{text}"
+      refute text =~ "// kernel #{bad_k}\n", "unexpected emission of #{bad_k}"
+    end
+
+    # Shadowed outer n must not be read when live inner n is referenced in ggen body.
+    gen_body_wgsl = kernel_src(text, "genShadowNatBody")
+    assert gen_body_wgsl =~ "MuroU64(params.n, 0u)"
+    refute gen_body_wgsl =~ "params.s_n"
+
+    # suc m length must not leak into WGSL Params as an unused uniform.
+    suc_vec_wgsl = kernel_src(text, "sucVecLen")
+    refute suc_vec_wgsl =~ "s_m"
+
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    # Shadowed ggen dispatches on live inner n_1, never shadowed outer n.
+    gen_fn = rust_fn_src(lib, "genShadowNat")
+    assert gen_fn =~ "pub fn genShadowNat(gpu: &Gpu, n: u32, n_1: u64)"
+    assert gen_fn =~ "let muro_n = u32::try_from(n_1)"
+    refute gen_fn =~ "u32::try_from(n)"
+
+    # Shadowed Vec with shadowed Nat length must not emit spurious assert_eq! between independent slices.
+    sh_vec_fn = rust_fn_src(lib, "shadowVecNat")
+    assert sh_vec_fn =~ "pub fn shadowVecNat(gpu: &Gpu, n: u32, xs: &[u64], xs_1: &[u64])"
+    assert sh_vec_fn =~ "let _ = xs;"
+    refute sh_vec_fn =~ "assert_eq!(xs.len(), xs_1.len()"
+
+    # Outer live +n shadowed by inner erased -n must NOT be omitted as xs's length.
+    sh_erased_fn = rust_fn_src(lib, "shadowErasedVecLen")
+    assert sh_erased_fn =~ "pub fn shadowErasedVecLen(gpu: &Gpu, n: u32, xs: &[u64])"
+
+    # suc m length is omitted from the Rust host signature.
+    suc_vec_fn = rust_fn_src(lib, "sucVecLen")
+    assert suc_vec_fn =~ "pub fn sucVecLen(gpu: &Gpu, xs: &[u64])"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 5
+    naga_check!(files)
+    cargo_check_crate!(dir)
+    cargo_clippy_crate(dir)
+
+    # Verify at runtime with mock Gpu that genShadowNat dispatches inner n_1 and
+    # shadowVecNat accepts independent lengths on the shadowed vs live Vec parameters.
+    rustc =
+      System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc")
+
+    assert is_binary(rustc) and File.exists?(rustc), "rustc executable not found"
+    [_, rest] = String.split(lib, "fn u64_words(", parts: 2)
+    [emitted_fns | _] = String.split(rest, "\nconst LAST_NONZERO_FOR_TEST", parts: 2)
+
+    harness = """
+    #![allow(non_snake_case, dead_code)]
+    use std::cell::RefCell;
+
+    pub struct Gpu {
+        last: RefCell<Option<(u32, u32, Vec<u32>, Vec<Vec<u32>>)>>,
+    }
+
+    impl Gpu {
+        fn mock() -> Self { Self { last: RefCell::new(None) } }
+        fn last(&self) -> (u32, u32, Vec<u32>, Vec<Vec<u32>>) {
+            self.last.borrow().clone().expect("expected run call")
+        }
+    }
+
+    #[derive(Debug)]
+    pub enum GpuError { Submit }
+    enum Kind { Element, Reduce, Scan }
+    struct Job {
+        kind: Kind,
+        shader: &'static str,
+        shader_add: Option<&'static str>,
+        n: u32,
+        out_len: u32,
+        arena_words: u32,
+        identity: u32,
+        scalars: Vec<u32>,
+        inputs: Vec<Vec<u32>>,
+    }
+
+    fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+        let out_len = job.out_len as usize;
+        *gpu.last.borrow_mut() = Some((job.n, job.out_len, job.scalars, job.inputs));
+        Ok(vec![0; out_len])
+    }
+
+    fn u64_words(#{emitted_fns}
+
+    #[test]
+    fn shadowed_ggen_and_vec_dispatch_runtime() {
+        let gpu = Gpu::mock();
+        let out = genShadowNat(&gpu, 99, 3).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(gpu.last().0, 3);
+        assert_eq!(gpu.last().1, 6);
+
+        let out2 = shadowVecNat(&gpu, 1, &[100], &[10, 20, 30]).unwrap();
+        assert_eq!(out2.len(), 3);
+        assert_eq!(gpu.last().0, 3);
+        assert_eq!(gpu.last().1, 6);
+        assert_eq!(gpu.last().3[0].len(), 6);
+
+        let out3 = sucVecLen(&gpu, &[5, 6]).unwrap();
+        assert_eq!(out3.len(), 2);
+        assert_eq!(gpu.last().0, 2);
+        assert!(gpu.last().2.is_empty());
+    }
+    """
+
+    harness_path = Path.join(dir, "src/shadow_len_harness.rs")
+    bin_path = Path.join(dir, "shadow_len_harness")
+    File.write!(harness_path, harness)
+
+    {out, status} =
+      System.cmd(rustc, ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+    assert run_status == 0, run_out
+  end
+
+  test "structured WGSL and WgslHost deduplicate colliding and runtime-reserved struct names" do
+    src = """
+    import "std:gpu.muro"
+
+    data Foo-Bar : Type where
+      mkFooDash : Π (+a : U32) → Foo-Bar
+
+    data Foo_Bar : Type where
+      mkFooUnder : Π (+b : U64) → Foo_Bar
+
+    data Foo_Bar_1 : Type where
+      mkFooOne : Π (+c : I64) → Foo_Bar_1
+
+    data Gpu : Type where
+      mkGpu : Π (+g : U32) → Gpu
+
+    data GpuError : Type where
+      mkGpuError : Π (+code : U32) → GpuError
+
+    data Ready : Type where
+      mkReady : Π (+r : U32) → Ready
+
+    data Job : Type where
+      mkJob : Π (+j : U32) → Job
+
+    data Resources : Type where
+      mkRes : Π (+gpu : Gpu) → Π (+fb1 : Foo-Bar) → Π (+fb2 : Foo_Bar) → Resources
+
+    def mapCollide : run Π (-n : Nat) → Π (xs : Vec Foo-Bar n) → Π (ys : Vec Foo_Bar n) → Vec Foo_Bar_1 n :=
+      λ (-n : Nat) → λ (xs : Vec Foo-Bar n) → λ (ys : Vec Foo_Bar n) →
+        gzip Foo-Bar Foo_Bar Foo_Bar_1 n xs
+          (λ (x : Foo-Bar) → λ (y : Foo_Bar) →
+            match x motive (λ _ → Foo_Bar_1)
+              | mkFooDash a =>
+                  (match y motive (λ _ → Foo_Bar_1)
+                    | mkFooUnder b => mkFooOne (asI64 (addi (asU64 a) b))))
+          ys
+
+    def mapGpu : run Π (-n : Nat) → Π (xs : Vec Gpu n) → Vec Gpu n :=
+      λ (-n : Nat) → λ (xs : Vec Gpu n) →
+        gmap Gpu Gpu n (λ (x : Gpu) → x) xs
+
+    def mapRuntime : run Π (-n : Nat) → Π (xs : Vec Resources n) → Vec (GpuError × (Ready × Job)) n :=
+      λ (-n : Nat) → λ (xs : Vec Resources n) →
+        gmap Resources (GpuError × (Ready × Job)) n
+          (λ (r : Resources) →
+            match r motive (λ _ → GpuError × (Ready × Job))
+              | mkRes g f1 _ =>
+                  (match g motive (λ _ → GpuError × (Ready × Job))
+                    | mkGpu v =>
+                        (match f1 motive (λ _ → GpuError × (Ready × Job))
+                          | mkFooDash a => (mkGpuError (addi v a), (mkReady v, mkJob a)))))
+          xs
+    """
+
+    dir = tmp("struct_name_dedup")
+    muro_path = Path.join(dir, "struct_name_dedup.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+
+    collide_wgsl = File.read!(Path.join(dir, "kernels/mapCollide.wgsl"))
+    assert collide_wgsl =~ "struct MuroD_Foo_Bar {"
+    assert collide_wgsl =~ "struct MuroD_Foo_Bar_1 {"
+    assert collide_wgsl =~ "struct MuroD_Foo_Bar_2 {"
+
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    assert lib =~ "pub struct Foo_Bar {"
+    assert lib =~ "pub struct Foo_Bar_1 {"
+    assert lib =~ "pub struct Foo_Bar_2 {"
+    assert lib =~ "pub struct Gpu {"
+    assert lib =~ "pub struct Gpu_1 {"
+    assert lib =~ "pub enum GpuError {"
+    assert lib =~ "pub struct GpuError_1 {"
+    assert lib =~ "pub struct Ready<'a> {"
+    assert lib =~ "pub struct Ready_1 {"
+    assert lib =~ "pub struct Job_1 {"
+    assert lib =~ "pub struct Resources_1 {"
+    assert lib =~ "pub fn mapGpu(gpu: &Gpu, xs: &[Gpu_1]) -> Result<Vec<Gpu_1>, GpuError>"
+
+    assert lib =~
+             "pub fn mapRuntime(gpu: &Gpu, xs: &[Resources_1]) -> Result<Vec<(GpuError_1, (Ready_1, Job_1))>, GpuError>"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 3
+    naga_check!(files)
+    cargo_check_crate!(dir)
+    cargo_clippy_crate(dir)
+  end
+
+  test "WgslHost exposes wgpu_device and wgpu_queue without emitting pub fn device" do
+    dir = tmp("host_accessors")
+    assert {:ok, _paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    assert lib =~ "pub fn wgpu_device(&self) -> &wgpu::Device"
+    assert lib =~ "pub fn wgpu_queue(&self) -> &wgpu::Queue"
+    assert lib =~ "wgpu::PowerPreference::HighPerformance"
+    refute lib =~ "pub fn device("
+    refute lib =~ "pub fn queue("
+  end
+
+  test "structured WGSL lowers large structs to a per-thread storage arena with in-place updates and loop-safe Nat dispatch" do
+    src = """
+    import "std:gpu.muro"
+
+    data Quad4 : Type where
+      quad4 : Π (+a : U32) → Π (+b : U32) → Π (+c : U32) → Π (+d : U32) → Quad4
+
+    data Big7 : Type where
+      big7 :
+        Π (+x0 : Quad4) → Π (+x1 : Quad4) → Π (+x2 : Quad4) → Π (+x3 : Quad4) →
+        Π (+x4 : Quad4) → Π (+x5 : Quad4) → Π (+x6 : Quad4) → Big7
+
+    def qZero : run Quad4 := quad4 (toU32 0) (toU32 0) (toU32 0) (toU32 0)
+    def bigZero : run Big7 := big7 qZero qZero qZero qZero qZero qZero qZero
+
+    def bigGet : run Π (+v : Big7) → Π (+i : Nat) → Quad4 :=
+      λ (+v : Big7) → λ (+i : Nat) →
+        match v motive (λ _ → Quad4)
+          | big7 x0 x1 x2 x3 x4 x5 x6 =>
+              (match i motive (λ _ → Quad4)
+                | 0 => x0
+                | suc i1 => (match i1 motive (λ _ → Quad4)
+                  | 0 => x1
+                  | suc i2 => (match i2 motive (λ _ → Quad4)
+                    | 0 => x2
+                    | suc i3 => (match i3 motive (λ _ → Quad4)
+                      | 0 => x3
+                      | suc i4 => (match i4 motive (λ _ → Quad4)
+                        | 0 => x4
+                        | suc i5 => (match i5 motive (λ _ → Quad4)
+                          | 0 => x5
+                          | suc _ => x6))))))
+
+    def bigSet : run Π (+v : Big7) → Π (+i : Nat) → Π (+q : Quad4) → Big7 :=
+      λ (+v : Big7) → λ (+i : Nat) → λ (+q : Quad4) →
+        match v motive (λ _ → Big7)
+          | big7 x0 x1 x2 x3 x4 x5 x6 =>
+              (match i motive (λ _ → Big7)
+                | 0 => big7 q x1 x2 x3 x4 x5 x6
+                | suc i1 => (match i1 motive (λ _ → Big7)
+                  | 0 => big7 x0 q x2 x3 x4 x5 x6
+                  | suc i2 => (match i2 motive (λ _ → Big7)
+                    | 0 => big7 x0 x1 q x3 x4 x5 x6
+                    | suc i3 => (match i3 motive (λ _ → Big7)
+                      | 0 => big7 x0 x1 x2 q x4 x5 x6
+                      | suc i4 => (match i4 motive (λ _ → Big7)
+                        | 0 => big7 x0 x1 x2 x3 q x5 x6
+                        | suc i5 => (match i5 motive (λ _ → Big7)
+                          | 0 => big7 x0 x1 x2 x3 x4 q x6
+                          | suc _ => big7 x0 x1 x2 x3 x4 x5 q))))))
+
+    def qAdd : run Π (+p : Quad4) → Π (+q : Quad4) → Quad4 :=
+      λ (+p : Quad4) → λ (+q : Quad4) →
+        match p motive (λ _ → Quad4)
+          | quad4 a0 a1 a2 a3 =>
+              (match q motive (λ _ → Quad4)
+                | quad4 b0 b1 b2 b3 =>
+                    quad4 (addi a0 b0) (addi a1 b1) (addi a2 b2) (addi a3 b3))
+
+    def bigAddGo : run Π (+rem : Nat) → Π (+acc : Big7) → Π (+rhs : Big7) → Big7 :=
+      λ (+rem : Nat) → λ (+acc : Big7) → λ (+rhs : Big7) →
+        match rem motive (λ _ → Big7)
+          | 0 => acc
+          | suc i =>
+              bigAddGo i (bigSet acc i (qAdd (bigGet acc i) (bigGet rhs i))) rhs
+
+    def phaseLoop : run Π (+rem : Nat) → Π (+phase : Nat) → Π (+acc : Big7) → Big7 :=
+      λ (+rem : Nat) → λ (+phase : Nat) → λ (+acc : Big7) →
+        match rem motive (λ _ → Big7)
+          | 0 => acc
+          | suc r =>
+              (match phase motive (λ _ → Big7)
+                | 0 => phaseLoop r 1 (bigAddGo 7 acc acc)
+                | suc p1 =>
+                    (match p1 motive (λ _ → Big7)
+                      | 0 => phaseLoop r 2 (bigSet acc 0 (quad4 (toU32 1) (toU32 2) (toU32 3) (toU32 4)))
+                      | suc _ => acc))
+
+    def runArena : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
+      λ (-n : Nat) → λ (xs : Vec Big7 n) →
+        gmap Big7 Big7 n (λ (x : Big7) → phaseLoop 4 0 (bigAddGo 7 bigZero x)) xs
+    """
+
+    dir = tmp("arena_lowering")
+    muro_path = Path.join(dir, "arena_test.muro")
+    File.write!(muro_path, src)
+    assert :ok = Muro.check_file(muro_path)
+
+    crate_dir = Path.join(dir, "crate")
+    assert {:ok, _paths} = Muro.emit_wgsl(muro_path, out: crate_dir)
+
+    wgsl_path = Path.join([crate_dir, "kernels", "runArena.wgsl"])
+    wgsl = File.read!(wgsl_path)
+    lib = File.read!(Path.join(crate_dir, "src/lib.rs"))
+
+    # Per-thread storage arena is emitted for >= 24-word structs (Big7 = 28 words)
+    assert wgsl =~ ~r/const MURO_ARENA_WORDS: u32 = \d+u;/
+    assert wgsl =~ "@group(0) @binding(3) var<storage, read_write> muro_arena: array<u32>;"
+    assert wgsl =~ "return muro_a_zero(28u);"
+    # Linear-stride arithmetic replaces multi-arm switches for uniform field indexing
+    assert wgsl =~ "min(p1_i, 6u) * 4u"
+    # In-place accumulator lowering eliminates return type and whole-struct copies on bigAddGo
+    assert wgsl =~ ~r/fn muro_f_bigAddGo\([^)]*\)\s*\{/
+    assert wgsl =~ ~r/muro_a_store_MuroD_Quad4\(\(pin1_acc \+ \(min\([^,]+, 6u\) \* 4u\)\)/
+    # Tail-position Nat chain inside phaseLoop must not emit break inside a WGSL switch
+    [phase_fn] = Regex.run(~r/fn muro_f_phaseLoop\b.*?\n\}/s, wgsl)
+    refute phase_fn =~ "switch ("
+    assert phase_fn =~ "break;"
+    # Aliased call bigAddGo 7 acc acc must copy before mutating instead of aliasing pin2_acc
+    assert phase_fn =~ "muro_a_copy("
+    # Host passes non-zero arena_words for the scratch buffer
+    assert lib =~ ~r/arena_words: [1-9]\d*,/
+
+    naga_check!([wgsl_path])
+    cargo_check_crate!(crate_dir)
+    cargo_clippy_crate(crate_dir)
+  end
+
+  test "storage arena regression suite: deferred sizing, loop mutator ordering, aliases, and shadowing" do
+    dir = tmp("arena_regressions")
+    muro_path = Path.join(dir, "arena_reg.muro")
+    File.write!(muro_path, Muro.ArenaRegressionFixture.book())
+    assert :ok = Muro.check_file(muro_path)
+
+    crate_dir = Path.join(dir, "crate")
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: crate_dir)
+
+    wgsl_files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    expected_kernels = ~w(
+      runLoopOOB runLoopOOBStg runNonTailAlloc runLoopB1 runLoopB2 runLoopCycle
+      runLoopChain runBadMut runBadLoop runLazyFieldAlias runSelfAliasFresh
+      runIndirectAlias runIndirectAliasPair runIndirectAliasInvLoop
+      runBugLocalTagStrip runBugLocalTagField runTwoAliasesMut runNestedMdataFresh
+      runLetpMdataFresh runLetFstAlias runBigMedSet runBigMedMut runBigMedLoop
+      runOverwriteA runOverwriteA2 runOverwriteNat runDupDestr
+      runBigSetShadow runShadowedMut runShadowedLoop runBadWrap runLetShadowLoop
+      runShadowNatLoop runSetByOwnIdx runGetByOwnIdx runDupBind
+    )
+
+    assert length(wgsl_files) == length(expected_kernels)
+
+    for k <- expected_kernels do
+      wgsl = File.read!(Path.join([crate_dir, "kernels", "#{k}.wgsl"]))
+      assert wgsl =~ "arrayLength(&muro_arena) / MURO_ARENA_WORDS", "missing bounds guard in #{k}"
+      assert wgsl =~ "var<private> muro_sp_base: u32;", "missing sp_base in #{k}"
+      assert wgsl =~ "var<private> muro_sp_end: u32;", "missing sp_end in #{k}"
+      assert wgsl =~ "if (dst > src && dst < src + words)", "missing overlap-safe copy in #{k}"
+    end
+
+    # Bug 1: deferred :mut_stmt call must include callee_peak AFTER ls and staging allocs
+    oob_wgsl = File.read!(Path.join([crate_dir, "kernels", "runLoopOOB.wgsl"]))
+    [_, oob_words_s] = Regex.run(~r/const MURO_ARENA_WORDS: u32 = (\d+)u;/, oob_wgsl)
+
+    # Must exceed the buggy 224 words: main + runOne + 2 slots + 2 fresh big7 + heavyMut (3 Big7 = 84)
+    assert String.to_integer(oob_words_s) >= 256, "MURO_ARENA_WORDS too small: #{oob_words_s}"
+
+    oob_stg_wgsl = File.read!(Path.join([crate_dir, "kernels", "runLoopOOBStg.wgsl"]))
+    [_, stg_words_s] = Regex.run(~r/const MURO_ARENA_WORDS: u32 = (\d+)u;/, oob_stg_wgsl)
+    # Staging copies for swap + heavyMut peak must all be covered
+    assert String.to_integer(stg_words_s) >= 224, "MURO_ARENA_WORDS too small: #{stg_words_s}"
+
+    # Bug 2a: loopB1 must run muro_f_bigAddGo BEFORE overwriting p2_b via muro_a_copy inside the loop
+    b1_wgsl = File.read!(Path.join([crate_dir, "kernels", "runLoopB1.wgsl"]))
+    [b1_fn] = Regex.run(~r/fn muro_f_loopB1\b.*?\n\}/s, b1_wgsl)
+    [_, b1_loop] = String.split(b1_fn, "loop {", parts: 2)
+    {add_pos, _} = :binary.match(b1_loop, "muro_f_bigAddGo(")
+    {copy_pos, _} = :binary.match(b1_loop, "muro_a_copy(p2_b,")
+    assert add_pos < copy_pos, "loopB1 overwrote p2_b before bigAddGo read it:\n#{b1_fn}"
+
+    # Bug 2b: loopB2 must run muro_f_bigAddGo BEFORE overwriting p1_b via inplace store inside the loop
+    b2_wgsl = File.read!(Path.join([crate_dir, "kernels", "runLoopB2.wgsl"]))
+    [b2_fn] = Regex.run(~r/fn muro_f_loopB2\b.*?\n\}/s, b2_wgsl)
+    [_, b2_loop] = String.split(b2_fn, "loop {", parts: 2)
+    {add2_pos, _} = :binary.match(b2_loop, "muro_f_bigAddGo(")
+    {store_pos, _} = :binary.match(b2_loop, "muro_a_store_MuroD_Quad4((p1_b +")
+    assert add2_pos < store_pos, "loopB2 overwrote p1_b before bigAddGo read it:\n#{b2_fn}"
+
+    # Bug 3a: badMut must not mutate p0_p in place before reading aliasA
+    bm_wgsl = File.read!(Path.join([crate_dir, "kernels", "runBadMut.wgsl"]))
+
+    assert bm_wgsl =~ ~r/fn muro_f_badMut\([^)]*\) -> u32/,
+           "badMut should not lower as in-place mutator:\n#{bm_wgsl}"
+
+    # Bug 3b: badLoop must copy before calling muro_f_bigRevAddGo when snap aliases acc
+    bl_wgsl = File.read!(Path.join([crate_dir, "kernels", "runBadLoop.wgsl"]))
+    [bl_fn] = Regex.run(~r/fn muro_f_badLoop\b.*?\n\}/s, bl_wgsl)
+    assert bl_fn =~ "muro_a_copy(", "badLoop must copy aliased snap before bigRevAddGo:\n#{bl_fn}"
+
+    # Bug 4: overwriteA / overwriteA2 / overwriteNat must not compile to silent no-op mutators
+    for fname <- ~w(overwriteA overwriteA2 overwriteNat) do
+      kname = "run" <> String.upcase(String.slice(fname, 0, 1)) <> String.slice(fname, 1..-1//1)
+      wgsl = File.read!(Path.join([crate_dir, "kernels", "#{kname}.wgsl"]))
+
+      assert wgsl =~ ~r/fn muro_f_#{fname}\([^)]*\) -> u32/,
+             "#{fname} should not be a no-op mutator:\n#{wgsl}"
+    end
+
+    # Bug 5b: setByOwnIdx must switch on the struct's own field, never outer parameter p0_i
+    own_wgsl = File.read!(Path.join([crate_dir, "kernels", "runSetByOwnIdx.wgsl"]))
+    [own_fn] = Regex.run(~r/fn muro_f_setByOwnIdx\b.*?\n\}/s, own_wgsl)
+    refute own_fn =~ "min(p0_i,", "setByOwnIdx must not index by outer shadowed p0_i:\n#{own_fn}"
+
+    # Bug 5c: dupBind must not silently treat shadowed field 0 as unchanged
+    dup_wgsl = File.read!(Path.join([crate_dir, "kernels", "runDupBind.wgsl"]))
+
+    assert dup_wgsl =~ ~r/fn muro_f_dupBind\([^)]*\) -> u32/,
+           "dupBind should not lower as single-field mutator:\n#{dup_wgsl}"
+
+    # Round 4 Bug 1: mdata/letp/fst must preserve outer provenance and copy before bigRevAddGo
+    for k <- ~w(
+      runBugLocalTagStrip runBugLocalTagField runTwoAliasesMut
+      runNestedMdataFresh runLetpMdataFresh runLetFstAlias
+    ) do
+      wgsl = File.read!(Path.join([crate_dir, "kernels", "#{k}.wgsl"]))
+      [fn_src] = Regex.run(~r/fn muro_f_#{k}One\b.*?\n\}/s, wgsl)
+
+      assert fn_src =~ ~r/muro_a_copy\(_t\d+_mut,/,
+             "#{k} failed to copy aliased arena arg before mutator:\n#{fn_src}"
+
+      refute Regex.match?(~r/muro_f_bigRevAddGo\(7u,\s*([A-Za-z0-9_]+),\s*\1\)/, fn_src),
+             "#{k} passed identical aliased pointer to bigRevAddGo:\n#{fn_src}"
+    end
+
+    # Round 4 strengthened indirect-alias coverage: genuine mut_param == nil helpers (ret_prov)
+    ind_wgsl = File.read!(Path.join([crate_dir, "kernels", "runIndirectAlias.wgsl"]))
+
+    assert ind_wgsl =~ ~r/fn muro_f_chooseBig\([^)]*\) -> u32/,
+           "chooseBig must compile as mut_param == nil helper returning u32:\n#{ind_wgsl}"
+
+    [ind_loop_fn] = Regex.run(~r/fn muro_f_indirectAliasLoop\b.*?\n\}/s, ind_wgsl)
+
+    assert ind_loop_fn =~ "muro_a_copy(",
+           "indirectAliasLoop must copy aliased acc before bigRevAddGo:\n#{ind_loop_fn}"
+
+    ind_pair_wgsl = File.read!(Path.join([crate_dir, "kernels", "runIndirectAliasPair.wgsl"]))
+
+    assert ind_pair_wgsl =~ ~r/fn muro_f_firstOfPair\([^)]*\) -> u32/,
+           "firstOfPair must compile as mut_param == nil helper returning u32:\n#{ind_pair_wgsl}"
+
+    [ind_pair_fn] = Regex.run(~r/fn muro_f_indirectAliasPairLoop\b.*?\n\}/s, ind_pair_wgsl)
+
+    assert ind_pair_fn =~ "muro_a_copy(",
+           "indirectAliasPairLoop must copy aliased field before bigRevAddGo:\n#{ind_pair_fn}"
+
+    ind_inv_wgsl = File.read!(Path.join([crate_dir, "kernels", "runIndirectAliasInvLoop.wgsl"]))
+
+    assert ind_inv_wgsl =~ ~r/fn muro_f_pickInvLoop\([^)]*\) -> u32/,
+           "pickInvLoop must compile as mut_param == nil tail loop returning u32:\n#{ind_inv_wgsl}"
+
+    [ind_inv_fn] = Regex.run(~r/fn muro_f_indirectAliasInvLoop\b.*?\n\}/s, ind_inv_wgsl)
+
+    assert ind_inv_fn =~ "muro_a_copy(",
+           "indirectAliasInvLoop must copy aliased acc before bigRevAddGo:\n#{ind_inv_fn}"
+
+    # Round 4 Bug 2: arena struct with medium-struct (8..23 words) fields updated via detect_arena_update_fn
+    med_set_wgsl = File.read!(Path.join([crate_dir, "kernels", "runBigMedSet.wgsl"]))
+
+    assert med_set_wgsl =~
+             ~r/fn muro_f_bigMedSet\(p0_v: u32, p1_i: u32, p2_m: ptr<function, MuroD_Med8>\)/,
+           "bigMedSet must lower as pointer-accepting arena setter:\n#{med_set_wgsl}"
+
+    assert med_set_wgsl =~ "muro_a_store_MuroD_Med8((p0_v + (min(p1_i, 3u) * 8u)), (*p2_m));",
+           "bigMedSet must dereference medium struct ptr when storing:\n#{med_set_wgsl}"
+
+    naga_check!(wgsl_files)
+    cargo_check_crate!(crate_dir)
+    cargo_clippy_crate(crate_dir)
+  end
+
+  test "storage arena provenance lattice fails closed on empty or unknown provenance and preserves outer roots" do
+    alias Muro.Emit.Wgsl.Structured
+
+    empty_roots = {:roots, MapSet.new()}
+    outer_let = {:roots, MapSet.new([[:let, 1]])}
+    written = MapSet.new([[:loop, 0]])
+
+    # Only explicit :fresh is safe to mutate in place; empty/unknown/non_arena fail closed.
+    assert Structured.arena_prov_fresh?(:fresh)
+    refute Structured.arena_prov_fresh?(empty_roots)
+    refute Structured.arena_prov_fresh?(:unknown)
+    refute Structured.arena_prov_fresh?(:non_arena)
+    refute Structured.arena_prov_fresh?(outer_let)
+
+    # Empty or unknown provenance conservatively overlaps any written root set.
+    refute Structured.prov_overlaps_roots?(:fresh, written)
+    assert Structured.prov_overlaps_roots?(empty_roots, written)
+    assert Structured.prov_overlaps_roots?(:unknown, written)
+    assert Structured.prov_overlaps_roots?(:non_arena, written)
+
+    # Inner mdata scope cannot erase an enclosing let scope tag.
+    inner_field = Structured.prov_enter_scope(outer_let, [:mdata, 2, 0])
+    assert Structured.prov_exit_scope(outer_let, [:mdata, 2], outer_let) == outer_let
+    assert Structured.prov_exit_scope(inner_field, [:mdata, 2], outer_let) == outer_let
+
+    # Distinct projections of the same outer binding retain their shared outer root.
+    proj_a = Structured.prov_enter_scope(outer_let, [:let, 3])
+    proj_b = Structured.prov_enter_scope(outer_let, [:let, 4])
+    assert Structured.prov_overlaps_roots?(proj_a, MapSet.new([[:let, 1]]))
+    assert Structured.prov_overlaps_roots?(proj_b, MapSet.new([[:let, 1]]))
+
+    # Joining with empty roots or unknown fails closed to :unknown.
+    assert Structured.prov_join(:fresh, empty_roots) == :unknown
+    assert Structured.prov_join(outer_let, :unknown) == :unknown
+    assert Structured.prov_enter_scope(empty_roots, [:mdata, 5, 0]) == :unknown
+    assert Structured.prov_exit_scope(empty_roots, [:mdata, 5], :fresh) == :unknown
+  end
+
+  test "storage arena verifier refuses unsafe schedules and host refuses u32 arena overflow" do
+    alias Muro.Emit.Wgsl.Structured
+    alias Muro.Emit.WgslHost
+
+    # Verifier computes peak of deferred call after staging allocation
+    lines_deferred = [
+      "let _muro_loop_sp: u32 = muro_sp;",
+      "loop {",
+      "    let _t0_ar: u32 = muro_a_alloc(28u);",
+      "    let _t1_stg: u32 = muro_a_alloc(28u);",
+      "    muro_f_heavy(2u, pin1_a);",
+      "    muro_sp = _muro_loop_sp;",
+      "    continue;",
+      "}"
+    ]
+
+    assert {:ok, 140, 0} =
+             Structured.verify_arena_lines(
+               lines_deferred,
+               %{"muro_f_heavy" => %{peak: 84, delta: 0}},
+               "test"
+             )
+
+    # Verifier refuses unbounded loop arena growth (missing muro_sp reset before continue)
+    lines_unbounded = [
+      "let _muro_loop_sp: u32 = muro_sp;",
+      "loop {",
+      "    let _t0_ar: u32 = muro_a_alloc(28u);",
+      "    continue;",
+      "}"
+    ]
+
+    assert {:error, {:arena_error, msg1}} =
+             Structured.verify_arena_lines(lines_unbounded, %{}, "unbounded")
+
+    assert msg1 =~ "unbounded loop arena growth"
+
+    # Verifier refuses loop fall-through growth without sp reset
+    lines_fallthrough = [
+      "loop {",
+      "    let _t0_ar: u32 = muro_a_alloc(28u);",
+      "}"
+    ]
+
+    assert {:error, {:arena_error, msg2}} =
+             Structured.verify_arena_lines(lines_fallthrough, %{}, "fallthrough")
+
+    assert msg2 =~ "unbounded loop arena growth"
+
+    # Verifier refuses reset without matching saved sp
+    assert {:error, {:arena_error, msg3}} =
+             Structured.verify_arena_lines(["muro_sp = _muro_loop_sp;"], %{}, "no_save")
+
+    assert msg3 =~ "without saved loop sp"
+
+    # Verifier refuses dynamic allocation size
+    assert {:error, {:arena_error, msg4}} =
+             Structured.verify_arena_lines(["let x: u32 = muro_a_alloc(n);"], %{}, "dyn")
+
+    assert msg4 =~ "non-constant muro_a_alloc argument"
+
+    # Elixir and Rust WgslHost reject n * arena_words > u32::MAX (prevents WGSL u32 wraparound)
+    assert {:ok, 0} = WgslHost.checked_arena_words(100, 0)
+    assert {:ok, 4_294_967_295} = WgslHost.checked_arena_words(4_294_967_295, 1)
+    assert :error = WgslHost.checked_arena_words(100_000_000, 64)
+    assert :error = WgslHost.checked_arena_words(4_294_967_295, 2)
+
+    dir = tmp("arena_host_overflow")
+    muro_path = Path.join(dir, "overflow.muro")
+    File.write!(muro_path, Muro.ArenaRegressionFixture.book())
+    crate_dir = Path.join(dir, "crate")
+    assert {:ok, _paths} = Muro.emit_wgsl(muro_path, out: crate_dir)
+    lib = File.read!(Path.join(crate_dir, "src/lib.rs"))
+
+    assert lib =~ "fn checked_arena_words(n: u32, arena_words: u32) -> Result<u64, GpuError>"
+    assert lib =~ "n.checked_mul(arena_words)"
+
+    # Compile and execute the emitted Rust checked_arena_words directly with rustc --test
+    rustc = System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc")
+    assert is_binary(rustc) and File.exists?(rustc), "rustc executable not found"
+
+    [checked_fn_src] =
+      Regex.run(
+        ~r/fn checked_arena_words\(n: u32, arena_words: u32\) -> Result<u64, GpuError> \{.*?\n\}/s,
+        lib
+      )
+
+    harness = """
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum GpuError {
+        Dispatch,
+    }
+
+    #{checked_fn_src}
+
+    #[test]
+    fn checked_arena_words_prevents_u32_wrap() {
+        assert_eq!(checked_arena_words(100, 0), Ok(0));
+        assert_eq!(checked_arena_words(1024, 4144), Ok(4_243_456));
+        assert_eq!(checked_arena_words(u32::MAX, 1), Ok(u64::from(u32::MAX)));
+        assert_eq!(checked_arena_words(100_000_000, 64), Err(GpuError::Dispatch));
+        assert_eq!(checked_arena_words(u32::MAX, 2), Err(GpuError::Dispatch));
+    }
+    """
+
+    harness_path = Path.join(dir, "arena_overflow_test.rs")
+    bin_path = Path.join(dir, "arena_overflow_test")
+    File.write!(harness_path, harness)
+
+    {out, status} =
+      System.cmd(rustc, ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+    assert run_status == 0, run_out
+
+    # GpuRollout checked arithmetic
+    gpu_rollout_src = File.read!("lib/muro/synth/numeric/gpu_rollout.ex")
+    assert gpu_rollout_src =~ ".checked_mul(arena_words)"
+  end
+
+  test "structured WGSL refuses closed shift literals above 2^32 - 1 while accepting valid shifts" do
+    src = """
+    import "std:gpu.muro"
+
+    def shlOk32 : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → shli x 4294967295) xs
+
+    def shrOk64 : run Π (-n : Nat) → Π (xs : Vec I64 n) → Vec I64 n :=
+      λ (-n : Nat) → λ (xs : Vec I64 n) →
+        gmap I64 I64 n (λ (x : I64) → shri x 64) xs
+
+    def shlHuge32 : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → shli x 4294967296) xs
+
+    def shrHuge64 : run Π (-n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (-n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → shri x 4294967296) xs
+
+    def shrHugeI64 : run Π (-n : Nat) → Π (xs : Vec I64 n) → Vec I64 n :=
+      λ (-n : Nat) → λ (xs : Vec I64 n) →
+        gmap I64 I64 n (λ (x : I64) → shri x 4294967296) xs
+    """
+
+    dir = tmp("shift_literal_guard")
+    path = Path.join(dir, "shift_guard.muro")
+    File.write!(path, src)
+    assert :ok = Muro.check_file(path)
+    assert {:ok, text} = Muro.emit_wgsl(path)
+
+    assert text =~ "// kernel shlOk32\n"
+    assert text =~ "// kernel shrOk64\n"
+    assert text =~ "// refused shlHuge32:"
+    assert text =~ "// refused shrHuge64:"
+    assert text =~ "// refused shrHugeI64:"
+    refute text =~ "// kernel shlHuge32\n"
+    refute text =~ "// kernel shrHuge64\n"
+    refute text =~ "// kernel shrHugeI64\n"
+  end
+
   defp kernel_reason(kernels, name) do
     Enum.find(kernels, &(&1.name == name)).reason
   end
@@ -2736,6 +4256,7 @@ defmodule Muro.EmitWgslTest do
               shader_add: Option<&'static str>,
               n: u32,
               out_len: u32,
+              arena_words: u32,
               identity: u32,
               scalars: Vec<u32>,
               inputs: Vec<Vec<u32>>,
@@ -2887,6 +4408,7 @@ defmodule Muro.EmitWgslTest do
               shader_add: Option<&'static str>,
               n: u32,
               out_len: u32,
+              arena_words: u32,
               identity: u32,
               scalars: Vec<u32>,
               inputs: Vec<Vec<u32>>,
@@ -3003,6 +4525,22 @@ defmodule Muro.EmitWgslTest do
     assert status == 0, out
   end
 
+  defp cargo_check_crate!(dir) do
+    cargo = System.find_executable("cargo")
+    assert is_binary(cargo), "cargo executable not found"
+    target = Path.join(Muro.TestTmp.shared_dir(), "muro_wgsl_check_target")
+    File.mkdir_p!(target)
+    env = [{"CARGO_TARGET_DIR", target}]
+
+    args =
+      if wgpu_cached?(),
+        do: ["check", "--offline", "--quiet", "--all-targets"],
+        else: ["check", "--quiet", "--all-targets"]
+
+    {out, status} = System.cmd(cargo, args, cd: dir, stderr_to_stdout: true, env: env)
+    assert status == 0, out
+  end
+
   defp cargo_check_crate(dir) do
     case System.find_executable("cargo") do
       nil ->
@@ -3020,6 +4558,36 @@ defmodule Muro.EmitWgslTest do
 
         {out, status} = System.cmd(cargo, args, cd: dir, stderr_to_stdout: true, env: env)
         assert status == 0, out
+    end
+  end
+
+  defp cargo_clippy_crate(dir) do
+    case System.find_executable("cargo") do
+      nil ->
+        :ok
+
+      cargo ->
+        target = Path.join(Muro.TestTmp.shared_dir(), "muro_wgsl_check_target")
+        File.mkdir_p!(target)
+        env = [{"CARGO_TARGET_DIR", target}]
+
+        case System.cmd(cargo, ["clippy", "--version"],
+               cd: dir,
+               stderr_to_stdout: true,
+               env: env
+             ) do
+          {_, 0} ->
+            args =
+              if wgpu_cached?(),
+                do: ["clippy", "--offline", "--quiet", "--all-targets", "--", "-D", "warnings"],
+                else: ["clippy", "--quiet", "--all-targets", "--", "-D", "warnings"]
+
+            {out, status} = System.cmd(cargo, args, cd: dir, stderr_to_stdout: true, env: env)
+            assert status == 0, out
+
+          _ ->
+            :ok
+        end
     end
   end
 
