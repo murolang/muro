@@ -3016,7 +3016,7 @@ defmodule Muro.QuotientSugarTest do
     assert Enum.all?(invol_edges, &match?({l, c} when is_integer(l) and is_integer(c), &1.loc))
   end
 
-  test "unbounded grade pairs on Form B binders and params remain accepted, and QuotientRaw walks session case scrutinees" do
+  test "Form B accepts grade pairs covering generated uses and QuotientRaw walks session case scrutinees" do
     with_temp_muro(
       "unbounded_grade_form_b",
       """
@@ -3031,6 +3031,68 @@ defmodule Muro.QuotientSugarTest do
         assert Muro.check_file(path) == :ok
       end
     )
+
+    for {label, src} <- [
+          {"rec_ctor_1w_grade",
+           """
+           quotient Q : Type where
+             z : Q
+             mk : Π (n : ([1, ω], [0, ω]) Nat) → Q → Q
+           """},
+          {"non_rec_ctor_01_grade",
+           """
+           quotient Q : Type where
+             mk : Π (n : ([0, 1], [0, ω]) Nat) → Q
+           """},
+          {"eq_binder_1w_grade",
+           """
+           quotient Q : Type where
+             z : Q
+             mk : Nat → Q
+             eq : Π (n : ([1, ω], [0, ω]) Nat) → {mk n ≡ z : Q}
+           """},
+          {"finite_iv_grades_covering_generated_uses",
+           """
+           quotient Q : Type where
+             z : Q
+             mkLeaf : Π (n : ([0, 1], [0, 2]) Nat) → Q
+             mkRec : Π (n : ([1, 3], [0, 2]) Nat) → Q → Q
+             eqLeaf : Π (n : ([1, 2], [0, 1]) Nat) → {mkLeaf n ≡ z : Q}
+           """}
+        ] do
+      with_temp_muro(label, src, fn path ->
+        assert {:ok, _} = Load.file(path)
+      end)
+    end
+
+    for {label, src, expected} <- [
+          {"non_rec_ctor_bad_type_upper",
+           """
+           quotient Q : Type where
+             mk : Π (n : ([0, 1], [0, 1]) Nat) → Q
+           """,
+           "quotient constructor mk: bounded grade ([0, 1], [0, 1]) on binder n is not supported on quotient constructors"},
+          {"rec_ctor_bad_comp_upper",
+           """
+           quotient Q : Type where
+             z : Q
+             mk : Π (n : ([1, 2], [0, ω]) Nat) → Q → Q
+           """,
+           "quotient constructor mk: bounded grade ([1, 2], [0, ω]) on binder n is not supported on quotient constructors"},
+          {"eq_binder_bad_comp_lower",
+           """
+           quotient Q : Type where
+             z : Q
+             mk : Nat → Q
+             eq : Π (n : ([2, ω], [0, ω]) Nat) → {mk n ≡ z : Q}
+           """,
+           "quotient equation eq: bounded grade ([2, ω], [0, ω]) on binder n is not supported on quotient equations"}
+        ] do
+      with_temp_muro(label, src, fn path ->
+        assert {:error, msg} = Load.file(path)
+        assert msg =~ expected
+      end)
+    end
 
     # Synthetic book verifying `QuotientRaw.walk_session_proto` retains `QCase-raw`
     # solely from session `case` scrutinee/arm references and raises on unhandled shapes.
@@ -3063,6 +3125,26 @@ defmodule Muro.QuotientSugarTest do
 
     pruned_scrut = Muro.Emit.QuotientRaw.prune([raw_decl, sess_scrut], funs: [])
     assert Enum.any?(pruned_scrut, &(Map.get(&1, :name) == "QCase-raw"))
+
+    sess_multi_scrut = %{
+      kind: :session,
+      name: "SMultiScrut",
+      params: [],
+      proto: {:case, {:run, "f", :x, [:"aC-raw"]}, [{"other", :end}]}
+    }
+
+    pruned_multi_scrut = Muro.Emit.QuotientRaw.prune([raw_decl, sess_multi_scrut], funs: [])
+    assert Enum.any?(pruned_multi_scrut, &(Map.get(&1, :name) == "QCase-raw"))
+
+    sess_multi_bound = %{
+      kind: :session,
+      name: "SMultiBound",
+      params: [:"aC-raw"],
+      proto: {:case, {:run, "f", :x, [:"aC-raw"]}, [{"other", :end}]}
+    }
+
+    pruned_multi_bound = Muro.Emit.QuotientRaw.prune([raw_decl, sess_multi_bound], funs: [])
+    refute Enum.any?(pruned_multi_bound, &(Map.get(&1, :name) == "QCase-raw"))
 
     assert_raise ArgumentError, ~r/unhandled case scrutinee/, fn ->
       Muro.Emit.QuotientRaw.prune(

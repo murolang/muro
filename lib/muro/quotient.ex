@@ -94,141 +94,152 @@ defmodule Muro.Quotient do
              do: {:error, loc, "quotient #{name} requires at least one point constructor"},
              else: :ok
            ) do
-      raw_name = "#{name}-raw"
-      rel_name = "#{name}-rel"
-      param_vars = Enum.map(params, fn {_q, x, _a} -> {:var, x} end)
-      erased_params = Enum.map(params, fn {_q, x, a} -> {:erased, x, a} end)
-      q_app = apps({:def, name}, param_vars)
-      raw_app = apps({:def, raw_name}, param_vars)
-      rel_app = apps({:def, rel_name}, param_vars)
-
       point_map = Map.new(point_ctors, &{&1.name, &1})
 
       with {:ok, checked_eqs} <- translate_equations(name, params, point_map, eq_ctors),
-           :ok <- check_generated_collisions(name, point_ctors, checked_eqs, clauses) do
-        avoid =
-          build_algebraic_avoid(name, params, clauses, point_ctors, checked_eqs)
-
-        raw_data = build_raw_data(raw_name, params, point_ctors, loc, extent, avoid)
-
-        raw_ev_decls =
-          if checked_eqs == [] do
-            []
-          else
-            build_raw_ev_ctors(name, erased_params, raw_app, point_ctors)
-          end
-
-        rel_def =
-          build_rel_def(
-            rel_name,
-            params,
-            raw_app,
-            point_ctors,
-            checked_eqs,
-            loc,
-            extent,
-            avoid
-          )
-
-        ctor_children =
-          Enum.map(clauses, fn c ->
-            base = %{name: c.name, type: c.type, loc: c.loc, extent: c.extent}
-            if is_binary(Map.get(c, :doc)), do: Map.put(base, :doc, c.doc), else: base
-          end)
-
-        core_decls =
-          build_core_quotient(
-            name,
-            params,
-            raw_app,
-            rel_app,
-            loc,
-            extent,
-            avoid,
-            include_rec: false,
-            include_maps: false,
-            raw_helpers_internal: true,
-            raw_rec_name: "#{name}--raw-rec",
-            primary_extra: %{
-              quotient_form: :algebraic,
-              quotient_params: params,
-              quotient_ctors: ctor_children
-            }
-          )
-
-        [primary_q | helper_core_decls] = core_decls
-
-        lifted_point_decls =
-          Enum.flat_map(point_ctors, fn pc ->
-            build_lifted_point_ctor(
-              name,
-              erased_params,
-              param_vars,
-              q_app,
-              raw_app,
-              rel_app,
-              point_ctors,
-              checked_eqs,
-              pc,
-              avoid
-            )
-          end)
-
-        lifted_eq_decls =
-          Enum.flat_map(checked_eqs, fn eq ->
-            build_lifted_eq_ctor(
-              name,
-              erased_params,
-              param_vars,
-              q_app,
-              raw_app,
-              point_ctors,
-              checked_eqs,
-              eq,
-              avoid
-            )
-          end)
-
-        alg_rec_decls =
-          build_algebraic_rec(
-            name,
-            erased_params,
-            param_vars,
-            q_app,
-            raw_app,
-            rel_app,
-            point_ctors,
-            checked_eqs,
-            loc,
-            extent,
-            avoid
-          )
-
-        elim_path_decls =
-          build_algebraic_elim_path(
-            name,
-            erased_params,
-            param_vars,
-            q_app,
-            raw_app,
-            point_ctors,
-            loc,
-            extent,
-            avoid
-          )
-
-        all_decls =
-          [raw_data, rel_def, primary_q] ++
-            helper_core_decls ++
-            raw_ev_decls ++
-            lifted_point_decls ++
-            lifted_eq_decls ++
-            alg_rec_decls ++
-            elim_path_decls
-
-        {:ok, all_decls}
+           :ok <- check_generated_collisions(name, point_ctors, checked_eqs, clauses),
+           :ok <-
+             check_non_rec_grades(
+               name,
+               params,
+               clauses,
+               point_ctors,
+               checked_eqs,
+               loc,
+               extent
+             ) do
+        {:ok, build_algebraic_decls(name, params, clauses, point_ctors, checked_eqs, loc, extent)}
       end
     end
+  end
+
+  defp build_algebraic_decls(name, params, clauses, point_ctors, checked_eqs, loc, extent) do
+    raw_name = "#{name}-raw"
+    rel_name = "#{name}-rel"
+    param_vars = Enum.map(params, fn {_q, x, _a} -> {:var, x} end)
+    erased_params = Enum.map(params, fn {_q, x, a} -> {:erased, x, a} end)
+    q_app = apps({:def, name}, param_vars)
+    raw_app = apps({:def, raw_name}, param_vars)
+    rel_app = apps({:def, rel_name}, param_vars)
+
+    avoid =
+      build_algebraic_avoid(name, params, clauses, point_ctors, checked_eqs)
+
+    raw_data = build_raw_data(raw_name, params, point_ctors, loc, extent, avoid)
+
+    raw_ev_decls =
+      if checked_eqs == [] do
+        []
+      else
+        build_raw_ev_ctors(name, erased_params, raw_app, point_ctors)
+      end
+
+    rel_def =
+      build_rel_def(
+        rel_name,
+        params,
+        raw_app,
+        point_ctors,
+        checked_eqs,
+        loc,
+        extent,
+        avoid
+      )
+
+    ctor_children =
+      Enum.map(clauses, fn c ->
+        base = %{name: c.name, type: c.type, loc: c.loc, extent: c.extent}
+        if is_binary(Map.get(c, :doc)), do: Map.put(base, :doc, c.doc), else: base
+      end)
+
+    core_decls =
+      build_core_quotient(
+        name,
+        params,
+        raw_app,
+        rel_app,
+        loc,
+        extent,
+        avoid,
+        include_rec: false,
+        include_maps: false,
+        raw_helpers_internal: true,
+        raw_rec_name: "#{name}--raw-rec",
+        primary_extra: %{
+          quotient_form: :algebraic,
+          quotient_params: params,
+          quotient_ctors: ctor_children
+        }
+      )
+
+    [primary_q | helper_core_decls] = core_decls
+
+    lifted_point_decls =
+      Enum.flat_map(point_ctors, fn pc ->
+        build_lifted_point_ctor(
+          name,
+          erased_params,
+          param_vars,
+          q_app,
+          raw_app,
+          rel_app,
+          point_ctors,
+          checked_eqs,
+          pc,
+          avoid
+        )
+      end)
+
+    lifted_eq_decls =
+      Enum.flat_map(checked_eqs, fn eq ->
+        build_lifted_eq_ctor(
+          name,
+          erased_params,
+          param_vars,
+          q_app,
+          raw_app,
+          point_ctors,
+          checked_eqs,
+          eq,
+          avoid
+        )
+      end)
+
+    alg_rec_decls =
+      build_algebraic_rec(
+        name,
+        erased_params,
+        param_vars,
+        q_app,
+        raw_app,
+        rel_app,
+        point_ctors,
+        checked_eqs,
+        loc,
+        extent,
+        avoid
+      )
+
+    elim_path_decls =
+      build_algebraic_elim_path(
+        name,
+        erased_params,
+        param_vars,
+        q_app,
+        raw_app,
+        point_ctors,
+        loc,
+        extent,
+        avoid
+      )
+
+    [raw_data, rel_def, primary_q] ++
+      helper_core_decls ++
+      raw_ev_decls ++
+      lifted_point_decls ++
+      lifted_eq_decls ++
+      alg_rec_decls ++
+      elim_path_decls
   end
 
   # -- Core Form A builders --------------------------------------------------
@@ -1051,18 +1062,13 @@ defmodule Muro.Quotient do
   defp unbounded_grade?({:iv, :w, :w}), do: true
   defp unbounded_grade?(_), do: false
 
-  defp bad_non_rec_qty?(q) do
-    case q do
-      :linear ->
-        true
+  defp linear_non_rec_qty?(q), do: Muro.Grade.kernel_qty(q) == :linear
 
-      {:grade, c, t} ->
-        Muro.Grade.kernel_qty(q) == :linear or not (unbounded_grade?(c) and unbounded_grade?(t))
-
-      _ ->
-        false
-    end
+  defp bounded_grade_pair?({:grade, c, t} = q) do
+    Muro.Grade.kernel_qty(q) != :linear and not (unbounded_grade?(c) and unbounded_grade?(t))
   end
+
+  defp bounded_grade_pair?(_), do: false
 
   defp non_rec_qty_desc(:linear, x), do: "linear (%1) binder #{x}"
 
@@ -1073,6 +1079,186 @@ defmodule Muro.Quotient do
       "bounded grade (#{Muro.Grade.show(c)}, #{Muro.Grade.show(t)}) on binder #{x}"
     end
   end
+
+  # Reject a bounded grade pair on a non-recursive Form B constructor or equation
+  # binder only when at least one generated declaration's use count falls outside it.
+  defp check_non_rec_grades(name, params, clauses, point_ctors, checked_eqs, loc, extent) do
+    ctor_graded =
+      Enum.flat_map(point_ctors, fn pc ->
+        pc.fields
+        |> Enum.with_index()
+        |> Enum.flat_map(fn
+          {{q, fx, _ty, false}, f_idx} ->
+            if bounded_grade_pair?(q),
+              do: [{{pc.order, f_idx}, :ctor, pc.name, pc.loc, fx, q}],
+              else: []
+
+          _ ->
+            []
+        end)
+      end)
+
+    eq_graded =
+      Enum.flat_map(checked_eqs, fn eq ->
+        eq.binders
+        |> Enum.with_index()
+        |> Enum.flat_map(fn
+          {{q, bx, _ty, false}, b_idx} ->
+            if bounded_grade_pair?(q),
+              do: [{{eq.order, b_idx}, :eq, eq.name, eq.loc, bx, q}],
+              else: []
+
+          _ ->
+            []
+        end)
+      end)
+
+    graded_binders = Enum.sort_by(ctor_graded ++ eq_graded, &elem(&1, 0))
+
+    if graded_binders == [] do
+      :ok
+    else
+      tagged_pcs =
+        Enum.map(point_ctors, fn pc ->
+          fields =
+            pc.fields
+            |> Enum.with_index()
+            |> Enum.map(fn
+              {{q, fx, ty, false} = field, f_idx} ->
+                if bounded_grade_pair?(q),
+                  do: {{:__qgrade__, {pc.order, f_idx}, q}, fx, ty, false},
+                  else: field
+
+              {field, _f_idx} ->
+                field
+            end)
+
+          %{pc | fields: fields}
+        end)
+
+      tagged_eqs =
+        Enum.map(checked_eqs, fn eq ->
+          binders =
+            eq.binders
+            |> Enum.with_index()
+            |> Enum.map(fn
+              {{q, bx, ty, false} = binder, b_idx} ->
+                if bounded_grade_pair?(q),
+                  do: {{:__qgrade__, {eq.order, b_idx}, q}, bx, ty, false},
+                  else: binder
+
+              {binder, _b_idx} ->
+                binder
+            end)
+
+          %{eq | binders: binders}
+        end)
+
+      tagged_decls =
+        build_algebraic_decls(name, params, clauses, tagged_pcs, tagged_eqs, loc, extent)
+        |> relax_other_grades()
+
+      case tagged_decls_to_db(tagged_decls) do
+        {:ok, db_decls} ->
+          Enum.reduce_while(graded_binders, :ok, fn {tag_id, kind, cname, cloc, bname, q}, :ok ->
+            if binder_grade_satisfied?(db_decls, tag_id) do
+              {:cont, :ok}
+            else
+              msg =
+                case kind do
+                  :ctor ->
+                    "quotient constructor #{cname}: #{non_rec_qty_desc(q, bname)} is not supported on quotient constructors (lifted constructors are evidence)"
+
+                  :eq ->
+                    "quotient equation #{cname}: #{non_rec_qty_desc(q, bname)} is not supported on quotient equations (lifted equations are evidence)"
+                end
+
+              {:halt, {:error, cloc, msg}}
+            end
+          end)
+
+        :error ->
+          :ok
+      end
+    end
+  end
+
+  defp relax_other_grades({:__qgrade__, _, _} = tagged), do: tagged
+  defp relax_other_grades({:grade, _, _} = q), do: Muro.Grade.kernel_qty(q)
+
+  defp relax_other_grades(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&relax_other_grades/1) |> List.to_tuple()
+  end
+
+  defp relax_other_grades(t) when is_list(t), do: Enum.map(t, &relax_other_grades/1)
+
+  defp relax_other_grades(t) when is_map(t) do
+    Map.new(t, fn {k, v} -> {k, relax_other_grades(v)} end)
+  end
+
+  defp relax_other_grades(t), do: t
+
+  defp tagged_decls_to_db(decls) do
+    scope = {:book, MapSet.new(), MapSet.new(), MapSet.new()}
+
+    Enum.reduce_while(decls, {:ok, []}, fn d, {:ok, acc} ->
+      res =
+        if Map.get(d, :kind) == :data do
+          Ast.data_to_db(d, scope)
+        else
+          Ast.def_to_db(d, scope)
+        end
+
+      case res do
+        {:ok, db_d} -> {:cont, {:ok, [db_d | acc]}}
+        {:error, _} -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, rev} -> {:ok, Enum.reverse(rev)}
+      :error -> :error
+    end
+  end
+
+  defp binder_grade_satisfied?(db_decls, target_id) do
+    Enum.all?(db_decls, fn d ->
+      if Map.get(d, :kind) == :data do
+        Enum.all?(d.ctors, fn c ->
+          grade_result_ok?(Muro.Grade.closed(:spec, activate_tagged_grade(c.type, target_id)))
+        end)
+      else
+        grade_result_ok?(
+          Muro.Grade.check(
+            d.mode,
+            activate_tagged_grade(d.type, target_id),
+            activate_tagged_grade(d.body, target_id)
+          )
+        )
+      end
+    end)
+  end
+
+  defp grade_result_ok?(:ok), do: true
+  defp grade_result_ok?({:error, "a grade does not cover this term"}), do: true
+  defp grade_result_ok?({:error, _}), do: false
+
+  defp activate_tagged_grade({:__qgrade__, id, q}, target_id) do
+    if id == target_id, do: q, else: Muro.Grade.kernel_qty(q)
+  end
+
+  defp activate_tagged_grade(t, target_id) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&activate_tagged_grade(&1, target_id)) |> List.to_tuple()
+  end
+
+  defp activate_tagged_grade(t, target_id) when is_list(t) do
+    Enum.map(t, &activate_tagged_grade(&1, target_id))
+  end
+
+  defp activate_tagged_grade(t, target_id) when is_map(t) do
+    Map.new(t, fn {k, v} -> {k, activate_tagged_grade(v, target_id)} end)
+  end
+
+  defp activate_tagged_grade(t, _target_id), do: t
 
   defp fixed_reserved_names(q_name) do
     MapSet.new([
@@ -1386,7 +1572,7 @@ defmodule Muro.Quotient do
 
     bad_non_rec_field =
       Enum.find(named_fields, fn {q, _x, _ty, rec?} ->
-        not rec? and bad_non_rec_qty?(q)
+        not rec? and linear_non_rec_qty?(q)
       end)
 
     bad_field =
@@ -1464,7 +1650,7 @@ defmodule Muro.Quotient do
 
       bad_non_rec_binder =
         Enum.find(named_binders, fn {q, _x, _ty, rec?} ->
-          not rec? and bad_non_rec_qty?(q)
+          not rec? and linear_non_rec_qty?(q)
         end)
 
       bad_binder =
