@@ -10,12 +10,14 @@ summary: The surface grammar lib/muro/parser.ex implements.
 In brief: this is the grammar `lib/muro/parser.ex` implements. ASCII aliases are in parentheses. If this page and the parser disagree, the parser is the implementation and this page is wrong. `muro check` parses this grammar. The self-contained executable and `mix muro.check` use the same parser. The executable skips Mix startup. Several files can be named in one check, and `--fuel` applies to every file. See [The executable](binary.md).
 
 ```
-book       ::= (import | param | axiom | nu | data | repr | talk | choreography | session | conform | prefix | place | scheme | move | endpoint | read | meet | temporal | family | contract | seat | link | doc-clause | def)*
+book       ::= (import | param | axiom | nu | data | quotient | repr | talk | choreography | session | conform | prefix | place | scheme | move | endpoint | read | meet | temporal | family | contract | seat | link | doc-clause | def)*
 import     ::= "import" string             -- relative, "pkg:…", or "std:…"
 param      ::= "param" ident ":" tag term  -- supplied by an importing file
 axiom      ::= "axiom" ident ":" tag term  -- no body; the checker requires evidence
 nu         ::= ("ν" | "nu") ident binder+ ":" "Type" "where" "uncons" ":" term
 data       ::= ["unboxed"] "data" ident binder* ":" telescope "where" (ident ":" term doc?)+
+quotient   ::= "quotient" ident binder* ":=" term "/" term
+             | "quotient" ident binder* ":" "Type" "where" ("|"? ident ":" term doc?)+
 doc        ::= "doc" string             -- one line, no interpolation; erased. A line break is LF, CR, U+0085, U+2028, or U+2029, raw or escaped
 doc-clause ::= "doc" ident string       -- the same string; the name is one definition in scope, documented once in the import graph
 repr       ::= "repr" ident ":=" (rshape | rvariant ("|" rvariant)*)
@@ -337,5 +339,12 @@ rewrite eq motive (λ z → P) in t
 ```
 
 `refl` checks against `{x ≡ y : A}` only when `x` and `y` convert.
+
+## Surface quotients
+
+`quotient` desugars in `lib/muro/quotient.ex` into walled `spec` and `evidence` definitions over `Quot` without extending the kernel AST or requiring `import "std:path.muro"`. Both forms are checked by `Muro.Check` and `Muro.Agree`. The quotient is `spec` and erased before runtime emission. Each data-emitting backend retains Form B's raw carrier `Q-raw` only when reachable from the code, live types, data declarations, protocols, or `repr`s that backend actually consumes after its own erasure:
+
+- `quotient Q (p1 : P1) ... := Carrier / Rel` (Form A) declares `Q : spec ... := Quot Carrier Rel` together with `evidence` definitions `Q-cls`, `Q-eq`, `Q-pathIsProp`, `Q-isSet`, `Q-rec`, `Q-ind`, `Q-indPath`, `Q-map`, and `Q-map2`.
+- `quotient Q (p1 : Type) ... : Type where ...` (Form B; every header parameter must have type `Type`) accepts point constructors ending in `Q p1 ...` and equation constructors ending in `{lhs ≡ rhs : Q p1 ...}` or `{lhs ≡ rhs : (_ : I) → Q p1 ...}` (inside `where`, point constructors omit the header parameters `p1 ...`; outside `where`, the generated top-level `evidence` definitions take `(-p1 : Type) ...` explicitly). It generates a raw carrier `Q-raw`, a `spec` one-step congruence relation `Q-rel`, and raw-carrier `evidence` helpers `Q-cls`, `Q-eq`, `Q-ind`, and `Q-indPath`, all internal to the defining file (`Muro.Ast.Visibility` rejects cross-file references across every declaration and AST form). Importing files use the public algebraic surface: `Q`, `Q-pathIsProp`, `Q-isSet`, lifted `evidence` point and path constructors, an algebraic set recursor `Q-rec` (one branch per point constructor and one path obligation per equation constructor, reducing by `refl` on point constructors), and algebraic path induction `Q-elimPath` (one branch per point constructor, with no raw-carrier exposure). Data-emitting backends prune unreachable `Q-raw` declarations after their own erasure via `Muro.Emit.QuotientRaw`, while Elixir and `Muro.Run.eval` never emit unused `data` declarations and retain `Q-raw` for runtime lookup.
 
 Next: [Examples](examples.md).

@@ -8,8 +8,9 @@ defmodule Muro.Words do
   """
 
   @decl ~w(def data session conform prefix meet place scheme move endpoint read talk choreography seat link relay import param axiom where)
-  # A book entry on its own. `place` and `relay` are declaration words too;
-  # the parser tells those from a type by what follows the word.
+  # A book entry on its own. `place`, `relay`, and `quotient` are
+  # declaration words too; the parser tells those from a term or type by
+  # what follows the word.
   @book ~w(def data param import session conform prefix axiom where)
   @pay_stop ~w(end send recv choose branch rec case on done stop put get pick0 pick1 cover where)
   @reserved ~w(end send recv choose branch rec case done stop put get pick0 pick1 cover match on Nat Bit Unit Vec dual seen)
@@ -57,7 +58,7 @@ defmodule Muro.Words do
   # a keyword only in `in order`.
   @contract ~w(idempotent redeliver revert relies skip dense dedupe order)
 
-  @extra_decl ["temporal", "repr", "family", "contract"]
+  @extra_decl ["temporal", "repr", "family", "contract", "quotient"]
 
   # `f32` introduces a literal when a decimal follows. The parser still
   # accepts a bare `f32` as a name. The other words are the operators.
@@ -93,6 +94,7 @@ defmodule Muro.Words do
     "ω",
     "~",
     "@",
+    "/",
     "*",
     "+",
     "-",
@@ -100,7 +102,7 @@ defmodule Muro.Words do
     "<"
   ]
 
-  @naming ~w(def data session conform prefix meet place scheme talk choreography param axiom endpoint seat link temporal repr family contract) ++
+  @naming ~w(def data quotient session conform prefix meet place scheme talk choreography param axiom endpoint seat link temporal repr family contract) ++
             @nu
 
   @keywords @pay_stop ++

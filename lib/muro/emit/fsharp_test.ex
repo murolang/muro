@@ -951,6 +951,16 @@ defmodule Muro.Emit.FSharpTest do
   end
 
   defp glossary(book) do
+    book =
+      if Muro.Emit.QuotientRaw.any_raw?(book) do
+        book
+        |> Muro.Prelude.for_emit()
+        |> Muro.Grade.erase_book()
+        |> Muro.Emit.QuotientRaw.prune_for_ir(closures: true)
+      else
+        book
+      end
+
     {ctors, _amb, _used, order} =
       Enum.reduce(book, {%{}, MapSet.new(), @helper_types, []}, fn
         %{kind: :data, name: data, ctors: declared}, {ctors, amb, used, order} ->

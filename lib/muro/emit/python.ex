@@ -413,8 +413,8 @@ defmodule Muro.Emit.Python do
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
     case compile(book) do
-      {:ok, compiled, codec, runtime} ->
-        {:ok, source(stem, compiled, codec, runtime), pyi(stem, compiled, book)}
+      {:ok, compiled, codec, runtime, pruned_book} ->
+        {:ok, source(stem, compiled, codec, runtime), pyi(stem, compiled, pruned_book)}
 
       {:error, _} = err ->
         err
@@ -426,7 +426,7 @@ defmodule Muro.Emit.Python do
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
     case compile(book) do
-      {:ok, compiled, codec, _runtime} ->
+      {:ok, compiled, codec, _runtime, _pruned_book} ->
         {:ok,
          %{
            names: Enum.map(compiled, & &1.name),
@@ -459,6 +459,7 @@ defmodule Muro.Emit.Python do
          :ok <- refuse_protocol(book),
          :ok <- refuse_host(book),
          {:ok, funs} <- elaborate_named(book),
+         book = Muro.Emit.QuotientRaw.prune(book, funs: funs),
          {:ok, groups, _} <- Emit.partition_funs(funs, Emit.run_defs(book)) do
       prims = Map.new(funs, &{&1.name, prim_of(&1, book)})
       rec = funs |> recursive_names() |> drop_prims(prims)
@@ -502,7 +503,7 @@ defmodule Muro.Emit.Python do
       with {:ok, compiled} <- emit_all(ordered, st),
            {:ok, codec} <- repr_codec(book, used, st) do
         runtime = if compiled == [] and codec == "", do: "", else: runtime_text(st)
-        {:ok, compiled, codec, runtime}
+        {:ok, compiled, codec, runtime, book}
       end
     end
   end

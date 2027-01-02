@@ -82,7 +82,7 @@ defmodule Muro.Emit.Fsm do
          %{
            sessions: sessions,
            duals: duals,
-           decls: Session.payload_decls(st.book),
+           decls: st.book |> Muro.Emit.QuotientRaw.prune(funs: []) |> Session.payload_decls(),
            reprs: repr_names(st.book),
            runs: st.runs |> MapSet.to_list() |> Enum.sort()
          }}
@@ -1410,7 +1410,7 @@ defmodule Muro.Emit.Fsm do
   end
 
   defp support_ty({:dat, name, args}, ctx) when is_binary(name) and is_list(args) do
-    decls = Session.payload_decls(ctx.st.book)
+    decls = ctx.st.book |> Muro.Emit.QuotientRaw.prune(funs: []) |> Session.payload_decls()
 
     if Map.has_key?(decls, name) do
       Enum.reduce_while(args, :ok, fn ty, :ok ->
@@ -1778,7 +1778,7 @@ defmodule Muro.Emit.Fsm do
         {sess.name, entry.end_step}
       end)
 
-    decls = Session.payload_decls(st.book)
+    decls = st.book |> Muro.Emit.QuotientRaw.prune(funs: []) |> Session.payload_decls()
     safe = safe_maps(decls)
     globals = Enum.map(st.globals, &{&1.name, &1.tree})
     g_ends = Enum.map(st.globals, &{&1.name, &1.end_step})

@@ -155,11 +155,11 @@ defmodule Muro.Emit.Haskell do
 
   defp compile(book, path, plan, linear) do
     book = Muro.Emit.F32Refuse.drop_imported_types(book)
-    data_defs = Enum.filter(book, &(Map.get(&1, :kind) == :data))
+    has_user_data = Enum.any?(book, &Muro.Emit.QuotientRaw.user_data?/1)
     has_run = Enum.any?(book, &(Map.get(&1, :mode) == :run))
 
     cond do
-      not has_run and data_defs == [] and plan.decls == [] ->
+      not has_run and not has_user_data and plan.decls == [] ->
         {:error, "#{path} has no run to emit"}
 
       true ->
@@ -168,6 +168,8 @@ defmodule Muro.Emit.Haskell do
 
         case funs do
           {:ok, funs} ->
+            book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
+            data_defs = Enum.filter(book, &(Map.get(&1, :kind) == :data))
             build(book, data_defs, Enum.map(funs, &IR.normalize_fun/1), path, plan, linear)
 
           {:error, reason} ->
