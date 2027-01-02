@@ -1,0 +1,179 @@
+-- cross_backend_hello.muro: cross-backend hello world counter and phase machine.
+--
+-- Tested, not certified. The cross-backend crossings demonstrated by
+-- scripts/cross_backend_hello.exs are checked by runtime comparison and tests
+-- only; no proof, certificate, or compiler validation is claimed for the
+-- crossings. Certified cross-backend execution through implementation towers
+-- is tracked in issue #679 after #673.
+--
+-- The machine state has three first-order components:
+--   step     : step counter (0, 1, 2, ...)
+--   phase    : finite 4-state cycle (pGreet -> pCount -> pRelay -> pReturn -> pGreet)
+--   checksum : running checksum updated by checksum' = checksum + (step + 1) + (phaseCode + 1)
+--
+-- stepVec expresses one state transition via std:gpu.muro's gfold2 over a
+-- 3-lane vector [step, phaseCode, checksum] paired with lane selectors
+-- [0.0, 1.0, 2.0]. Every existing target emitter used by the demo (Elixir,
+-- C, Rust, and WGSL) compiles this same stepVec definition directly.
+--
+-- The algebraic definitions (Phase, MachineState, phaseCode, phaseOfCode,
+-- nextPhase, stepWord, stepAt, helloWord, phaseName) share the same state
+-- law and provide checked internal evidence (phase-roundtrip, phase-cycle-4,
+-- and closed trajectory samples) plus direct reference execution via
+-- mix muro.run.
+
+import "std:gpu.muro"
+
+-- ---------------------------------------------------------------------------
+-- 1. First-order Phase and MachineState data types
+-- ---------------------------------------------------------------------------
+
+data Phase : Type where
+  pGreet  : Phase
+  pCount  : Phase
+  pRelay  : Phase
+  pReturn : Phase
+
+data MachineState : Type where
+  mState : Π (+step : U32) → Π (+phase : Phase) → Π (+checksum : U32) → MachineState
+
+def helloWord : run String := "hello"
+
+def phaseName : run Π (p : Phase) → String :=
+  λ (p : Phase) →
+    match p motive (λ _ → String)
+      | pGreet => "greet"
+      | pCount => "count"
+      | pRelay => "relay"
+      | pReturn => "return"
+
+def phaseCode : run Π (p : Phase) → U32 :=
+  λ (p : Phase) →
+    match p motive (λ _ → U32)
+      | pGreet => toU32 0
+      | pCount => toU32 1
+      | pRelay => toU32 2
+      | pReturn => toU32 3
+
+def phaseOfCode : run Π (+c : U32) → Phase :=
+  λ (+c : U32) →
+    match (eqi c (toU32 0)) motive (λ _ → Phase)
+      | wtrue => pGreet
+      | wfalse =>
+          (match (eqi c (toU32 1)) motive (λ _ → Phase)
+            | wtrue => pCount
+            | wfalse =>
+                (match (eqi c (toU32 2)) motive (λ _ → Phase)
+                  | wtrue => pRelay
+                  | wfalse => pReturn))
+
+def nextPhase : run Π (p : Phase) → Phase :=
+  λ (p : Phase) →
+    match p motive (λ _ → Phase)
+      | pGreet => pCount
+      | pCount => pRelay
+      | pRelay => pReturn
+      | pReturn => pGreet
+
+def stateStep : run Π (s : MachineState) → U32 :=
+  λ (s : MachineState) →
+    match s motive (λ _ → U32)
+      | mState st _ _ => st
+
+def statePhase : run Π (s : MachineState) → Phase :=
+  λ (s : MachineState) →
+    match s motive (λ _ → Phase)
+      | mState _ ph _ => ph
+
+def stateChecksum : run Π (s : MachineState) → U32 :=
+  λ (s : MachineState) →
+    match s motive (λ _ → U32)
+      | mState _ _ chk => chk
+
+def initState : run MachineState :=
+  mState (toU32 0) pGreet (toU32 0)
+
+-- Pure first-order U32/Phase transition law (reference for mix muro.run).
+def stepWord : run Π (+s : MachineState) → MachineState :=
+  λ (+s : MachineState) →
+    match s motive (λ _ → MachineState)
+      | mState st ph chk =>
+          mState
+            (addi st (toU32 1))
+            (nextPhase ph)
+            (addi (addi chk (addi st (toU32 1))) (addi (phaseCode ph) (toU32 1)))
+
+def stepAt : run Π (k : Nat) → MachineState :=
+  λ (k : Nat) →
+    match k motive (λ _ → MachineState)
+      | 0 => initState
+      | suc m => stepWord (stepAt m)
+
+-- ---------------------------------------------------------------------------
+-- 2. Shared cross-backend step function (Elixir, C, Rust, and WGSL via gfold2)
+-- ---------------------------------------------------------------------------
+
+-- One fold step over lane selector ys = [0.0, 1.0, 2.0] and state vector
+-- xs = [step, phaseCode, checksum]. Inlined by both WGSL and Muro.Emit.Gfold2.
+--   Lane 0 (yi < 0.5):        next step     = xs[0] + 1
+--   Lane 1 (0.5 <= yi < 1.5): next phase    = (xs[1] + 1) mod 4
+--   Lane 2 (yi >= 1.5):       next checksum = xs[2] + (xs[0] + 1) + (xs[1] + 1)
+def stepLane : run internal
+    Π (+yi : F32) → Π (+xj : F32) → Π (+yj : F32) → Π (acc : F32) → F32 :=
+  λ (+yi : F32) → λ (+xj : F32) → λ (+yj : F32) → λ (acc : F32) →
+    match (flt yi (f32 0.5)) motive (λ _ → F32)
+      | wtrue =>
+          (match (flt yj (f32 0.5)) motive (λ _ → F32)
+            | wtrue => fadd xj (f32 1.0)
+            | wfalse => acc)
+      | wfalse =>
+          (match (flt yi (f32 1.5)) motive (λ _ → F32)
+            | wtrue =>
+                (match (flt yj (f32 0.5)) motive (λ _ → F32)
+                  | wtrue => acc
+                  | wfalse =>
+                      (match (flt yj (f32 1.5)) motive (λ _ → F32)
+                        | wtrue =>
+                            (match (flt xj (f32 3.0)) motive (λ _ → F32)
+                              | wtrue => fadd xj (f32 1.0)
+                              | wfalse => f32 0.0)
+                        | wfalse => acc))
+            | wfalse =>
+                (match (flt yj (f32 1.5)) motive (λ _ → F32)
+                  | wtrue => fadd acc (fadd xj (f32 1.0))
+                  | wfalse => fadd acc xj))
+
+def stepVec : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Π (+ys : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (+xs : Vec F32 n) → λ (+ys : Vec F32 n) →
+    gfold2 n xs ys (λ (_xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+      stepLane yi xj yj acc) (f32 0.0)
+
+-- ---------------------------------------------------------------------------
+-- 3. Checked internal evidence on Phase and the algebraic step trajectory
+-- ---------------------------------------------------------------------------
+
+def phase-roundtrip : evidence Π (+p : Phase) → {phaseOfCode (phaseCode p) ≡ p : Phase} :=
+  λ (+p : Phase) →
+    match p motive (λ (x : Phase) → {phaseOfCode (phaseCode x) ≡ x : Phase})
+      | pGreet => refl
+      | pCount => refl
+      | pRelay => refl
+      | pReturn => refl
+
+def phase-cycle-4 : evidence Π (+p : Phase) → {nextPhase (nextPhase (nextPhase (nextPhase p))) ≡ p : Phase} :=
+  λ (+p : Phase) →
+    match p motive (λ (x : Phase) → {nextPhase (nextPhase (nextPhase (nextPhase x))) ≡ x : Phase})
+      | pGreet => refl
+      | pCount => refl
+      | pRelay => refl
+      | pReturn => refl
+
+def stepAt-1 : evidence {stepAt 1 ≡ mState (toU32 1) pCount (toU32 2) : MachineState} := refl
+
+def stepAt-2 : evidence {stepAt 2 ≡ mState (toU32 2) pRelay (toU32 6) : MachineState} := refl
+
+def stepAt-3 : evidence {stepAt 3 ≡ mState (toU32 3) pReturn (toU32 12) : MachineState} := refl
+
+def stepAt-4 : evidence {stepAt 4 ≡ mState (toU32 4) pGreet (toU32 20) : MachineState} := refl
+
+def stepAt-5 : evidence {stepAt 5 ≡ mState (toU32 5) pCount (toU32 26) : MachineState} := refl
