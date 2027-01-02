@@ -293,6 +293,7 @@ defmodule Muro.Emit.C do
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
         nm = name_map(book)
 
         with :ok <- Emit.refuse_may_fail(book),
@@ -367,6 +368,7 @@ defmodule Muro.Emit.C do
              scalar_aliases: :f32,
              gfold2: gfold2_plans
            ),
+         book = Muro.Emit.QuotientRaw.prune(book, funs: funs),
          :ok <- Rep.check(funs, book) do
       nm = name_map(book, prefix)
 
@@ -3106,10 +3108,10 @@ defmodule Muro.Emit.C do
   defp lay_tag(:string), do: "str"
   defp lay_tag(:opaque), do: "opaque"
   defp lay_tag({:opt, p}), do: "opt_" <> lay_tag(p)
-  defp lay_tag({:data, name}), do: "d_" <> to_string(name)
+  defp lay_tag({:data, name}), do: "d_" <> Name.encode(to_string(name))
   defp lay_tag({:pair, a, b}), do: "pair_#{lay_tag(a)}_#{lay_tag(b)}"
   defp lay_tag({:stream, a}), do: "stream_#{lay_tag(a)}"
-  defp lay_tag(other), do: to_string(other)
+  defp lay_tag(other), do: Name.encode(to_string(other))
 
   defp ctype(type, book, prefix)
 
