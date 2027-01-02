@@ -630,6 +630,16 @@ defmodule Muro.EmitFsmTest do
     assert src =~ "Muro.F32."
   end
 
+  test "examples/cross_backend_sort.muro emits dependency-free Elixir and compiles without warnings" do
+    {_parent, src} = emit!("examples/cross_backend_sort.muro")
+    refute src =~ "defp landed(other)"
+    refute src =~ "defp landed(_key, other)"
+    refute src =~ "defp stepped(other)"
+    assert src =~ "def passVec("
+    refute src =~ "Muro.Word."
+    refute src =~ "Muro.F32."
+  end
+
   test "a protocol book keeps internal runs called by a session and drops uncalled internals" do
     {parent, src} =
       emit_text!("proto_internal.muro", """

@@ -312,7 +312,7 @@ defmodule Muro.Emit.JS do
 
       types = data_types(book)
 
-      f32? = Muro.Emit.Gfold2.any_in_funs?(funs)
+      f32? = Muro.Emit.Gfold2.any_f32_in_funs?(funs)
 
       with {:ok, compiled} <- emit_all(ordered, st),
            {:ok, session} <- session_block(image, compiled, sess_var, idents),
@@ -3770,10 +3770,19 @@ defmodule Muro.Emit.JS do
       |> Map.put(plan.yj_id, yj_v)
       |> Map.put(plan.acc_id, acc_v)
 
+    elem = Map.get(plan, :elem, :f32)
+
+    push_expr =
+      fn cur ->
+        if elem == :f32, do: "Math.fround(#{cur}.fields[1])", else: "(#{cur}.fields[1] >>> 0)"
+      end
+
+    typed_array = if elem == :f32, do: "Float32Array", else: "Uint32Array"
+
     extract_xs = [
       "const #{xs_arr} = [];",
       "for (let #{cx_v} = #{xs_js}; #{cx_v} && #{cx_v}.tag === \"vcons\"; #{cx_v} = #{cx_v}.fields[2]) {",
-      "  #{xs_arr}.push(Math.fround(#{cx_v}.fields[1]));",
+      "  #{xs_arr}.push(#{push_expr.(cx_v)});",
       "}"
     ]
 
@@ -3784,7 +3793,7 @@ defmodule Muro.Emit.JS do
         [
           "const #{ys_arr} = [];",
           "for (let #{cy_v} = #{ys_js}; #{cy_v} && #{cy_v}.tag === \"vcons\"; #{cy_v} = #{cy_v}.fields[2]) {",
-          "  #{ys_arr}.push(Math.fround(#{cy_v}.fields[1]));",
+          "  #{ys_arr}.push(#{push_expr.(cy_v)});",
           "}"
         ]
       end
@@ -3802,7 +3811,7 @@ defmodule Muro.Emit.JS do
         extract_ys ++
         [
           len_line,
-          "const #{out_v} = new Float32Array(#{n_v});",
+          "const #{out_v} = new #{typed_array}(#{n_v});",
           "for (let #{i_v} = 0; #{i_v} < #{n_v}; #{i_v}++) {",
           "  const #{xi_v} = #{xs_arr}[#{i_v}];",
           "  const #{yi_v} = #{ys_arr}[#{i_v}];"

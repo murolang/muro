@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.66. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.68. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.29.66
+mise use -g github:murolang/muro@0.29.68
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -167,7 +167,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.29.66
+mise use -g github:murolang/muro@0.29.68
 muro check path.muro
 muro check --json path.muro
 muro run examples/half_ok.muro half 8
@@ -179,14 +179,14 @@ muro run examples/half_ok.muro half 8
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.29.66`. From a checkout: `mix archive.build && mix archive.install muro-0.29.66.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.29.68`. From a checkout: `mix archive.build && mix archive.install muro-0.29.68.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.29.66"}
+    {:muro, "~> 0.29.68"}
   ]
 end
 ```
@@ -202,6 +202,21 @@ mix run scripts/cross_backend_hello.exs --no-gpu
 ```
 
 This demo is **tested, not certified**. No proof, certificate, or compiler validation is claimed for the cross-backend crossings. Certified split runs through implementation towers are tracked in [#679](https://github.com/murolang/muro/issues/679) after #673. See [Examples](manual/examples.md#cross_backend_hellomuro).
+
+## Cross-backend odd-even sorting demo (book checked; U32 orderedness under AllPairsLeiSound; crossings tested, not certified)
+
+[`examples/cross_backend_sort.muro`](examples/cross_backend_sort.muro) implements odd-even transposition sort over `U32` elements and compiles its single-pass vector kernel `passVec` (`gfold2u32` in `std:gpu.muro`) through Muro's existing Elixir, C, Rust, and WGSL (GPU via `wgpu`) emitters. `mix muro.check` accepts the book with zero axioms and zero holes (which means no postulates or unfinished terms, not that every theorem is unconditional). Unconditionally proved for every `List U32`: length preservation, permutation (`Perm U32`), and multiplicity (`countU32`), with relating lemmas `perm-implies-length` and `perm-implies-countU32`. The per-pass 0-1 diagonal progress invariant (`evenPassB-posDiag`, `oddPassB-posDiag`, `oeRunB-posDiag`) and `oeSortB-sorted` are proved for Boolean lists (`List Bool`) and are not conjuncts of `SortSpecU32`. `OrderedToNat`, `OrderedU32`, and stacked `sortU32-spec` are formally proved given the comparator-soundness hypothesis `AllPairsLeiSound`; among general full sorting specifications, only `sortU32-val8-spec` is unconditional, discharging `AllPairsLeiSound` for lists over `Val8` (the eight values `0, 1, 3, 7, 19, 42, 99, 255`, not all 8-bit values), with `demo-sort-spec` as its single demo instance. `passVec` agreement is bounded: one pass at lengths `0..5` for arbitrary `U32` elements and checksums, unconditional full-run equations to `sortU32` at lengths `2..4` (`passVec-N-runs-eq-sortU32`, while `passVec-N-sort-spec` still takes `AllPairsLeiSound`), plus the eight closed hops of the 8-element default demo.
+
+The BEAM controller in [`scripts/cross_backend_sort.exs`](scripts/cross_backend_sort.exs) traverses `BEAM -> C -> Rust -> GPU (WGSL) -> BEAM` one pass per hop, looping around the ring until `n` passes have run (falling back across `BEAM -> C -> Rust` when no GPU adapter is present or `--no-gpu` is passed, and failing nonzero when `--gpu` is passed without an adapter), checks `MCS1` v1 wire round-trips at every crossing, compares every hop against `Muro.IR.Eval`, and checks that the final output returned to BEAM is sorted and a permutation of the input:
+
+```
+mix run scripts/cross_backend_sort.exs
+mix run scripts/cross_backend_sort.exs --gpu
+mix run scripts/cross_backend_sort.exs --no-gpu
+mix run scripts/cross_backend_sort.exs --elems 9,3,7,1,3
+```
+
+The emitted code and the wire crossings between backends are **tested, not certified** (tracked in [#679](https://github.com/murolang/muro/issues/679) after #673). See [Examples](manual/examples.md#cross_backend_sortmuro).
 
 ## Built with muro
 

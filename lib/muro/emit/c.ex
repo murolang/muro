@@ -414,7 +414,7 @@ defmodule Muro.Emit.C do
         bytes? = bytes_image?(funs) or data_field_bytes?(book)
         strings? = strings_image?(funs) or data_field_string?(book)
         kinds = buf_kinds(funs, book)
-        f32? = Muro.Emit.Gfold2.any_in_funs?(looped)
+        f32? = Muro.Emit.Gfold2.any_f32_in_funs?(looped)
 
         with :ok <- Emit.refuse_may_fail(book),
              {:ok, opt_src, emitted_opts} <- opt_typedefs(funs, book, bytes?, prefix),
@@ -4400,11 +4400,14 @@ defmodule Muro.Emit.C do
     yj_v = c_gf_var(plan.yj_id, param_vars)
     acc_v = c_gf_var(plan.acc_id, param_vars)
 
+    elem = Map.get(plan, :elem, :f32)
+    c_elem_ty = c_gf_ty(elem)
+
     {zero_stmts, zero_expr, tmp0} = c_gf_emit(plan.zero, param_vars, 0)
     {step_stmts, step_expr, _tmp1} = c_gf_emit(plan.step, param_vars, tmp0)
 
     zero_block =
-      (zero_stmts ++ ["float #{acc_v} = #{zero_expr};"])
+      (zero_stmts ++ ["#{c_elem_ty} #{acc_v} = #{zero_expr};"])
       |> Enum.map_join("\n", &("  " <> &1))
 
     step_block =
@@ -4436,6 +4439,21 @@ defmodule Muro.Emit.C do
         """
       end
 
+    read_slot = fn ptr ->
+      if elem == :f32 do
+        "muro__f32_from_bits((uint32_t)(#{ptr}->#{as_f}.#{vcons_m}.#{f1}))"
+      else
+        "(uint32_t)(#{ptr}->#{as_f}.#{vcons_m}.#{f1})"
+      end
+    end
+
+    pack_slot =
+      if elem == :f32 do
+        "(#{g("slot")})muro__f32_to_bits(#{acc_v})"
+      else
+        "(#{g("slot")})(#{acc_v})"
+      end
+
     pre =
       """
       #{String.trim_trailing(count_loop)}
@@ -4447,8 +4465,8 @@ defmodule Muro.Emit.C do
            muro__i++,
            muro__rx = muro__rx->#{as_f}.#{vcons_m}.#{f2},
            muro__ry = muro__ry->#{as_f}.#{vcons_m}.#{f2}) {
-        float #{xi_v} = muro__f32_from_bits((uint32_t)(muro__rx->#{as_f}.#{vcons_m}.#{f1}));
-        float #{yi_v} = muro__f32_from_bits((uint32_t)(muro__ry->#{as_f}.#{vcons_m}.#{f1}));
+        #{c_elem_ty} #{xi_v} = #{read_slot.("muro__rx")};
+        #{c_elem_ty} #{yi_v} = #{read_slot.("muro__ry")};
         (void)#{xi_v};
         (void)#{yi_v};
       #{zero_block}
@@ -4458,13 +4476,13 @@ defmodule Muro.Emit.C do
              muro__j++,
              muro__jx = muro__jx->#{as_f}.#{vcons_m}.#{f2},
              muro__jy = muro__jy->#{as_f}.#{vcons_m}.#{f2}) {
-          float #{xj_v} = muro__f32_from_bits((uint32_t)(muro__jx->#{as_f}.#{vcons_m}.#{f1}));
-          float #{yj_v} = muro__f32_from_bits((uint32_t)(muro__jy->#{as_f}.#{vcons_m}.#{f1}));
+          #{c_elem_ty} #{xj_v} = #{read_slot.("muro__jx")};
+          #{c_elem_ty} #{yj_v} = #{read_slot.("muro__jy")};
           (void)#{xj_v};
           (void)#{yj_v};
       #{step_block}
         }
-        #{vec_s} *muro__node = #{vcons_fn}(muro__n - 1 - muro__i, (#{g("slot")})muro__f32_to_bits(#{acc_v}), NULL);
+        #{vec_s} *muro__node = #{vcons_fn}(muro__n - 1 - muro__i, #{pack_slot}, NULL);
         *muro__tail = muro__node;
         muro__tail = &muro__node->#{as_f}.#{vcons_m}.#{f2};
       }

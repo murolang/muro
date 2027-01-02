@@ -5485,7 +5485,7 @@ defmodule Muro.Emit.Rust do
 
   # Minimal binary32 helpers for lowered `gfold2` loops, matching `Muro.F32`.
   defp f32_runtime(funs) do
-    if Muro.Emit.Gfold2.any_in_funs?(funs) do
+    if Muro.Emit.Gfold2.any_f32_in_funs?(funs) do
       """
       fn muro__f32_canon(a: f32) -> f32 {
           if (a.to_bits() & 0x7FFF_FFFFu32) > 0x7F80_0000u32 {
@@ -5607,10 +5607,14 @@ defmodule Muro.Emit.Rust do
     collapsed_vnil? = owned_vec? and Map.get(st.collapsed_nil, "Vec") == "vnil"
     reused_vec? = MapSet.member?(st.reused_types, "Vec")
 
+    elem = Map.get(plan, :elem, :f32)
+    rs_elem_ty = if elem == :f32, do: "f32", else: "u32"
+
     extract_xs =
       rust_extract_vec(
         xs_rn,
         "muro__xs",
+        rs_elem_ty,
         vec_ty,
         node_ty,
         vnil_var,
@@ -5627,6 +5631,7 @@ defmodule Muro.Emit.Rust do
         rust_extract_vec(
           ys_rn,
           "muro__ys",
+          rs_elem_ty,
           vec_ty,
           node_ty,
           vnil_var,
@@ -5657,21 +5662,21 @@ defmodule Muro.Emit.Rust do
 
     loop_lines = [
       len_line,
-      "let mut muro__out: ::std::vec::Vec<f32> = ::std::vec::Vec::with_capacity(muro__n);",
+      "let mut muro__out: ::std::vec::Vec<#{rs_elem_ty}> = ::std::vec::Vec::with_capacity(muro__n);",
       "for muro__i in 0..muro__n {",
-      "    let #{xi_v}: f32 = muro__xs[muro__i];",
-      "    let #{yi_v}: f32 = #{ys_arr}[muro__i];",
-      "    let mut #{acc_v}: f32 = #{zero_expr};",
+      "    let #{xi_v}: #{rs_elem_ty} = muro__xs[muro__i];",
+      "    let #{yi_v}: #{rs_elem_ty} = #{ys_arr}[muro__i];",
+      "    let mut #{acc_v}: #{rs_elem_ty} = #{zero_expr};",
       "    for muro__j in 0..muro__n {",
-      "        let #{xj_v}: f32 = muro__xs[muro__j];",
-      "        let #{yj_v}: f32 = #{ys_arr}[muro__j];",
+      "        let #{xj_v}: #{rs_elem_ty} = muro__xs[muro__j];",
+      "        let #{yj_v}: #{rs_elem_ty} = #{ys_arr}[muro__j];",
       "        #{acc_v} = #{step_expr};",
       "    }",
       "    muro__out.push(#{acc_v});",
       "}",
       "let mut muro__res: #{vec_ty} = #{vnil_fn}();",
       "for muro__k in 0..muro__n {",
-      "    let muro__val: f32 = muro__out[muro__n - 1 - muro__k];",
+      "    let muro__val: #{rs_elem_ty} = muro__out[muro__n - 1 - muro__k];",
       "    muro__res = #{vcons_fn}(muro__k as #{g("Nat")}, #{g("erase")}(muro__val), muro__res);",
       "}"
     ]
@@ -5682,6 +5687,7 @@ defmodule Muro.Emit.Rust do
   defp rust_extract_vec(
          src_rn,
          dst,
+         rs_elem_ty,
          vec_ty,
          node_ty,
          vnil_var,
@@ -5697,7 +5703,7 @@ defmodule Muro.Emit.Rust do
 
     body_arm = [
       "            #{node_ty}::#{vcons_var}(_, muro__elem, muro__next) => {",
-      "                let muro__val: f32 = match #{g("try_reveal")}::<f32>(muro__elem) {",
+      "                let muro__val: #{rs_elem_ty} = match #{g("try_reveal")}::<#{rs_elem_ty}>(muro__elem) {",
       "                    ::std::option::Option::Some(muro__v) => muro__v,",
       "                    ::std::option::Option::None => ::std::process::abort(),",
       "                };",
@@ -5709,7 +5715,7 @@ defmodule Muro.Emit.Rust do
     cond do
       collapsed_vnil? ->
         [
-          "let mut #{dst}: ::std::vec::Vec<f32> = ::std::vec::Vec::new();",
+          "let mut #{dst}: ::std::vec::Vec<#{rs_elem_ty}> = ::std::vec::Vec::new();",
           "{",
           "    let mut muro__cur: &#{vec_ty} = &#{src_rn};",
           "    while let ::std::option::Option::Some(muro__node) = &muro__cur.0 {",
@@ -5725,7 +5731,7 @@ defmodule Muro.Emit.Rust do
 
       owned_vec? ->
         [
-          "let mut #{dst}: ::std::vec::Vec<f32> = ::std::vec::Vec::new();",
+          "let mut #{dst}: ::std::vec::Vec<#{rs_elem_ty}> = ::std::vec::Vec::new();",
           "{",
           "    let mut muro__cur: &#{vec_ty} = &#{src_rn};",
           "    while let ::std::option::Option::Some(muro__node) = &muro__cur.0 {",
@@ -5742,7 +5748,7 @@ defmodule Muro.Emit.Rust do
 
       true ->
         [
-          "let mut #{dst}: ::std::vec::Vec<f32> = ::std::vec::Vec::new();",
+          "let mut #{dst}: ::std::vec::Vec<#{rs_elem_ty}> = ::std::vec::Vec::new();",
           "{",
           "    let mut muro__cur: &#{vec_ty} = &#{src_rn};",
           "    loop {",
