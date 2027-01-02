@@ -16,6 +16,7 @@ defmodule Muro.Emit.Wgsl.Structured do
   @max_groups 65_535
   @u32_max 4_294_967_295
   @arena_word_threshold 24
+  @vm_inline_threshold 6_000
   @loop_sp_reset_marker "__MURO_LOOP_SP_RESET__"
   @trust "// The WGSL backend is trusted generated code, covered by emit tests. There is no verified compilation."
 
@@ -33,13 +34,13 @@ defmodule Muro.Emit.Wgsl.Structured do
   )
 
   @doc false
-  def build(defn, book) when is_map(defn) and is_list(book) do
+  def build(defn, book, opts \\ []) when is_map(defn) and is_list(book) and is_list(opts) do
     erased_book = Muro.Grade.erase_book(book)
     ctx = init_ctx(erased_book)
 
     case check_hard_forbidden(defn.type) || check_hard_forbidden(defn.body) do
       nil ->
-        case build_kernel(Muro.Grade.erase(defn), ctx) do
+        case build_kernel(Muro.Grade.erase(defn), ctx, opts) do
           {:error, {:nat_overflow, msg}} -> {:error, msg}
           other -> other
         end
@@ -110,12 +111,12 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   defp hard_reason(_), do: nil
 
-  defp build_kernel(defn, ctx) do
+  defp build_kernel(defn, ctx, opts) do
     {params, body} = lams(defn.body)
 
     case root_combinator(body) do
       {:ok, comb, args} ->
-        assemble(defn.name, params, comb, args, ctx)
+        assemble(defn.name, params, comb, args, ctx, opts)
 
       :error ->
         {:error, "not a combinator kernel"}
@@ -129,10 +130,10 @@ defmodule Muro.Emit.Wgsl.Structured do
     end
   end
 
-  defp assemble(name, params, comb, args, ctx) do
+  defp assemble(name, params, comb, args, ctx, opts) do
     with {:ok, spec} <- parse_spec(comb, args, ctx),
          {:ok, host} <- parse_host_params(params, spec, ctx),
-         {:ok, wgsl, host_structs, arena_words} <- emit_shader(name, spec, host, ctx) do
+         {:ok, wgsl, host_structs, arena_words} <- emit_shader(name, spec, host, ctx, opts) do
       {:ok,
        Map.merge(host, %{
          status: :ok,
@@ -573,7 +574,7 @@ defmodule Muro.Emit.Wgsl.Structured do
   # Shader Emission
   # ---------------------------------------------------------------------
 
-  defp emit_shader(name, spec, host, ctx) do
+  defp emit_shader(name, spec, host, ctx, opts) do
     st0 = %{
       ctx: ctx,
       tmp: 0,
@@ -724,9 +725,98 @@ defmodule Muro.Emit.Wgsl.Structured do
       """
 
       host_structs = collect_host_structs([spec.elem | Enum.map(host.inputs, &elem(&1, 1))])
-      {:ok, preamble <> "\n\n" <> main_fn, host_structs, arena_words}
+      force_vm? = Keyword.get(opts, :force_vm, false)
+
+      if force_vm? or estimate_inlined_lines(main_exec_lines, st) > @vm_inline_threshold do
+        case Muro.Emit.Wgsl.StructuredVm.emit_shader(
+               name,
+               spec,
+               host,
+               ctx,
+               st,
+               main_exec_lines,
+               fields,
+               unique_inputs,
+               buf_map
+             ) do
+          {:ok, vm_wgsl, vm_arena_words} ->
+            {:ok, vm_wgsl, host_structs, vm_arena_words}
+
+          {:error, _} when not force_vm? ->
+            {:ok, preamble <> "\n\n" <> main_fn, host_structs, arena_words}
+
+          {:error, _} = err ->
+            err
+        end
+      else
+        {:ok, preamble <> "\n\n" <> main_fn, host_structs, arena_words}
+      end
     end
   end
+
+  @doc false
+  def estimate_inlined_lines(main_exec_lines, st) do
+    metas = Map.values(st.fns)
+    by_wgsl = Map.new(metas, &{&1.wgsl_name, &1})
+
+    own =
+      Map.new(metas, fn m ->
+        {m.wgsl_name, length(String.split(m.src, "\n"))}
+      end)
+
+    callees =
+      Map.new(metas, fn m ->
+        rest =
+          case String.split(m.src, "\n", parts: 2) do
+            [_, r] -> r
+            _ -> ""
+          end
+
+        cs =
+          Regex.scan(~r/\b(muro_f_[A-Za-z0-9_]+)\s*\(/, rest)
+          |> Enum.map(fn [_, c] -> c end)
+          |> Enum.filter(&Map.has_key?(by_wgsl, &1))
+
+        {m.wgsl_name, cs}
+      end)
+
+    sub =
+      Enum.reduce(st.fn_order, %{}, fn key, acc ->
+        m = Map.fetch!(st.fns, key)
+        w = m.wgsl_name
+
+        tot =
+          Map.get(own, w, 0) +
+            Enum.reduce(Map.get(callees, w, []), 0, fn c, s -> s + Map.get(acc, c, 0) end)
+
+        Map.put(acc, w, tot)
+      end)
+
+    main_text = Enum.join(main_exec_lines, "\n")
+
+    main_calls =
+      Regex.scan(~r/\b(muro_f_[A-Za-z0-9_]+)\s*\(/, main_text)
+      |> Enum.map(fn [_, c] -> c end)
+      |> Enum.filter(&Map.has_key?(by_wgsl, &1))
+
+    length(main_exec_lines) +
+      Enum.reduce(main_calls, 0, fn c, acc -> acc + Map.get(sub, c, 0) end)
+  end
+
+  @doc false
+  def runtime_helpers_for(st), do: runtime_helpers(st)
+
+  @doc false
+  def groups_fn_src, do: groups_fn()
+
+  @doc false
+  def wgsl_ty_for(ty, st), do: wgsl_ty(ty, st)
+
+  @doc false
+  def store_wgsl_ty_for(ty, st), do: store_wgsl_ty(ty, st)
+
+  @doc false
+  def pair_key_for(a, b), do: pair_key(a, b)
 
   defp bind_loaded(vname, load_expr, :u8, pname, _in_idx, env, st) do
     {["let #{vname}: u32 = (#{load_expr} & 255u);"],
@@ -761,16 +851,18 @@ defmodule Muro.Emit.Wgsl.Structured do
     end
   end
 
-  defp arena_ty?({:struct, _, _, [_ | _]} = ty), do: type_words(ty) >= @arena_word_threshold
-  defp arena_ty?({:pair, _, _} = ty), do: type_words(ty) >= @arena_word_threshold
-  defp arena_ty?(_), do: false
+  @doc false
+  def arena_ty?({:struct, _, _, [_ | _]} = ty), do: type_words(ty) >= @arena_word_threshold
+  def arena_ty?({:pair, _, _} = ty), do: type_words(ty) >= @arena_word_threshold
+  def arena_ty?(_), do: false
 
-  defp large_struct_ty?({:struct, _, _, [_ | _]} = ty) do
+  @doc false
+  def large_struct_ty?({:struct, _, _, [_ | _]} = ty) do
     w = type_words(ty)
     w >= 8 and w < @arena_word_threshold
   end
 
-  defp large_struct_ty?(_), do: false
+  def large_struct_ty?(_), do: false
 
   defp arena_note_alloc(st, words) when words > 0 do
     cur = st.arena_cur + words
