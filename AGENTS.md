@@ -50,6 +50,7 @@ mix muro.check path.muro                    # one or more files
 mix muro.check a.muro b.muro                # printed in that order; exit 1 if any is refused
 mix muro.check --fuel 20000 path.muro       # after "out of fuel"; the bound applies to every file
 mix muro.check --expect-refused NAME [--against PATH] path.muro
+mix muro.check --certificate path.muro path.core path.core.cert.muro
 mix muro.check --json path.muro              # one JSON document, schema muro.check/v1
 mix muro.check --max-states 2000000 path.muro  # after "more than N reachable states"
 mix muro.check --family-search full path.muro  # every non-lemma formula on the full search (default is cone)
@@ -118,6 +119,7 @@ Emit only after a successful check. Spec and evidence are omitted; arguments tha
 
 ```
 mix muro.emit path.muro                     # Elixir (default); module name from the file stem; carries runs, repr codecs, and order checks (sessions, choreographies, keyed families, with `snapshot/1` and `waiting_on/2`) in one module
+mix muro.emit path.muro --backend core [--validate]  # <stem>.core directly from Muro.IR for OTP :from_core; --validate writes <stem>.core.cert.muro and reports three-state coverage
 mix muro.emit path.muro --backend exunit    # ExUnit suite on stdout; test module is the stem plus Test
 mix muro.emit path.muro --backend pytest    # pytest module on stdout; the same equations, plus order tests for sessions, choreographies, and keyed families
 mix muro.emit path.muro --backend pytest --checker-only  # the order checker alone; standard library only
@@ -148,6 +150,8 @@ mix muro.emit path.muro --backend verilog   # <stem>.v: combinational Verilog-20
 
 ```elixir
 {:ok, src} = Muro.emit_file("examples/your_file.muro", Foo)   # Elixir source
+{:ok, files} = Muro.emit_core("examples/your_file.muro", validate: true)  # .core and .core.cert.muro
+{:ok, summary} = Muro.verify_certificate("examples/your_file.muro", "examples/your_file.core", "examples/your_file.core.cert.muro")
 {:ok, files} = Muro.emit_c("examples/your_file.muro")         # .h and .c, then the Nat NIF paths
 {:ok, files} = Muro.emit_rust("examples/your_file.muro")      # .rs
 {:ok, files} = Muro.emit_rust("examples/your_file.muro", runtime: "crate::muro_rt", emit_runtime: true, fuel: 5_000_000)

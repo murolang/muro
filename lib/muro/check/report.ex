@@ -387,6 +387,13 @@ defmodule Muro.Check.Report do
     end
   end
 
+  defp foreign_source("core-erlang:" <> name) do
+    case Muro.CoreErlang.source(name) do
+      {:ok, bytes} -> bytes
+      :error -> nil
+    end
+  end
+
   defp foreign_source(path) when is_binary(path) do
     case File.read(path) do
       {:ok, bytes} -> bytes

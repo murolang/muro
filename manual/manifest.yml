@@ -269,7 +269,7 @@ pages:
   - file: core-erlang.md
     slug: core-erlang
     title: Core Erlang semantics
-    summary: A Muro semantics of the Core Erlang subset the BEAM lowering accepts, and the fragment agreement between evaluation and the Muro model of that lowering.
+    summary: Sequential Core Erlang kernel (ceval_mono), proof-by-reflection validation library and sidecar certificates for muro emit --backend core --validate, and layered BEAM lowering semantics.
     section: Tools
   - file: check-json.md
     slug: check-json

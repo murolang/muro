@@ -155,7 +155,7 @@ defmodule Muro.MixProject do
         "Site" => "https://muro-lang.dev"
       },
       files:
-        ~w(lib .formatter.exs mix.exs README.md LICENSE CHANGELOG.md manual/for-agents.md manual/gen.md manual/synth.md examples/half_ok.muro examples/nats.muro examples/meet.muro)
+        ~w(lib .formatter.exs mix.exs README.md LICENSE CHANGELOG.md manual/for-agents.md manual/gen.md manual/synth.md examples/half_ok.muro examples/nats.muro examples/meet.muro core-erlang/kernel.muro core-erlang/validate.muro)
     ]
   end
 end

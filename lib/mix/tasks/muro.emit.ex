@@ -8,6 +8,8 @@ defmodule Mix.Tasks.Muro.Emit do
 
       mix muro.emit path.muro
       mix muro.emit path.muro --backend elixir
+      mix muro.emit path.muro --backend core
+      mix muro.emit path.muro --backend core --validate
       mix muro.emit path.muro --backend c
       mix muro.emit path.muro --backend rust
       mix muro.emit path.muro --backend rattle
@@ -359,6 +361,17 @@ defmodule Mix.Tasks.Muro.Emit do
   reading. The server talks to one peer. The message carries the
   value. The place stays on the reading. The BEAM runs that server.
   The server is trusted generated code, covered by emit tests. There is no verified compilation.
+
+  `--backend core` writes `<stem>.core` next to the file directly from
+  `Muro.IR` (`closures: false`) for compilation by OTP `:from_core`,
+  and prints that path. With `--validate`, it also builds and checks
+  `<stem>.core.cert.muro` by proof by reflection against
+  `core-erlang/kernel.muro` and `core-erlang/validate.muro` before
+  writing any file, reporting per-function coverage on standard error
+  in three states (`validated`, `validated_conditional`, and
+  `tested_only`), and failing closed with no output written if any
+  in-scope function fails validation. The `.core` bytes are identical
+  with and without `--validate`.
 
   `--backend family-json` prints the hold graph of each family as JSON
   on standard output. Nothing is written next to the book. The text

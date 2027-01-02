@@ -20,7 +20,7 @@ defmodule Mix.Tasks.Muro.Gen do
   set `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
   `kind: :csharp_test`, `kind: :fsharp_test`,
   `kind: :c`, `kind: :rust`, `kind: :rattle`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
-  `kind: :js`, `kind: :python`, `kind: :go`, `kind: :v`, `kind: :cobol`, `kind: :mbi`,
+  `kind: :js`, `kind: :python`, `kind: :go`, `kind: :v`, `kind: :cobol`, `kind: :core`, `kind: :mbi`,
   `kind: :family_json`, or
   `kind: :mermaid`.
   For `:exunit`, `impl: An.Adapter` and `imports: true`. For `:pytest`,

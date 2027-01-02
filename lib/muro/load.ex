@@ -49,7 +49,7 @@ defmodule Muro.Load do
   `param <name> is supplied by a file that imports this one`.
   """
 
-  alias Muro.{Check, Parser, Prelude, Std}
+  alias Muro.{Check, CoreErlang, Parser, Prelude, Std}
 
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
 
@@ -366,14 +366,23 @@ defmodule Muro.Load do
     end
   end
 
+  def classify_import("core-erlang:" <> rest) do
+    case CoreErlang.classify(rest) do
+      {:ok, name} -> {:core_erlang, name}
+      :escape -> :core_erlang_escape
+    end
+  end
+
   def classify_import("pkg:" <> rest), do: classify_pkg(rest)
   def classify_import(path) when is_binary(path), do: :relative
 
   # A library id is not a filesystem path. Expanding it would look for
   # a file named `std:le.muro` in the working directory.
   defp canon_target(path) do
-    if Std.std_id?(path), do: path, else: Path.expand(path)
+    if virtual_id?(path), do: path, else: Path.expand(path)
   end
+
+  defp virtual_id?(path), do: Std.std_id?(path) or CoreErlang.id?(path)
 
   defp new_ctx(opts, path) do
     looked = if File.dir?(path), do: path, else: Path.dirname(path)
@@ -405,7 +414,7 @@ defmodule Muro.Load do
         expanded = canon_target(k)
         acc = Map.put(acc, expanded, v)
 
-        if Std.std_id?(expanded) do
+        if virtual_id?(expanded) do
           acc
         else
           Map.put(acc, Muro.Manifest.canonical(expanded), v)
@@ -603,17 +612,31 @@ defmodule Muro.Load do
       {:std, name} ->
         {:ok, Std.id(name)}
 
+      {:core_erlang, name} ->
+        {:ok, CoreErlang.id(name)}
+
       :std_escape ->
         {:error, :bad}
 
+      :core_erlang_escape ->
+        {:error, :bad}
+
       :relative ->
-        if Std.std_id?(imp.file) do
-          case Std.relative(imp.file, imp.path) do
-            {:ok, name} -> {:ok, Std.id(name)}
-            :escape -> {:error, :bad}
-          end
-        else
-          {:ok, Path.expand(imp.path, Path.dirname(imp.file))}
+        cond do
+          Std.std_id?(imp.file) ->
+            case Std.relative(imp.file, imp.path) do
+              {:ok, name} -> {:ok, Std.id(name)}
+              :escape -> {:error, :bad}
+            end
+
+          CoreErlang.id?(imp.file) ->
+            case CoreErlang.relative(imp.file, imp.path) do
+              {:ok, name} -> {:ok, CoreErlang.id(name)}
+              :escape -> {:error, :bad}
+            end
+
+          true ->
+            {:ok, Path.expand(imp.path, Path.dirname(imp.file))}
         end
 
       :bad ->
@@ -1068,25 +1091,42 @@ defmodule Muro.Load do
       {:std, name} ->
         resolve_std(imp, name, stack, opts, ctx)
 
+      {:core_erlang, name} ->
+        resolve_core_erlang(imp, name, stack, opts, ctx)
+
       :std_escape ->
         {:error, leaves_stdlib(imp, ctx)}
+
+      :core_erlang_escape ->
+        {:error, "#{site(imp, ctx)}import \"#{imp.path}\" leaves the core-erlang library"}
 
       :bad ->
         {:error, "#{site(imp, ctx)}bad package import \"#{imp.path}\""}
 
       :relative ->
-        if Std.std_id?(imp.file) do
-          case Std.relative(imp.file, imp.path) do
-            {:ok, name} -> resolve_std(imp, name, stack, opts, ctx)
-            :escape -> {:error, leaves_stdlib(imp, ctx)}
-          end
-        else
-          full = Path.expand(imp.path, Path.dirname(imp.file))
+        cond do
+          Std.std_id?(imp.file) ->
+            case Std.relative(imp.file, imp.path) do
+              {:ok, name} -> resolve_std(imp, name, stack, opts, ctx)
+              :escape -> {:error, leaves_stdlib(imp, ctx)}
+            end
 
-          case stays_in_package(imp, full, ctx) do
-            :ok -> resolve(full, stack, opts, ctx)
-            {:error, _} = err -> err
-          end
+          CoreErlang.id?(imp.file) ->
+            case CoreErlang.relative(imp.file, imp.path) do
+              {:ok, name} ->
+                resolve_core_erlang(imp, name, stack, opts, ctx)
+
+              :escape ->
+                {:error, "#{site(imp, ctx)}import \"#{imp.path}\" leaves the core-erlang library"}
+            end
+
+          true ->
+            full = Path.expand(imp.path, Path.dirname(imp.file))
+
+            case stays_in_package(imp, full, ctx) do
+              :ok -> resolve(full, stack, opts, ctx)
+              {:error, _} = err -> err
+            end
         end
     end
   end
@@ -1104,6 +1144,27 @@ defmodule Muro.Load do
         case Std.source(name) do
           :error ->
             {:error, unknown_std(imp, name, ctx)}
+
+          {:ok, bytes} ->
+            load_embedded(id, bytes, stack, opts, ctx)
+        end
+    end
+  end
+
+  defp resolve_core_erlang(imp, name, stack, opts, ctx) do
+    id = CoreErlang.id(name)
+
+    cond do
+      id in stack ->
+        {:error, cycle(stack, id, ctx)}
+
+      true ->
+        case CoreErlang.source(name) do
+          :error ->
+            books = Enum.join(CoreErlang.names(), ", ")
+
+            {:error,
+             "#{site(imp, ctx)}unknown core-erlang book \"#{name}\"\navailable books: #{books}"}
 
           {:ok, bytes} ->
             load_embedded(id, bytes, stack, opts, ctx)
@@ -1496,6 +1557,7 @@ defmodule Muro.Load do
   end
 
   defp display("std:" <> _ = id, _ctx), do: id
+  defp display("core-erlang:" <> _ = id, _ctx), do: id
 
   defp display(path, ctx) do
     case package_identity(path, ctx) do

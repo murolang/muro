@@ -180,6 +180,7 @@ defmodule Muro.Doc do
   end
 
   defp file_book("std:" <> _ = id), do: id
+  defp file_book("core-erlang:" <> _ = id), do: id
   defp file_book(path) when is_binary(path), do: relative(path)
   defp file_book(_), do: nil
 

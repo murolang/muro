@@ -14,6 +14,7 @@ In brief: `muro emit path.muro --backend <target>` (or `mix muro.emit`) checks a
 | Flag | Page | Output | Notes |
 | --- | --- | --- | --- |
 | (default), `elixir` | [Elixir](elixir.md) | Elixir module on stdout | runs, `repr` codecs, and order checks (sessions, choreographies, keyed families); `may fail` is `down` |
+| `core` | [Core Erlang](core-erlang.md#core-erlang-backend-and-certificates) | `<stem>.core` (plus `<stem>.core.cert.muro` with `--validate`) | direct `Muro.IR` to Core Erlang for OTP `:from_core`; `--validate` emits an erasable proof-by-reflection certificate checked by `muro check` |
 | `otp` | [Elixir](elixir.md#otp) | `GenServer` per conforming process | runs the `may fail` arm when the peer dies |
 | `rust` | [Rust](rust.md) | `<name>.rs` | closed runs, typed session steps, typed choreography role machines; no `repr` codecs |
 | `c` | [C](c.md) | `<name>.h` and `<name>.c` | closed runs and pure session steps; Mix also writes a NIF via `elixir_make`; no `repr` codecs |

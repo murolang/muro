@@ -99,8 +99,9 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 ```
 muro check [path.muro ...] [--fuel N] [--json]
 muro check --expect-refused NAME [--against PATH] path.muro
+muro check --certificate BOOK.muro TARGET.core CERT.muro [--fuel N]
 muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]
-muro emit path.muro [--backend elixir|c|rust|rattle|zig|asm|otp|js|python|go|lean|haskell|v|bend|mbi|exunit|pytest|rust-test|csharp-test|fsharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--contracts] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
+muro emit path.muro [--backend elixir|core|c|rust|rattle|zig|asm|otp|js|python|go|lean|haskell|v|bend|cobol|mbi|exunit|pytest|rust-test|csharp-test|fsharp-test|family-json|mermaid|wgsl|verilog] [--validate] [--module NAME] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--contracts] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
 muro gen
 muro gen --check
 muro init [--ci github] [--backend BACKEND] [--cargo-metadata]
@@ -198,7 +199,7 @@ git = "https://example.com/rounding.git"
 tag = "v1"
 ```
 
-`muro` is required. `fuel` is an optional positive integer. The default is the fuel `muro check` uses. `backend` is optional. It is `elixir`, `c`, `rust`, `rust-runtime`, `rattle`, `rattle-runtime`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `v`, `mbi`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `fsharp-test`, `family-json`, or `mermaid`, and it is the kind of every `[[modules]]` entry that omits `backend`. An entry that omits `backend` when the file omits it too is `modules entry N: missing backend`, and the message names the line.
+`muro` is required. `fuel` is an optional positive integer. The default is the fuel `muro check` uses. `backend` is optional. It is `elixir`, `core`, `c`, `rust`, `rust-runtime`, `rattle`, `rattle-runtime`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `v`, `cobol`, `mbi`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `fsharp-test`, `family-json`, or `mermaid`, and it is the kind of every `[[modules]]` entry that omits `backend`. An entry that omits `backend` when the file omits it too is `modules entry N: missing backend`, and the message names the line.
 
 `book` and `target` are required. Paths are relative to the project root. A book or a target outside the project is refused, a missing book is refused, and a duplicate target is refused. The errors name the entry index, as they do for `muro.exs`.
 
@@ -274,7 +275,7 @@ The header is the same two lines and the same hashes as an Elixir target, except
 | `CMakeLists.txt`, `meson.build`, or a `Makefile`, and neither `mix.exs` nor `Cargo.toml` | `muro.toml` and `muro/` | c |
 | none of these | `muro.toml` with `modules = []`, and `muro/` | none |
 
-`--backend asm` overrides the detected backend and stores it as the manifest's top-level `backend`, so `muro skills add` and later commands use `asm`. On `muro.exs` the key is `backend: :asm`. On `muro.toml` and `[package.metadata.muro]` it is `backend = "asm"`. `--backend elixir` stores that key too. Without `--backend`, a Mix project still omits it. The flag does not change which file is written. There is no detection of embedded projects. `--backend` accepts `elixir`, `c`, `rust`, `rattle`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `v`, `mbi`, `exunit`, `pytest`, `rust-test`, `csharp-test`, or `fsharp-test`.
+`--backend asm` overrides the detected backend and stores it as the manifest's top-level `backend`, so `muro skills add` and later commands use `asm`. On `muro.exs` the key is `backend: :asm`. On `muro.toml` and `[package.metadata.muro]` it is `backend = "asm"`. `--backend elixir` stores that key too. Without `--backend`, a Mix project still omits it. The flag does not change which file is written. There is no detection of embedded projects. `--backend` accepts `elixir`, `core`, `c`, `rust`, `rattle`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `v`, `cobol`, `mbi`, `exunit`, `pytest`, `rust-test`, `csharp-test`, or `fsharp-test`.
 
 `--cargo-metadata` on a directory with `Cargo.toml` appends `[package.metadata.muro]` and writes `muro/`. It does not write `muro.toml`. Without a `Cargo.toml` it exits 1 and writes nothing.
 

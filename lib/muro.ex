@@ -790,6 +790,75 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<stem>.core` next to `path` for its `run` definitions, emitted
+  directly from `Muro.IR` (`closures: false`) for OTP `:from_core`.
+
+  With `validate: true`, also builds and verifies `<stem>.core.cert.muro`
+  by proof by reflection against `core-erlang/kernel.muro` and
+  `core-erlang/validate.muro` before writing any file. A validation
+  failure on an in-scope definition is an emitter bug: it returns
+  `{:error, message}` and writes neither `<stem>.core` nor
+  `<stem>.core.cert.muro`. The `.core` bytes are identical with and
+  without `validate: true`.
+  """
+  def emit_core(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    case emit_core_report(path, opts) do
+      {:ok, paths, _coverage} -> {:ok, paths}
+      {:error, message} -> {:error, message}
+    end
+  end
+
+  @doc """
+  Same as `emit_core/2`, returning `{:ok, paths, coverage}` where
+  `coverage` lists each `run` definition in book order with its three-state
+  coverage status (`:validated`, `:validated_conditional`, or `:tested_only`).
+  """
+  def emit_core_report(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    validate? = Keyword.get(opts, :validate, false)
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+    core_path = Path.join(dir, stem <> ".core")
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+    root = Keyword.get(opts, :root)
+    load_opts = [fuel: fuel] ++ if(is_binary(root), do: [root: root], else: [])
+
+    with {:ok, raw_book} <- Load.file(path, load_opts),
+         {:ok, rendered} <- Emit.Core.render(raw_book, stem, opts) do
+      if validate? do
+        cert_opts = [fuel: fuel, root: root, raw_book: raw_book]
+
+        case Emit.Core.Cert.build_and_verify(path, core_path, rendered.source, cert_opts) do
+          {:ok, cert_source, coverage} ->
+            cert_path = core_path <> ".cert.muro"
+            File.write!(core_path, rendered.source)
+            File.write!(cert_path, cert_source)
+            {:ok, [core_path, cert_path], coverage}
+
+          {:error, message} ->
+            {:error, message}
+        end
+      else
+        File.write!(core_path, rendered.source)
+        {:ok, [core_path], rendered.analysis.coverage}
+      end
+    end
+  end
+
+  @doc """
+  Verify an on-disk Core Erlang sidecar certificate `<cert_path>` against
+  `<book_path>` and `<core_path>`.
+
+  Checks SHA-256 provenance headers, re-elaborates `<book_path>` to
+  `Muro.IR`, re-parses `<core_path>` to `CMod`, checks exact structural
+  agreement with the quoted certificate terms and theorem statements,
+  forbids axioms and holes, and type-checks `<cert_path>` with `Muro.Check`.
+  """
+  def verify_certificate(book_path, core_path, cert_path, opts \\ [])
+      when is_binary(book_path) and is_binary(core_path) and is_binary(cert_path) do
+    Emit.Core.Cert.verify(book_path, core_path, cert_path, opts)
+  end
+
+  @doc """
   Write `<stem>_otp.ex` next to `path`. Each conforming process is a
   GenServer that talks to one peer pid. A `read` is that same
   process. The place stays on the reading. The BEAM runs that

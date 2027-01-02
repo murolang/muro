@@ -26,7 +26,7 @@ defmodule Muro.Toml do
   use dots (`[muro_deps.name]`, `[[package.metadata.muro.modules]]`).
   """
 
-  @backends ~w(elixir c rust rust-runtime rattle rattle-runtime zig asm otp js python go v cobol mbi exunit pytest rust-test csharp-test fsharp-test family-json mermaid)
+  @backends ~w(elixir core c rust rust-runtime rattle rattle-runtime zig asm otp js python go v cobol mbi exunit pytest rust-test csharp-test fsharp-test family-json mermaid)
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
 
   @doc """
@@ -1009,7 +1009,8 @@ defmodule Muro.Toml do
          {:ok, checker} <- field_checker(table, index, path),
          {:ok, impl} <- field_impl(table, index, path, kind),
          {:ok, imports} <- field_imports(table, index, path),
-         {:ok, namespace} <- field_namespace(table, index, path) do
+         {:ok, namespace} <- field_namespace(table, index, path),
+         {:ok, validate} <- field_validate(table, index, path) do
       opts = [kind: kind]
       opts = if c_prefix == nil, do: opts, else: Keyword.put(opts, :c_prefix, c_prefix)
       opts = if runtime == nil, do: opts, else: Keyword.put(opts, :runtime, runtime)
@@ -1017,6 +1018,7 @@ defmodule Muro.Toml do
       opts = if impl == nil, do: opts, else: Keyword.put(opts, :impl, impl)
       opts = if imports == nil, do: opts, else: Keyword.put(opts, :imports, imports)
       opts = if namespace == nil, do: opts, else: Keyword.put(opts, :namespace, namespace)
+      opts = if validate == nil, do: opts, else: Keyword.put(opts, :validate, validate)
 
       entry =
         if module == nil do
@@ -1136,7 +1138,8 @@ defmodule Muro.Toml do
              "checker",
              "impl",
              "imports",
-             "namespace"
+             "namespace",
+             "validate"
            ] do
       [] ->
         :ok
@@ -1268,6 +1271,19 @@ defmodule Muro.Toml do
 
       node ->
         {:error, "#{path}:#{node_line(node)}: modules entry #{index}: namespace must be a string"}
+    end
+  end
+
+  defp field_validate(table, index, path) do
+    case Map.get(table, "validate") do
+      nil ->
+        {:ok, nil}
+
+      {:bool, value, _line} ->
+        {:ok, value}
+
+      node ->
+        {:error, "#{path}:#{node_line(node)}: modules entry #{index}: validate must be a boolean"}
     end
   end
 

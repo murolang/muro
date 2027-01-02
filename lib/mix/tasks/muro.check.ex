@@ -18,6 +18,7 @@ defmodule Mix.Tasks.Muro.Check do
       mix muro.check --family-search full path.muro
       mix muro.check --expect-refused NAME path.muro
       mix muro.check --expect-refused NAME --against main.muro path.muro
+      mix muro.check --certificate book.muro target.core target.core.cert.muro
 
   One path, and no path, print the same lines as before, with no header.
   Several paths are checked at the same time, no more books at once than
