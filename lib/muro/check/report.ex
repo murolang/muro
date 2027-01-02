@@ -118,6 +118,7 @@ defmodule Muro.Check.Report do
     survey.decls
     |> Enum.filter(fn decl ->
       Map.get(decl, :kind) not in [:import, :doc] and
+        not Map.get(decl, :quotient_internal, false) and
         (entry == nil or Map.get(decl, :file) in [nil, entry])
     end)
     |> sort_source_order()

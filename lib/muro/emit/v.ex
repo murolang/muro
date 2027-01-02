@@ -140,7 +140,8 @@ defmodule Muro.Emit.V do
   defp refuse_lone_witness(book) do
     live =
       Enum.any?(book, fn decl ->
-        Map.get(decl, :kind) in [:session, :data] or Map.get(decl, :mode) == :run
+        Map.get(decl, :kind) == :session or Muro.Emit.QuotientRaw.user_data?(decl) or
+          Map.get(decl, :mode) == :run
       end)
 
     if live do

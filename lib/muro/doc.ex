@@ -34,30 +34,46 @@ defmodule Muro.Doc do
   """
   def failures_at(book) when is_list(book) do
     defined = defined(book)
+    internals = Muro.Ast.internal_files(book)
+
+    inline_docs =
+      for {%{quotient_ctor: true, name: name, doc: text} = d, at} <- Enum.with_index(book),
+          is_binary(text),
+          into: %{},
+          do: {name, {at, d, false}}
 
     {_, items} =
       book
       |> Enum.with_index()
-      |> Enum.reduce({%{}, []}, fn
+      |> Enum.reduce({inline_docs, []}, fn
         {%{kind: :doc, name: name} = d, at}, {seen, acc} ->
-          cond do
-            not MapSet.member?(defined, name) ->
-              {seen, acc ++ [{at, item(d, "doc #{name}: not a definition in scope")}]}
+          hidden = Muro.Ast.hidden_internal_names(internals, Map.get(d, :file))
 
-            Map.has_key?(seen, name) ->
-              {first_at, first, reported?} = Map.fetch!(seen, name)
+          case Muro.Ast.Visibility.check_decl(d, hidden) do
+            {:error, bad} ->
+              {seen,
+               acc ++ [{at, item(d, "#{bad} is internal to the file that declares its quotient")}]}
 
-              acc =
-                if reported? do
-                  acc ++ [{at, item(d, dup(name))}]
-                else
-                  acc ++ [{first_at, item(first, dup(name))}, {at, item(d, dup(name))}]
-                end
+            :ok ->
+              cond do
+                not MapSet.member?(defined, name) ->
+                  {seen, acc ++ [{at, item(d, "doc #{name}: not a definition in scope")}]}
 
-              {Map.put(seen, name, {first_at, first, true}), acc}
+                Map.has_key?(seen, name) ->
+                  {first_at, first, reported?} = Map.fetch!(seen, name)
 
-            true ->
-              {Map.put(seen, name, {at, d, false}), acc}
+                  acc =
+                    if reported? do
+                      acc ++ [{at, item(d, dup(name))}]
+                    else
+                      acc ++ [{first_at, item(first, dup(name))}, {at, item(d, dup(name))}]
+                    end
+
+                  {Map.put(seen, name, {first_at, first, true}), acc}
+
+                true ->
+                  {Map.put(seen, name, {at, d, false}), acc}
+              end
           end
 
         _, acc ->
@@ -79,11 +95,15 @@ defmodule Muro.Doc do
   def partition(decls, entry) when is_list(decls) do
     entry_names = entry_defined(decls, entry)
     scoped = Muro.Prelude.for_check(decls)
+    internals = Muro.Ast.internal_files(decls)
 
     {local, imported, _} =
       Enum.reduce(decls, {%{}, [], MapSet.new()}, fn
         %{kind: :doc, name: name, text: text} = d, {local, imported, seen} ->
-          if not entry_clause?(d, entry) or MapSet.member?(seen, name) do
+          hidden = Muro.Ast.hidden_internal_names(internals, Map.get(d, :file))
+
+          if not entry_clause?(d, entry) or MapSet.member?(seen, name) or
+               MapSet.member?(hidden, name) do
             {local, imported, seen}
           else
             seen = MapSet.put(seen, name)
@@ -161,6 +181,7 @@ defmodule Muro.Doc do
   # does an import, a param, a move, a repr, or a contract.
   defp definition?(d) do
     is_binary(Map.get(d, :name)) and
+      not Map.get(d, :quotient_internal, false) and
       Map.get(d, :kind) not in [:doc, :import, :param, :move, :repr, :contract]
   end
 

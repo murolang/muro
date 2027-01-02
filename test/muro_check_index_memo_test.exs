@@ -178,6 +178,142 @@ defmodule Muro.CheckIndexMemoTest do
     end
   end
 
+  describe "depth-indexed Subst equivalence" do
+    test "ren, sub, wk, wk1, inst, inst2, inst_n, and helpers agree under deep binders" do
+      alias Muro.Subst
+
+      deep =
+        {:lam, :reuse, {:var, 0}, "a",
+         {:pi, :affine, {:app, {:var, 1}, {:var, 0}}, "b",
+          {:letp, {:pair, {:var, 2}, {:var, 0}},
+           {:mdata, {:var, 3}, {:var, 0},
+            [
+              {"c0", 0, {:word, :add, [{:var, 4}, {:var, 1}]}},
+              {"c2", 2,
+               {:hcom, {:var, 6}, :i1, "j", {:pathp, "k", {:var, 7}, {:var, 5}, {:var, 0}},
+                {:var, 1}, "k0", {:var, 7}, "k1", {:var, 2}, "jc", {:var, 0}}}
+            ]}}}}
+
+      u = {:app, {:def, "f"}, {:var, 2}}
+      v = {:pair, {:var, 1}, {:word, {:lit, :u32, 7}, []}}
+      w = {:su, {:var, 0}}
+
+      assert Subst.wk(deep) == Subst.ren(fn i -> i + 1 end, deep)
+      assert Subst.wk1(deep) == Subst.ren(Subst.lift(fn i -> i + 1 end), deep)
+      assert Subst.inst(deep, u) == Subst.sub(Subst.inst_sigma(u), deep)
+      assert Subst.inst2(deep, u, v) == Subst.inst(Subst.inst(deep, Subst.wk(v)), u)
+      assert Subst.inst_n(deep, []) == deep
+      assert Subst.inst_n(deep, [u]) == Subst.inst(deep, u)
+      assert Subst.inst_n(deep, [u, v]) == Subst.inst2(deep, u, v)
+
+      assert Subst.inst_n(deep, [u, v, w]) ==
+               Subst.sub(
+                 fn
+                   0 -> w
+                   1 -> v
+                   2 -> u
+                   i -> {:var, i - 3}
+                 end,
+                 deep
+               )
+
+      assert Subst.strengthen(Subst.wk(deep)) == {:ok, deep}
+      assert Subst.strengthen2(Subst.wk(Subst.wk(deep))) == {:ok, deep}
+      assert {:error, _} = Subst.strengthen({:var, 0})
+      assert {:error, _} = Subst.strengthen2({:var, 1})
+
+      # Multi-step weakening helpers match iterated wk/wk1.
+      x = {:app, {:var, 0}, {:var, 2}}
+
+      assert Subst.is_set_ty(x) ==
+               {:pi, :affine, x, "x",
+                {:pi, :affine, Subst.wk(x), "y",
+                 {:pi, :affine,
+                  {:pathp, "_", Subst.wk(Subst.wk(Subst.wk(x))), {:var, 1}, {:var, 0}}, "p",
+                  {:pi, :affine,
+                   {:pathp, "_", Subst.wk(Subst.wk(Subst.wk(Subst.wk(x)))), {:var, 2}, {:var, 1}},
+                   "q",
+                   {:pathp, "_",
+                    {:pathp, "_", Subst.wk(Subst.wk(Subst.wk(Subst.wk(Subst.wk(Subst.wk(x)))))),
+                     {:var, 4}, {:var, 3}}, Subst.eta_path_tm({:var, 1}),
+                    Subst.eta_path_tm({:var, 0})}}}}}
+
+      b = {:app, {:var, 0}, {:var, 1}}
+      c = {:app, {:var, 0}, {:var, 2}}
+
+      assert Subst.coe_pi(:i0, :i1, "i", :affine, b, "x", c, {:var, 3}) ==
+               {:lam, :affine, Subst.inst(b, :i1), "x",
+                {:coe, Subst.wk(:i0), Subst.wk(:i1), "i",
+                 Subst.sub(
+                   fn
+                     0 ->
+                       {:coe, Subst.wk(Subst.wk(:i1)), {:var, 0}, "i", Subst.wk1(Subst.wk1(b)),
+                        {:var, 1}}
+
+                     1 ->
+                       {:var, 0}
+
+                     n ->
+                       {:var, n}
+                   end,
+                   c
+                 ),
+                 {:app, Subst.wk({:var, 3}),
+                  {:coe, Subst.wk(:i1), Subst.wk(:i0), "i", Subst.wk1(b), {:var, 0}}}}}
+
+      assert Subst.coe_pathp(:i0, :i1, "i", "j", b, {:var, 0}, {:var, 1}, {:var, 2}) ==
+               {:plam, "j",
+                {:hcom, Subst.wk(:i0), Subst.wk(:i1), "_",
+                 Subst.wk1(Subst.sub(Subst.lifts(Subst.inst_sigma(:i1)), b)), {:var, 0}, "i",
+                 {:coe, {:var, 0}, Subst.wk(Subst.wk(:i1)), "i",
+                  Subst.wk1(Subst.wk1(Subst.inst(b, :i0))), Subst.wk1({:var, 0})}, "i",
+                 {:coe, {:var, 0}, Subst.wk(Subst.wk(:i1)), "i",
+                  Subst.wk1(Subst.wk1(Subst.inst(b, :i1))), Subst.wk1({:var, 1})}, "_",
+                 {:coe, Subst.wk(Subst.wk(:i0)), Subst.wk(Subst.wk(:i1)), "i",
+                  Subst.ren(
+                    fn
+                      0 -> 1
+                      1 -> 0
+                      n -> n + 1
+                    end,
+                    b
+                  ), {:papp, Subst.wk(Subst.wk({:var, 2})), {:var, 0}}}}}
+    end
+  end
+
+  describe "singleton check_body and mutual descent" do
+    test "singleton non-mutual definitions still try later descent positions and reject non-descending mutual blocks" do
+      ok_src = """
+      def addRight : run Π (a : Nat) → Π (b : Nat) → Nat :=
+        λ (a : Nat) → λ (b : Nat) →
+          match b motive (λ _ → Nat)
+            | 0 => a
+            | suc m => suc (addRight a m)
+      """
+
+      assert {:ok, book} = Parser.parse(ok_src)
+      assert Check.check_sig(Prelude.for_check(book)) == :ok
+
+      bad_mutual = """
+      def f : run Π (a : Nat) → Π (b : Nat) → Nat :=
+        λ (a : Nat) → λ (b : Nat) →
+          match a motive (λ _ → Nat)
+            | 0 => 0
+            | suc m => g m (suc b)
+
+      def g : run Π (a : Nat) → Π (b : Nat) → Nat :=
+        λ (a : Nat) → λ (b : Nat) →
+          match b motive (λ _ → Nat)
+            | 0 => 0
+            | suc m => f (suc a) m
+      """
+
+      assert {:ok, bad_book} = Parser.parse(bad_mutual)
+      assert {:error, msg} = Check.check_sig(Prelude.for_check(bad_book))
+      assert msg =~ "smaller"
+    end
+  end
+
   # The previous linear scans, kept here so a change to the index that
   # would disagree with `Enum.find` over the book is a failed test.
   defp linear_lookup_def(book, name) do

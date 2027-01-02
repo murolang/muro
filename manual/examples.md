@@ -931,6 +931,12 @@ Imports `std:list.muro` and `std:path.muro`. Factors two concrete first-order `r
 
 See [Library](library.md#pathmuro) and [Proofs](proofs.md).
 
+## quotient_algebra.muro
+
+Imports `std:path.muro`. Demonstrates both surface `quotient` presentations: Form A (`quotient Mod2 := Nat / SameParity`) with `Mod2-cls`, `Mod2-eq`, `Mod2-rec` (`mod2Bit-beta` by `refl`), `Mod2-map` (`mod2Step-beta` by `refl`), and `Mod2-indPath` (`mod2Step-invol`); and Form B algebraic presentations (`quotient BagH (B : Type) : Type where ...` with `nilB`, `consB`, `swapB` and `quotient CMon : Type where ...` with `zeroM`, `ofNat`, binary recursive `addM`, `addM-zeroL`, `addM-comm`, and `addM-assoc`), eliminating directly into `Nat` via `BagH-rec` and `CMon-rec` (`bagSize-beta` and `evalCMon-beta` by `refl`), deriving `addM-zeroR` purely algebraically via `CMon-elimPath`, and passing an erased `CMon` reordering witness into the first-order `run` function `batchSum` (`batchSum-sample` by `refl`), emitting cleanly with zero raw-carrier or proof residue.
+
+See [Grammar](grammar.md#surface-quotients) and [Library](library.md#pathmuro).
+
 ## real_hybrid.muro
 
 Imports `std:real-comp.muro` and `std:real-class.muro`. `twoReal` is `2`, `rootTwo` is `sqrt twoReal` with an erased constructive `Nonneg` witness, `rootTwoPlusOne` is `add rootTwo oneR`, `bracketRootTwo` calls `compare` at precision `1/32` to bracket `rootTwo` in `(5/4, 3/2)` as `(lt, gt)`, and `verifiedSumSample` consumes an erased constructive `QReal` path equation `{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` across the wall and evaluates `approxAt (add x y) k`. Constructive `evidence` checks `rootTwo-at-2` (`45/32`), `bracketRootTwo-eq`, and `two-plus-one-qreal` with zero axioms. Classical `evidence` proves `twoPlusOne-agree`, `double-oneR-agree` (using `embed_ofDyadic_one`), `qreal-neg-rootTwo-agree` (lifting negation agreement to `QReal` via `embedQReal`), and `classical-irrational-power`. Emit writes only the computable `run` definitions and omits `CReal`, `LEM`, `embed`, and `QReal`.

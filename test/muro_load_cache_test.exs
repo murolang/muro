@@ -416,6 +416,38 @@ defmodule Muro.LoadCacheTest do
     assert parsed == Muro.Prelude.book()
   end
 
+  test "an embedded std book is parsed once across loads and matches Parser.parse" do
+    dir = tmp()
+    write(dir, "a.muro", "import \"std:bool.muro\"\ndef a : run Bool := not true\n")
+    write(dir, "b.muro", "import \"std:bool.muro\"\ndef b : run Bool := not false\n")
+
+    {:ok, bool_src} = Muro.Std.source("bool.muro")
+    Muro.Std.forget_books()
+    :erlang.trace_pattern({Muro.Parser, :parse, 1}, true, [:local])
+    :erlang.trace(:new, true, [:call])
+    :erlang.trace(self(), true, [:call])
+
+    try do
+      assert {:ok, _} =
+               Task.async(fn -> Muro.Load.file(Path.join(dir, "a.muro")) end) |> Task.await()
+
+      assert {:ok, _} =
+               Task.async(fn -> Muro.Load.file(Path.join(dir, "b.muro")) end) |> Task.await()
+
+      assert count_parses(bool_src, 0) == 1
+    after
+      :erlang.trace(self(), false, [:call])
+      :erlang.trace(:new, false, [:call])
+      :erlang.trace_pattern({Muro.Parser, :parse, 1}, false, [:local])
+      flush_mail()
+    end
+
+    assert {:ok, cached} = Muro.Std.book("bool.muro")
+    assert {:ok, parsed} = Muro.Parser.parse(bool_src)
+    assert cached == parsed
+    assert Muro.Std.book("nope.muro") == :error
+  end
+
   defp count_parses(src, n) do
     receive do
       {:trace, _pid, :call, {Muro.Parser, :parse, [^src]}} ->

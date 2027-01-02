@@ -14,23 +14,25 @@ defmodule Muro.Emit.V.Pure do
   def compile(book) when is_list(book), do: compile(book, nil)
 
   def compile(book, contracts) when is_list(book) do
-    data = Enum.filter(book, &(Map.get(&1, :kind) == :data))
     has_run = Enum.any?(book, &(Map.get(&1, :mode) == :run))
 
-    with :ok <- params_ok(data) do
-      case IR.elaborate(if(has_run, do: book, else: strip_runs(book)),
-             closures: true,
-             refuse_f32: true,
-             opt_payload: true,
-             match_args: true
-           ) do
-        {:ok, funs} ->
+    case IR.elaborate(if(has_run, do: book, else: strip_runs(book)),
+           closures: true,
+           refuse_f32: true,
+           opt_payload: true,
+           match_args: true
+         ) do
+      {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
+        data = Enum.filter(book, &(Map.get(&1, :kind) == :data))
+
+        with :ok <- params_ok(data) do
           funs = funs |> Enum.map(&IR.normalize_fun/1) |> NatPrim.refine_funs(book)
           build(book, data, funs, contracts)
+        end
 
-        {:error, reason} ->
-          {:error, elab_error(reason)}
-      end
+      {:error, reason} ->
+        {:error, elab_error(reason)}
     end
   end
 

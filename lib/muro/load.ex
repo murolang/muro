@@ -664,6 +664,20 @@ defmodule Muro.Load do
     end
   end
 
+  defp parse(src, "std:" <> name = path, ctx) do
+    result =
+      if not Map.has_key?(ctx.sources, path) and Std.source(name) == {:ok, src} do
+        Std.book(name)
+      else
+        Parser.parse(src)
+      end
+
+    case result do
+      {:ok, book} -> {:ok, book}
+      {:error, msg} -> {:error, prefix_locs(msg, path, ctx)}
+    end
+  end
+
   defp parse(src, path, ctx) do
     case Parser.parse(src) do
       {:ok, book} -> {:ok, book}
@@ -767,7 +781,10 @@ defmodule Muro.Load do
   end
 
   # A file reached by two imports brings the same entries twice.
-  defp origin(d), do: {Map.get(d, :file), Map.get(d, :loc)}
+  # Surface desugaring (such as `quotient`) emits multiple declarations
+  # sharing one source `{file, loc}`, so include `kind` and `name`.
+  defp origin(d),
+    do: {Map.get(d, :file), Map.get(d, :loc), Map.get(d, :kind, :def), Map.get(d, :name)}
 
   # One import stays on this process. Two or more run at the same time.
   # `ordered: true` joins their books in the order the imports are

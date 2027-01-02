@@ -96,7 +96,9 @@ defmodule Muro.Explore do
   end
 
   defp node?(d) do
-    is_map(d) and is_binary(Map.get(d, :name)) and Map.get(d, :mode) in [:spec, :evidence, :run]
+    is_map(d) and is_binary(Map.get(d, :name)) and
+      not Map.get(d, :quotient_internal, false) and
+      Map.get(d, :mode) in [:spec, :evidence, :run]
   end
 
   defp edges(book, by_name, names) do
@@ -134,6 +136,14 @@ defmodule Muro.Explore do
 
   defp walk_term({:var, name}, span, bound, names, by_name, from, acc) do
     if is_binary(name) and name not in bound and MapSet.member?(names, name) do
+      use_edge(acc, from, Map.fetch!(by_name, name), span_loc(span), nil, nil, :def)
+    else
+      acc
+    end
+  end
+
+  defp walk_term({:def, name}, span, _bound, names, by_name, from, acc) do
+    if is_binary(name) and MapSet.member?(names, name) do
       use_edge(acc, from, Map.fetch!(by_name, name), span_loc(span), nil, nil, :def)
     else
       acc
