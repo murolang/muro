@@ -1070,7 +1070,7 @@ defmodule Muro.Manifest do
 
     entry =
       if book_rel && target_rel && errors == [] do
-        %{
+        base_entry = %{
           book: book_rel,
           module: module,
           target: target_rel,
@@ -1080,9 +1080,10 @@ defmodule Muro.Manifest do
           c_prefix: c_prefix,
           runtime: runtime,
           checker: checker,
-          namespace: namespace,
-          validate: validate
+          namespace: namespace
         }
+
+        if validate, do: Map.put(base_entry, :validate, true), else: base_entry
       end
 
     {entry, errors, seen}

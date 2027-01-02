@@ -483,6 +483,17 @@ defmodule Muro.EmitCoreValidateTest do
 
       poly_ctx = prepare_three_way(poly_path, File.read!(poly_core), "poly_local")
       assert assert_three_way_agrees(poly_ctx, "localEmptyAndOpt", [{:nat, 19}]) == 19
+
+      # Post-merge quotient_algebra.muro (Form A & Form B surface quotients with
+      # erased quotient_raw carrier) validates cleanly with zero tested_only runs.
+      quot_path = Path.join(dir, "quotient_algebra.muro")
+      File.write!(quot_path, File.read!("examples/quotient_algebra.muro"))
+      {_out_q, err_q, code_q} = cli(["emit", quot_path, "--backend", "core", "--validate"])
+      assert code_q == 0, "quotient_algebra emit failed: #{err_q}"
+      quot_core = Path.join(dir, "quotient_algebra.core")
+      quot_cert = quot_core <> ".cert.muro"
+      refute err_q =~ "tested_only"
+      assert {:ok, _} = Muro.verify_certificate(quot_path, quot_core, quot_cert)
     end
 
     test "all 9 pinned Nat primitives, > 2^64 bignums, division by zero, Opt, Unit, WBool, Atom, erased fields, and Abort" do

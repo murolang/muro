@@ -19,8 +19,8 @@ defmodule Muro.Emit.Core.Scope do
       `tested_only` functions, naming those callees in book order.
   """
 
-  alias Muro.{Ast, IR, Prelude}
-  alias Muro.Emit.NatPrim
+  alias Muro.{Ast, Grade, IR, Prelude}
+  alias Muro.Emit.{NatPrim, QuotientRaw}
 
   @word_labels %{
     u8: "U8",
@@ -65,7 +65,12 @@ defmodule Muro.Emit.Core.Scope do
   coverage report.
   """
   def analyze(raw_book) when is_list(raw_book) do
-    emit_book = Prelude.for_emit(raw_book)
+    emit_book =
+      raw_book
+      |> Prelude.for_emit()
+      |> Grade.erase_book()
+      |> QuotientRaw.prune_for_ir(closures: false, refuse_f32: true)
+
     all_specs = IR.spec_defs(emit_book)
     atoms = Ast.atoms(emit_book)
 
