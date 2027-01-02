@@ -63,8 +63,8 @@ defmodule Muro.Emit.Wgsl do
     var nat su app idt papp def ann prod pair stream always bisim unf ucons
     trunc tinc tsquash trec quot qcls qeq qsquash qind pdiscr
     atom slit scat slen seq blit bcat blen beq xlen xeq bsub bget
-    aget bunc bfold afold sbytes btil baft tensor addi muli addt toi64
-    packi word f32 hole
+    aget bunc bfold afold sbytes btil baft bufty withbuf buflen bufget
+    bufset bufswap tensor addi muli addt toi64 packi word f32 hole
   )a
 
   @doc """
@@ -3012,6 +3012,12 @@ defmodule Muro.Emit.Wgsl do
   defp forbidden({:tensor, _, _}, _), do: "F32 is outside the U32 fragment"
   defp forbidden({:addt, _, _}, _), do: "F32 is outside the U32 fragment"
   defp forbidden({:packi, _, _}, _), do: "F32 is outside the U32 fragment"
+  defp forbidden({:bufty, _}, _), do: "Buf is outside the U32 fragment"
+  defp forbidden({:withbuf, _, _, _, _, _}, _), do: "Buf is outside the U32 fragment"
+  defp forbidden({:buflen, _}, _), do: "Buf is outside the U32 fragment"
+  defp forbidden({:bufget, _, _}, _), do: "Buf is outside the U32 fragment"
+  defp forbidden({:bufset, _, _, _}, _), do: "Buf is outside the U32 fragment"
+  defp forbidden({:bufswap, _, _, _}, _), do: "Buf is outside the U32 fragment"
 
   defp forbidden({:word, op, _}, _)
        when op in [:div, :rem, :cadd, :csub, :cmul, :ton, :link, :law] do

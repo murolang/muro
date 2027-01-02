@@ -191,6 +191,16 @@ defmodule Muro.Emit.Rust do
   self-contained.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :rust) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        render_f32(book, stem, opts)
+    end
+  end
+
+  defp render_f32(book, stem, opts) do
     gfold2_plans = Muro.Emit.Gfold2.plans(book)
 
     case Muro.Emit.F32Refuse.prepare(book, :rust) do
@@ -232,14 +242,20 @@ defmodule Muro.Emit.Rust do
   of that run's body. No source is written.
   """
   def outline(book, stem) when is_list(book) do
-    gfold2_plans = Muro.Emit.Gfold2.plans(book)
-
-    case Muro.Emit.F32Refuse.prepare(book, :rust) do
+    case Muro.Emit.BufRefuse.prepare(book, :rust) do
       {:error, msg} ->
         {:error, msg}
 
-      {:ok, book, _notes} ->
-        outline_kept(book, stem, gfold2_plans)
+      :ok ->
+        gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
+        case Muro.Emit.F32Refuse.prepare(book, :rust) do
+          {:error, msg} ->
+            {:error, msg}
+
+          {:ok, book, _notes} ->
+            outline_kept(book, stem, gfold2_plans)
+        end
     end
   end
 

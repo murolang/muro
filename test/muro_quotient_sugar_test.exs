@@ -796,7 +796,7 @@ defmodule Muro.QuotientSugarTest do
 
       assert {:ok, iso_survey} = Load.survey(iso_path)
       assert iso_survey.checked == true
-      iso_report = Report.document([iso_survey], "0.29.63")
+      iso_report = Report.document([iso_survey], "0.29.67")
       [iso_file_doc] = iso_report["files"]
       iso_defs = Map.new(iso_file_doc["definitions"], &{&1["name"], &1})
       assert iso_defs["healthyRun"]["status"] == "proved"
@@ -1295,6 +1295,53 @@ defmodule Muro.QuotientSugarTest do
          mk : Nat → Q
          eq : Π (%1 x : Nat) → {mk x ≡ z : Q}
        """, "quotient equation eq: linear (%1) binder x is not supported on quotient equations"},
+      {"bounded_grade_0w_field",
+       """
+       quotient Q : Type where
+         z : Q
+         mk : Π (n : (0, ω) Nat) → Q → Q
+       """,
+       "quotient constructor mk: bounded grade (0, ω) on binder n is not supported on quotient constructors"},
+      {"bounded_grade_2w_field",
+       """
+       quotient Q : Type where
+         z : Q
+         mk : Π (n : (2, ω) Nat) → Q → Q
+       """,
+       "quotient constructor mk: bounded grade (2, ω) on binder n is not supported on quotient constructors"},
+      {"bounded_grade_01_field",
+       """
+       quotient Q : Type where
+         z : Q
+         mk : Π (n : (0, 1) Nat) → Q → Q
+       """,
+       "quotient constructor mk: bounded grade (0, 1) on binder n is not supported on quotient constructors"},
+      {"bounded_grade_iv_field",
+       """
+       quotient Q : Type where
+         z : Q
+         mk : Π (n : ([0, 1], [0, ω]) Nat) → Q → Q
+       """,
+       "quotient constructor mk: bounded grade ([0, 1], [0, ω]) on binder n is not supported on quotient constructors"},
+      {"bounded_grade_eq_binder",
+       """
+       quotient Q : Type where
+         z : Q
+         mk : Nat → Q
+         eq : Π (n : (0, ω) Nat) → {mk n ≡ z : Q}
+       """,
+       "quotient equation eq: bounded grade (0, ω) on binder n is not supported on quotient equations"},
+      {"reuse_param_b",
+       """
+       quotient Q (+A : Type) : Type where
+         z : Q A
+       """, "algebraic quotient parameter A: reusable grade on Type parameter is not supported"},
+      {"bounded_type_grade_param_b",
+       """
+       quotient Q (A : (0, 1) Type) : Type where
+         z : Q A
+       """,
+       "algebraic quotient parameter A: bounded type grade 1 is not supported on algebraic quotient parameters"},
       {"dup_inline_and_clause_doc",
        """
        quotient Q : Type where
@@ -2798,10 +2845,14 @@ defmodule Muro.QuotientSugarTest do
         {:ok, book} = Load.file(path)
         erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
         assert {:ok, {header, source}} = Muro.Emit.C.render(erased, "c_opt_hyphenated_data")
-        assert header =~ "struct muro__opt_d_Twozdraw"
-        assert header =~ "MURO__OPT_D_TWOZDRAW"
-        assert header =~ "struct muro__opt_d_Wrapzdraw"
-        assert header =~ "MURO__OPT_D_WRAPZDRAW"
+        assert header =~ "typedef struct muro__opt_d_Twozdraw muro__opt_d_Twozdraw;"
+        assert header =~ "struct muro__opt_d_Twozdraw { uint8_t tag; Twozdraw val; };"
+        refute header =~ "MURO__OPT_D_TWO"
+        refute header =~ "muro__opt_d_Two-raw"
+        assert header =~ "typedef struct muro__opt_d_Wrapzdraw muro__opt_d_Wrapzdraw;"
+        assert header =~ "struct muro__opt_d_Wrapzdraw { uint8_t tag; Wrapzdraw *val; };"
+        refute header =~ "MURO__OPT_D_WRAP"
+        refute header =~ "muro__opt_d_Wrap-raw"
         assert source =~ "muro__opt_d_Twozdraw mkOptEnum("
         assert source =~ "muro__opt_d_Wrapzdraw mkOptBox("
       end
@@ -2916,6 +2967,195 @@ defmodule Muro.QuotientSugarTest do
 
       assert {:ok, _} = Load.file(shadow_p)
     end)
+  end
+
+  test "parameterized quotient lookahead preserves preceding def body_span, LSP hover, and Explorer locs" do
+    # Both Form A and Form B parameterized quotients trigger `quotient_entry?/1` during
+    # lookahead while finishing the preceding `def` body; span tracking must stay intact.
+    src_a = """
+    def fA : run Nat → Nat :=
+      λ (x : Nat) → x
+
+    quotient QA (A : Type) := A / (λ (_ : A) → λ (_ : A) → Unit)
+    """
+
+    assert {:ok, decls_a} = Muro.Parser.parse(src_a)
+    fa = Enum.find(decls_a, &(Map.get(&1, :name) == "fA"))
+    assert fa.body_span != nil
+
+    src_b = """
+    def fB : run Nat → Nat :=
+      λ (x : Nat) → x
+
+    quotient QB (B : Type) : Type where
+      zB : QB B
+    """
+
+    assert {:ok, decls_b} = Muro.Parser.parse(src_b)
+    fb = Enum.find(decls_b, &(Map.get(&1, :name) == "fB"))
+    assert fb.body_span != nil
+
+    # Verify directly on `examples/quotient_algebra.muro`, where `mod2Step-invol`
+    # immediately precedes `quotient BagH (B : Type) : Type where`.
+    alg_path = Path.expand("examples/quotient_algebra.muro")
+    alg_src = File.read!(alg_path)
+    {:ok, alg_decls} = Load.file(alg_path)
+    invol = Enum.find(alg_decls, &(Map.get(&1, :name) == "mod2Step-invol"))
+    assert invol.body_span != nil
+
+    analysis = Muro.Lsp.Analyze.analyze(alg_path, alg_src)
+    {n_off, _} = :binary.match(alg_src, "flipBit-invol-bit n")
+
+    pos_n =
+      Muro.Lsp.Position.byte_to_lsp(alg_src, n_off + byte_size("flipBit-invol-bit "), :utf16)
+
+    hover_n = Muro.Lsp.Analyze.hover(analysis, pos_n)
+    assert is_map(hover_n)
+    assert hover_n["contents"]["value"] =~ "Nat"
+
+    graph = Muro.Explore.graph(alg_decls)
+    invol_node = Enum.find(graph.nodes, &(&1.name == "mod2Step-invol"))
+    invol_edges = Enum.filter(graph.edges, &(&1.from == invol_node.id))
+    assert invol_edges != []
+    assert Enum.all?(invol_edges, &match?({l, c} when is_integer(l) and is_integer(c), &1.loc))
+  end
+
+  test "Form B accepts grade pairs covering generated uses and QuotientRaw walks session case scrutinees" do
+    with_temp_muro(
+      "unbounded_grade_form_b",
+      """
+      quotient QG (A : (0, ω) Type) (B : ([0, 1], [0, ω]) Type) : Type where
+        zG : QG A B
+        mkW : Π (n : (ω, ω) Nat) → QG A B → QG A B
+        mkIv : Π (n : ([0, ω], [0, ω]) Nat) → QG A B → QG A B
+        eqW : Π (n : (ω, ω) Nat) → Π (x : QG A B) → {mkW n x ≡ x : QG A B}
+        eqIv : Π (n : ([0, ω], [0, ω]) Nat) → Π (x : QG A B) → {mkIv n x ≡ x : QG A B}
+      """,
+      fn path ->
+        assert Muro.check_file(path) == :ok
+      end
+    )
+
+    for {label, src} <- [
+          {"rec_ctor_1w_grade",
+           """
+           quotient Q : Type where
+             z : Q
+             mk : Π (n : ([1, ω], [0, ω]) Nat) → Q → Q
+           """},
+          {"non_rec_ctor_01_grade",
+           """
+           quotient Q : Type where
+             mk : Π (n : ([0, 1], [0, ω]) Nat) → Q
+           """},
+          {"eq_binder_1w_grade",
+           """
+           quotient Q : Type where
+             z : Q
+             mk : Nat → Q
+             eq : Π (n : ([1, ω], [0, ω]) Nat) → {mk n ≡ z : Q}
+           """},
+          {"finite_iv_grades_covering_generated_uses",
+           """
+           quotient Q : Type where
+             z : Q
+             mkLeaf : Π (n : ([0, 1], [0, 2]) Nat) → Q
+             mkRec : Π (n : ([1, 3], [0, 2]) Nat) → Q → Q
+             eqLeaf : Π (n : ([1, 2], [0, 1]) Nat) → {mkLeaf n ≡ z : Q}
+           """}
+        ] do
+      with_temp_muro(label, src, fn path ->
+        assert {:ok, _} = Load.file(path)
+      end)
+    end
+
+    for {label, src, expected} <- [
+          {"non_rec_ctor_bad_type_upper",
+           """
+           quotient Q : Type where
+             mk : Π (n : ([0, 1], [0, 1]) Nat) → Q
+           """,
+           "quotient constructor mk: bounded grade ([0, 1], [0, 1]) on binder n is not supported on quotient constructors"},
+          {"rec_ctor_bad_comp_upper",
+           """
+           quotient Q : Type where
+             z : Q
+             mk : Π (n : ([1, 2], [0, ω]) Nat) → Q → Q
+           """,
+           "quotient constructor mk: bounded grade ([1, 2], [0, ω]) on binder n is not supported on quotient constructors"},
+          {"eq_binder_bad_comp_lower",
+           """
+           quotient Q : Type where
+             z : Q
+             mk : Nat → Q
+             eq : Π (n : ([2, ω], [0, ω]) Nat) → {mk n ≡ z : Q}
+           """,
+           "quotient equation eq: bounded grade ([2, ω], [0, ω]) on binder n is not supported on quotient equations"}
+        ] do
+      with_temp_muro(label, src, fn path ->
+        assert {:error, msg} = Load.file(path)
+        assert msg =~ expected
+      end)
+    end
+
+    # Synthetic book verifying `QuotientRaw.walk_session_proto` retains `QCase-raw`
+    # solely from session `case` scrutinee/arm references and raises on unhandled shapes.
+    raw_decl = %{
+      kind: :data,
+      name: "QCase-raw",
+      params: [],
+      indices: [],
+      ctors: [%{name: "aC-raw", type: {:var, "QCase-raw"}}],
+      quotient_raw: true,
+      quotient_internal: true
+    }
+
+    sess_arm = %{
+      kind: :session,
+      name: "SArm",
+      params: [],
+      proto: {:case, {:name, :x}, [{"aC-raw", :end}]}
+    }
+
+    pruned_arm = Muro.Emit.QuotientRaw.prune([raw_decl, sess_arm], funs: [])
+    assert Enum.any?(pruned_arm, &(Map.get(&1, :name) == "QCase-raw"))
+
+    sess_scrut = %{
+      kind: :session,
+      name: "SScrut",
+      params: [],
+      proto: {:case, {:run, "aC-raw", :x}, [{"other", :end}]}
+    }
+
+    pruned_scrut = Muro.Emit.QuotientRaw.prune([raw_decl, sess_scrut], funs: [])
+    assert Enum.any?(pruned_scrut, &(Map.get(&1, :name) == "QCase-raw"))
+
+    sess_multi_scrut = %{
+      kind: :session,
+      name: "SMultiScrut",
+      params: [],
+      proto: {:case, {:run, "f", :x, [:"aC-raw"]}, [{"other", :end}]}
+    }
+
+    pruned_multi_scrut = Muro.Emit.QuotientRaw.prune([raw_decl, sess_multi_scrut], funs: [])
+    assert Enum.any?(pruned_multi_scrut, &(Map.get(&1, :name) == "QCase-raw"))
+
+    sess_multi_bound = %{
+      kind: :session,
+      name: "SMultiBound",
+      params: [:"aC-raw"],
+      proto: {:case, {:run, "f", :x, [:"aC-raw"]}, [{"other", :end}]}
+    }
+
+    pruned_multi_bound = Muro.Emit.QuotientRaw.prune([raw_decl, sess_multi_bound], funs: [])
+    refute Enum.any?(pruned_multi_bound, &(Map.get(&1, :name) == "QCase-raw"))
+
+    assert_raise ArgumentError, ~r/unhandled case scrutinee/, fn ->
+      Muro.Emit.QuotientRaw.prune(
+        [raw_decl, %{kind: :session, name: "SBad", params: [], proto: {:case, :bogus, []}}],
+        funs: []
+      )
+    end
   end
 
   defp run_every_emitted_backend(path, stem) do

@@ -393,11 +393,17 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   defp prepare(book, used, nil) do
-    gfold2_plans = Muro.Emit.Gfold2.plans(book)
+    case Muro.Emit.BufRefuse.prepare(book, :go) do
+      {:error, msg} ->
+        {:error, msg}
 
-    case Muro.Emit.F32Refuse.prepare(book, :go) do
-      {:error, msg} -> {:error, msg}
-      {:ok, book, _notes} -> prepare_kept(book, used, gfold2_plans)
+      :ok ->
+        gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
+        case Muro.Emit.F32Refuse.prepare(book, :go) do
+          {:error, msg} -> {:error, msg}
+          {:ok, book, _notes} -> prepare_kept(book, used, gfold2_plans)
+        end
     end
   end
 

@@ -12,7 +12,8 @@ defmodule Muro.IR do
 
   Layouts: `:nat`, `:unit`, `:opaque`, `:erased`, `{:pair, a, b}`,
   `{:stream, a}`, `{:data, name}`, `:u8`, `:u32`, `:u64`, `:i64`, `:wbool`,
-  `{:opt, payload}`, `:string`, `:slice`. `{:data, name}` is `dataL`. `:erased` marks the let of
+  `{:opt, payload}`, `:string`, `:slice`, `{:buf, :u8 | :u32 | :u64 | :i64}`.
+  `{:data, name}` is `dataL`. `:erased` marks the let of
   an erased constructor field (`{:let, x, :erased, :affine, :ze, body}`).
   Emitters match that layout and ignore the payload and the grade. The
   field stays live at `:opaque`, so a use is `Var`. A live parameter is
@@ -33,7 +34,9 @@ defmodule Muro.IR do
   A word operation stores its kind there. `wsome` of ordinary data stores
   `{:data, name}`. A pair does not: that image is `c:unsupported`.
   `closures: true` also uses `{:fn, arg, ret}`, `{:lam, name, lay, grade, body}`,
-  `{:appv, fun, arg}`, and `{:data, name, args}`. The default image does not.
+  `{:appv, fun, arg}`, and `{:data, name, args}`. The default image uses
+  `{:data, name, args}` only when an argument layout mentions a buffer.
+  Any other application stays `{:data, name}`.
 
   On `closures: true` a function layout has no slot for an erased Π, so a
   value is applied along its type as well as its layout. An argument at
@@ -80,6 +83,7 @@ defmodule Muro.IR do
       book: book,
       atoms: Ast.atoms(book),
       all_specs: spec_defs(book),
+      has_buf?: book_has_bufty?(book),
       spec_env: %{},
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
@@ -116,6 +120,7 @@ defmodule Muro.IR do
       book: book,
       atoms: Ast.atoms(book),
       all_specs: spec_defs(book),
+      has_buf?: book_has_bufty?(book),
       spec_env: %{},
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
@@ -558,6 +563,19 @@ defmodule Muro.IR do
     apply(st, f, [{a, ctx} | args], ctx, k)
   end
 
+  defp apply(st, {:ann, e, ty}, [], ctx, k) do
+    with {:ok, ee} <- apply(st, e, [], ctx, k) do
+      if opt_lay_has_opaque?(ee.lay) do
+        case fold_acc_layout(st_for_ctx(st, ctx), ty, ee.lay) do
+          {:ok, lay} -> {:ok, %{ee | lay: lay}}
+          {:error, _} -> {:ok, ee}
+        end
+      else
+        {:ok, ee}
+      end
+    end
+  end
+
   defp apply(st, {:ann, e, _}, args, ctx, k), do: apply(st, e, args, ctx, k)
   defp apply(st, {:rwt, _, _, _, t}, args, ctx, k), do: apply(st, t, args, ctx, k)
   defp apply(st, {:rwt, _, _, t}, args, ctx, k), do: apply(st, t, args, ctx, k)
@@ -655,6 +673,12 @@ defmodule Muro.IR do
   end
 
   defp bind_layout(:opaque, lay), do: lay
+
+  # The domain of a polymorphic constructor is the uninstantiated
+  # `{:data, name}` (`Box A`). The argument may know the instantiation
+  # (`Box (Buf U32)`). Keep that layout so the buffer is not dropped.
+  defp bind_layout({:data, name}, {:data, name, args} = lay) when is_list(args), do: lay
+
   defp bind_layout(lay, _arg), do: lay
 
   defp apply_name(st, name, [], ctx, k) do
@@ -712,7 +736,7 @@ defmodule Muro.IR do
     else
       {call_ty, _keep_targs} = gfold2_call_sig(st, name, ty, false)
 
-      with {:ok, {ts, steps, k1, lay}} <- zip_live(st, st, call_ty, args, k) do
+      with {:ok, {ts, _lays, steps, k1, lay}} <- zip_live(st, st, call_ty, args, k) do
         ok({:call, name, ts}, lay, steps, k1)
       end
     end
@@ -756,8 +780,9 @@ defmodule Muro.IR do
   defp finish_ctor(st, data, ctor, args, k) do
     ty_st = del_data_params(st, data)
 
-    with {:ok, {ts, steps, k1, _lay}} <- zip_live(st, ty_st, ctor.type, args, k) do
-      ok({:con, data.name, ctor.name, ts}, {:data, data.name}, steps, k1)
+    with {:ok, {ts, lays, steps, k1, _lay}} <- zip_live(st, ty_st, ctor.type, args, k) do
+      lay = Muro.IR.Check.con_result_lay(st.book, data.name, ctor.name, lays)
+      ok({:con, data.name, ctor.name, ts}, lay, steps, k1)
     end
   end
 
@@ -1070,8 +1095,8 @@ defmodule Muro.IR do
         {:error, "c:machine"}
       else
         with {:ok, e} <- elab(st, arg, actx, k),
-             {:ok, {ts, steps, k1, lay}} <- zip_live(st, next_ty_st, b, rest, e.k) do
-          {:ok, {[e.tm | ts], e.steps ++ steps, k1, lay}}
+             {:ok, {ts, lays, steps, k1, lay}} <- zip_live(st, next_ty_st, b, rest, e.k) do
+          {:ok, {[e.tm | ts], [e.lay | lays], e.steps ++ steps, k1, lay}}
         end
       end
     end
@@ -1081,7 +1106,7 @@ defmodule Muro.IR do
 
   defp zip_live(_st, ty_st, ty, [], k) do
     with {:ok, lay} <- layout_of(ty_st, ty) do
-      {:ok, {[], [], k, lay}}
+      {:ok, {[], [], [], k, lay}}
     end
   end
 
@@ -1377,7 +1402,7 @@ defmodule Muro.IR do
     end
   end
 
-  defp shadow_spec_env(env, x) when is_binary(x), do: Map.put(env, x, :opaque)
+  defp shadow_spec_env(env, x) when is_binary(x) and x != "_", do: Map.put(env, x, :opaque)
   defp shadow_spec_env(env, _x), do: env
 
   defp lay_has_f32?(:f32, _closures), do: true
@@ -1506,7 +1531,8 @@ defmodule Muro.IR do
          pay = opt_payload_lay(ee.lay),
          {:ok, {arms, steps, k1}} <- elab_opt_arms(st, bs, pay, ctx, ee.k),
          {:ok, rlay} <- motive_lay(st_for_ctx(st, ctx), mot, ee.lay, mx) do
-      ok(match_tm(st, ee.tm, {:opt, pay}, arms), rlay, ee.steps ++ steps, k1)
+      tm = opt_match_tm(st, ee.tm, pay, arms, ctx)
+      ok(tm, rlay, ee.steps ++ steps, k1)
     end
   end
 
@@ -1680,18 +1706,19 @@ defmodule Muro.IR do
     end
   end
 
-  defp elab_form(st, {tag, _ty, z, f, s}, ctx, k) when tag in [:bfold, :afold] do
+  defp elab_form(st, {tag, ty, z, f, s}, ctx, k) when tag in [:bfold, :afold] do
     case peel_fold(f) do
       {:ok, bname, bq, rname, rq, aname, aq, body} ->
         with {:ok, ez} <- elab(st, z, ctx, k),
-             {:ok, es} <- elab(st, s, ctx, ez.k) do
+             {:ok, es} <- elab(st, s, ctx, ez.k),
+             {:ok, alay} <- fold_acc_layout(st_for_ctx(st, ctx), ty, ez.lay) do
           caps = fold_captures(body, [bname, rname, aname], ctx)
           id = es.k
 
           body_ctx = [
             {:live, bname, :u8},
             {:live, rname, :slice},
-            {:live, aname, ez.lay} | ctx
+            {:live, aname, alay} | ctx
           ]
 
           with {:ok, be} <- elab(st, body, body_ctx, id + 1) do
@@ -1705,15 +1732,15 @@ defmodule Muro.IR do
                   [
                     {bname, :u8, live_grade(bq)},
                     {rname, :slice, live_grade(rq)},
-                    {aname, ez.lay, live_grade(aq)}
+                    {aname, alay, live_grade(aq)}
                   ],
-              ret: ez.lay,
+              ret: alay,
               body: be.tm
             }
 
             ok(
               {:bfold, "step#{id}", cap_terms(caps), ez.tm, es.tm},
-              ez.lay,
+              alay,
               ez.steps ++ es.steps ++ be.steps ++ [step],
               be.k
             )
@@ -1732,11 +1759,387 @@ defmodule Muro.IR do
     end
   end
 
+  defp elab_form(st, {:withbuf, elem_ty, len, init, res_ty, f}, ctx, k) do
+    st_ctx = st_for_ctx(st, ctx)
+
+    with {:ok, ek} <- buf_elem_kind(st_ctx, elem_ty),
+         {:ok, elen} <- elab(st, len, ctx, k),
+         {:ok, einit} <- elab(st, init, ctx, elen.k),
+         {:ok, {bname, bgrade, ebody}} <-
+           elab_withbuf_cb(st, strip_wraps(f), ek, elem_ty, ctx, einit.k),
+         {:ok, out_lay} <- fold_acc_layout(st_ctx, res_ty, ebody.lay) do
+      ok(
+        {:with_buf, ek, elen.tm, einit.tm, bname, bgrade, ebody.tm},
+        out_lay,
+        elen.steps ++ einit.steps ++ ebody.steps,
+        ebody.k
+      )
+    end
+  end
+
+  defp elab_form(st, {:buflen, b}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok({:buf_len, eb.tm}, {:pair, :u64, {:buf, ek}}, eb.steps, eb.k)
+    end
+  end
+
+  defp elab_form(st, {:bufget, b, i}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ei} <- elab(st, i, ctx, eb.k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok(
+        {:buf_get, eb.tm, ei.tm},
+        {:pair, {:opt, ek}, {:buf, ek}},
+        eb.steps ++ ei.steps,
+        ei.k
+      )
+    end
+  end
+
+  defp elab_form(st, {:bufset, b, i, v}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ei} <- elab(st, i, ctx, eb.k),
+         {:ok, ev} <- elab(st, v, ctx, ei.k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok(
+        {:buf_set, eb.tm, ei.tm, ev.tm},
+        {:buf, ek},
+        eb.steps ++ ei.steps ++ ev.steps,
+        ev.k
+      )
+    end
+  end
+
+  defp elab_form(st, {:bufswap, b, i, v}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ei} <- elab(st, i, ctx, eb.k),
+         {:ok, ev} <- elab(st, v, ctx, ei.k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok(
+        {:buf_swap, eb.tm, ei.tm, ev.tm},
+        {:pair, {:opt, ek}, {:buf, ek}},
+        eb.steps ++ ei.steps ++ ev.steps,
+        ev.k
+      )
+    end
+  end
+
   defp elab_form(_st, t, _ctx, _k) do
     case bad_head(t) do
       nil -> {:error, "c:unsupported"}
       reason -> {:error, reason}
     end
+  end
+
+  defp opt_match_tm(st, scrut, pay, arms, ctx) do
+    if not st.closures and not opt_lay_has_opaque?(pay) and none_only_opt_scrut?(scrut) do
+      tmp = fresh(ctx)
+      {:let, tmp, {:opt, pay}, :affine, scrut, match_tm(st, {:var, tmp}, {:opt, pay}, arms)}
+    else
+      match_tm(st, scrut, {:opt, pay}, arms)
+    end
+  end
+
+  defp opt_lay_has_opaque?(:opaque), do: true
+  defp opt_lay_has_opaque?({:opt, p}), do: opt_lay_has_opaque?(p)
+  defp opt_lay_has_opaque?({:pair, a, b}), do: opt_lay_has_opaque?(a) or opt_lay_has_opaque?(b)
+  defp opt_lay_has_opaque?({:stream, a}), do: opt_lay_has_opaque?(a)
+  defp opt_lay_has_opaque?(_), do: false
+
+  defp none_only_opt_scrut?({:wrd, _, :none, _}), do: true
+  defp none_only_opt_scrut?({:with_buf, _, _, _, _, _, body}), do: none_only_opt_scrut?(body)
+  defp none_only_opt_scrut?({:let, _, _, _, _, body}), do: none_only_opt_scrut?(body)
+  defp none_only_opt_scrut?({:letp, _, _, _, body}), do: none_only_opt_scrut?(body)
+
+  defp none_only_opt_scrut?({:match, _, arms}) when is_list(arms),
+    do: arms != [] and Enum.all?(arms, fn {:arm, _, _, b} -> none_only_opt_scrut?(b) end)
+
+  defp none_only_opt_scrut?({:match, _, _, arms}) when is_list(arms),
+    do: arms != [] and Enum.all?(arms, fn {:arm, _, _, b} -> none_only_opt_scrut?(b) end)
+
+  defp none_only_opt_scrut?(_), do: false
+
+  defp fold_acc_layout(st, ty, zlay) do
+    case layout_of(st, ty) do
+      {:ok, tlay} -> {:ok, join_layout(zlay, tlay)}
+      {:error, "c:unsupported"} -> {:ok, zlay}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp join_layout(:opaque, b), do: b
+  defp join_layout(a, :opaque), do: a
+  defp join_layout({:opt, a}, {:opt, b}), do: {:opt, join_layout(a, b)}
+
+  defp join_layout({:pair, a1, b1}, {:pair, a2, b2}),
+    do: {:pair, join_layout(a1, a2), join_layout(b1, b2)}
+
+  defp join_layout({:stream, a}, {:stream, b}), do: {:stream, join_layout(a, b)}
+
+  defp join_layout({:fn, a1, b1}, {:fn, a2, b2}),
+    do: {:fn, join_layout(a1, a2), join_layout(b1, b2)}
+
+  defp join_layout({:data, n}, {:data, n, args}) when is_list(args), do: {:data, n, args}
+  defp join_layout({:data, n, args}, {:data, n}) when is_list(args), do: {:data, n, args}
+
+  defp join_layout({:data, n, as}, {:data, n, bs})
+       when is_list(as) and is_list(bs) and length(as) == length(bs),
+       do: {:data, n, Enum.zip_with(as, bs, &join_layout/2)}
+
+  defp join_layout(a, _b), do: a
+
+  defp strip_wraps({:ann, t, _}), do: strip_wraps(t)
+  defp strip_wraps({:rwt, _, _, _, t}), do: strip_wraps(t)
+  defp strip_wraps({:rwt, _, _, t}), do: strip_wraps(t)
+  defp strip_wraps(t), do: t
+
+  defp elab_withbuf_cb(st, {:lam, q, _dom, name, body}, ek, elem_ty, ctx, k) do
+    if erased_qty?(q) do
+      {:error, "c:unsupported"}
+    else
+      bctx = [live(st, name, {:buf, ek}, {:bufty, elem_ty}) | ctx]
+
+      with {:ok, ebody} <- elab(st, body, bctx, k) do
+        {:ok, {name, live_grade(q), ebody}}
+      end
+    end
+  end
+
+  defp elab_withbuf_cb(st, f, ek, elem_ty, ctx, k) do
+    bname = fresh("buf", ctx)
+    bctx = [live(st, bname, {:buf, ek}, {:bufty, elem_ty}) | ctx]
+
+    with {:ok, ebody} <- elab(st, {:app, f, {:var, bname}}, bctx, k) do
+      {:ok, {bname, :affine, ebody}}
+    end
+  end
+
+  defp buf_lay_elem({:buf, k}) when k in [:u8, :u32, :u64, :i64], do: {:ok, k}
+  defp buf_lay_elem(_), do: {:error, "c:unsupported"}
+
+  defp buf_elem_kind(st, t) do
+    buf_elem_kind_in(t, st.spec_env, st.all_specs, MapSet.new(), @spec_whnf_fuel)
+  end
+
+  defp buf_elem_kind_in(t, env, all_specs, seen, fuel) do
+    case whnf_spec(t, env, all_specs, seen, fuel) do
+      {:head, :i64, _env, [], _seen, _fuel} ->
+        {:ok, :i64}
+
+      {:head, {:word, {:ty, k}, []}, _env, [], _seen, _fuel} when k in [:u8, :u32, :u64] ->
+        {:ok, k}
+
+      {:bound_lay, k, [], _seen, _fuel} when k in [:u8, :u32, :u64, :i64] ->
+        {:ok, k}
+
+      _ ->
+        {:error, "c:unsupported"}
+    end
+  end
+
+  @buf_alias_budget 8192
+
+  defp book_has_bufty?(book) when is_list(book) do
+    Enum.any?(book, fn
+      %{kind: :data, ctors: cs} ->
+        Enum.any?(cs, &term_has_bufty?(&1.type))
+
+      d ->
+        term_has_bufty?(Map.get(d, :type)) or term_has_bufty?(Map.get(d, :body))
+    end)
+  end
+
+  defp term_has_bufty?({:bufty, _}), do: true
+  defp term_has_bufty?(t) when is_tuple(t), do: term_has_bufty_tuple?(t, tuple_size(t))
+  defp term_has_bufty?(t) when is_list(t), do: Enum.any?(t, &term_has_bufty?/1)
+  defp term_has_bufty?(_), do: false
+
+  defp term_has_bufty_tuple?(_t, 0), do: false
+
+  defp term_has_bufty_tuple?(t, i) do
+    term_has_bufty?(elem(t, i - 1)) or term_has_bufty_tuple?(t, i - 1)
+  end
+
+  @doc false
+  # Resolve a spec type alias that unfolds to a `Buf`, or to a data/pair/Opt/
+  # stream type carrying a `Buf`, capture-avoidingly with cycle detection and
+  # shared-budget DAG memoization. Returns `:none` for non-buffer spec
+  # aliases so unrelated wrappers stay `:opaque` across backends.
+  def buf_alias_layout_in(book, term, spec_env \\ %{}) when is_list(book) and is_map(spec_env) do
+    if not book_has_bufty?(book) and map_size(spec_env) == 0 do
+      :none
+    else
+      st = %{
+        book: book,
+        all_specs: spec_defs(book),
+        has_buf?: true,
+        spec_env: spec_env,
+        closures: false,
+        refuse_f32: false,
+        type_params: false,
+        gfold2: %{}
+      }
+
+      buf_alias_layout(st, term, spec_env)
+    end
+  end
+
+  defp buf_alias_layout(%{has_buf?: false}, _t, _env), do: :none
+
+  defp buf_alias_layout(st, t, env) do
+    case buf_alias_in(st, t, env, MapSet.new(), @buf_alias_budget, MapSet.new()) do
+      {:ok, lay, _budget, _memo} -> {:ok, lay}
+      {:none, _budget, _memo, _cyc} -> :none
+    end
+  end
+
+  defp buf_alias_in(_st, _t, _env, _seen, budget, memo) when budget <= 0,
+    do: {:none, 0, memo, true}
+
+  defp buf_alias_in(st, t, env, seen, budget, memo) do
+    key = f32_dom_key(t, env)
+
+    if MapSet.member?(memo, key) do
+      {:none, budget - 1, memo, false}
+    else
+      case whnf_spec(t, env, st.all_specs, seen, budget - 1) do
+        :out_of_fuel ->
+          {:none, 0, memo, true}
+
+        {:head, {:bufty, e}, head_env, [], head_seen, rem} ->
+          case buf_elem_kind_in(e, head_env, st.all_specs, head_seen, rem) do
+            {:ok, ek} -> {:ok, {:buf, ek}, rem, memo}
+            _ -> {:none, rem, MapSet.put(memo, key), false}
+          end
+
+        {:head, {:word, :opt, [a]}, head_env, [], head_seen, rem} ->
+          case buf_alias_in(st, a, head_env, head_seen, rem, memo) do
+            {:ok, lay, rem1, memo1} -> {:ok, {:opt, lay}, rem1, memo1}
+            {:none, rem1, memo1, false} -> {:none, rem1, MapSet.put(memo1, key), false}
+            {:none, rem1, memo1, true} -> {:none, rem1, memo1, true}
+          end
+
+        {:head, {:stream, a}, head_env, [], head_seen, rem} ->
+          case buf_alias_in(st, a, head_env, head_seen, rem, memo) do
+            {:ok, lay, rem1, memo1} -> {:ok, {:stream, lay}, rem1, memo1}
+            {:none, rem1, memo1, false} -> {:none, rem1, MapSet.put(memo1, key), false}
+            {:none, rem1, memo1, true} -> {:none, rem1, memo1, true}
+          end
+
+        {:head, {:nu, x, {:prod, a, {:var, x}}}, head_env, [], head_seen, rem} ->
+          inner_env = shadow_spec_env(head_env, x)
+
+          case buf_alias_in(st, a, inner_env, head_seen, rem, memo) do
+            {:ok, lay, rem1, memo1} -> {:ok, {:stream, lay}, rem1, memo1}
+            {:none, rem1, memo1, false} -> {:none, rem1, MapSet.put(memo1, key), false}
+            {:none, rem1, memo1, true} -> {:none, rem1, memo1, true}
+          end
+
+        {:head, {:prod, a, b}, head_env, [], head_seen, rem} ->
+          case buf_alias_in(st, a, head_env, head_seen, rem, memo) do
+            {:ok, lay_a, rem1, memo1} ->
+              case buf_alias_in(st, b, head_env, head_seen, rem1, memo1) do
+                {:ok, lay_b, rem2, memo2} ->
+                  {:ok, {:pair, lay_a, lay_b}, rem2, memo2}
+
+                {:none, rem2, memo2, _cyc} ->
+                  case layout_of(%{st | spec_env: head_env}, b) do
+                    {:ok, lay_b} -> {:ok, {:pair, lay_a, lay_b}, rem2, memo2}
+                    _ -> {:none, rem2, memo2, true}
+                  end
+              end
+
+            {:none, rem1, memo1, c1} ->
+              case buf_alias_in(st, b, head_env, head_seen, rem1, memo1) do
+                {:ok, lay_b, rem2, memo2} ->
+                  case layout_of(%{st | spec_env: head_env}, a) do
+                    {:ok, lay_a} -> {:ok, {:pair, lay_a, lay_b}, rem2, memo2}
+                    _ -> {:none, rem2, memo2, true}
+                  end
+
+                {:none, rem2, memo2, c2} ->
+                  cyc = c1 or c2
+                  memo3 = if cyc, do: memo2, else: MapSet.put(memo2, key)
+                  {:none, rem2, memo3, cyc}
+              end
+          end
+
+        {:free, name, args, head_seen, rem} when is_binary(name) ->
+          cycle? = MapSet.member?(head_seen, name) and Map.has_key?(st.all_specs, name)
+
+          if data?(st.book, name) do
+            {arg_res, rem1, memo1, arg_cyc} = buf_alias_args(st, args, rem, memo)
+            any_buf_arg? = Enum.any?(arg_res, &match?({:ok, _}, &1))
+
+            cond do
+              any_buf_arg? ->
+                arg_lays = resolve_buf_arg_lays(st, args, arg_res)
+                {:ok, {:data, name, arg_lays}, rem1, memo1}
+
+              Muro.IR.Check.contains_buf_lay?({:data, name}, %{book: st.book}) ->
+                if st.closures and args != [] do
+                  arg_lays = resolve_buf_arg_lays(st, args, arg_res)
+                  {:ok, {:data, name, arg_lays}, rem1, memo1}
+                else
+                  {:ok, {:data, name}, rem1, memo1}
+                end
+
+              true ->
+                cyc = cycle? or arg_cyc
+                memo2 = if cyc, do: memo1, else: MapSet.put(memo1, key)
+                {:none, rem1, memo2, cyc}
+            end
+          else
+            memo1 = if cycle?, do: memo, else: MapSet.put(memo, key)
+            {:none, rem, memo1, cycle?}
+          end
+
+        {:bound_lay, lay, [], _head_seen, rem} ->
+          if Muro.IR.Check.contains_buf_lay?(lay, %{book: st.book}) do
+            {:ok, lay, rem, memo}
+          else
+            {:none, rem, MapSet.put(memo, key), false}
+          end
+
+        {:bound_lay, _lay, _args, _head_seen, rem} ->
+          {:none, rem, MapSet.put(memo, key), false}
+
+        {:bound_opaque, _name, _args, _head_seen, rem} ->
+          {:none, rem, MapSet.put(memo, key), false}
+
+        {:head, _other, _head_env, _args, _head_seen, rem} ->
+          {:none, rem, MapSet.put(memo, key), false}
+      end
+    end
+  end
+
+  defp buf_alias_args(_st, [], budget, memo), do: {[], budget, memo, false}
+
+  defp buf_alias_args(st, [{arg_t, arg_env, arg_seen} | rest], budget, memo) do
+    {res, b1, m1, c1} =
+      case buf_alias_in(st, arg_t, arg_env, arg_seen, budget, memo) do
+        {:ok, lay, rem1, memo1} -> {{:ok, lay}, rem1, memo1, false}
+        {:none, rem1, memo1, cyc1} -> {:none, rem1, memo1, cyc1}
+      end
+
+    {more, b2, m2, c2} = buf_alias_args(st, rest, b1, m1)
+    {[res | more], b2, m2, c1 or c2}
+  end
+
+  defp resolve_buf_arg_lays(st, args, arg_res) do
+    args
+    |> Enum.zip(arg_res)
+    |> Enum.map(fn
+      {_arg, {:ok, lay}} ->
+        lay
+
+      {{arg_t, arg_env, _arg_seen}, :none} ->
+        case arg_lay(%{st | spec_env: arg_env}, arg_t) do
+          {:ok, lay} -> lay
+          _ -> :opaque
+        end
+    end)
   end
 
   defp elab_arms(_st, _data, [], [], _ctx, k, _subst), do: {:ok, {[], [], k}}
@@ -1807,8 +2210,11 @@ defmodule Muro.IR do
   end
 
   # Indices are not parameters. `Enum.zip` drops a trailing index, so a
-  # field that shares an index's name stays the field.
-  defp field_subst(%{closures: true}, data, {:data, _, arg_lays}) when is_list(arg_lays) do
+  # field that shares an index's name stays the field. The closure image
+  # passes every instantiation. The default image passes arguments only
+  # when one mentions a buffer, so a match on `Box (Buf U32)` sees that
+  # buffer and a match on `List Nat` does not.
+  defp field_subst(_st, data, {:data, _, arg_lays}) when is_list(arg_lays) do
     data
     |> Map.get(:params, [])
     |> Enum.flat_map(fn
@@ -1931,8 +2337,10 @@ defmodule Muro.IR do
   # scrutinee was built at (`Bool2`). The closure image substitutes that
   # parameter so a match on the element is a data match. An argument
   # with no layout (`suc m`) stays opaque and does not refuse the
-  # application. The default image still drops the arguments. Applied
-  # spec aliases and beta-redexes reduce capture-avoidingly.
+  # application. The default image keeps those arguments only when one
+  # of them mentions a buffer (`Box (Buf U32)`). `List Nat` stays
+  # `{:data, "List"}`. Applied spec aliases and beta-redexes reduce
+  # capture-avoidingly.
   defp layout_of(st, {:app, _, _} = t) do
     {head, args} = app_spine(t, [])
 
@@ -1994,6 +2402,12 @@ defmodule Muro.IR do
     end
   end
 
+  defp layout_of(st, {:bufty, e}) do
+    with {:ok, ek} <- buf_elem_kind(st, e) do
+      {:ok, {:buf, ek}}
+    end
+  end
+
   defp layout_of(_st, {:word, _, _}), do: {:error, "c:unsupported"}
   defp layout_of(_st, t), do: head_refusal(t)
 
@@ -2035,6 +2449,29 @@ defmodule Muro.IR do
     end
   end
 
+  defp apply_data_args(st, {:data, name}, args) when is_binary(name) do
+    with {:ok, lays} <- arg_lays(st, args) do
+      if Enum.any?(lays, &Muro.IR.Check.contains_buf_lay?(&1, %{book: st.book})) do
+        {:ok, {:data, name, lays}}
+      else
+        {:ok, {:data, name}}
+      end
+    end
+  end
+
+  defp apply_data_args(st, {:data, name, prev}, args)
+       when is_binary(name) and is_list(prev) do
+    with {:ok, lays} <- arg_lays(st, args) do
+      all = prev ++ lays
+
+      if Enum.any?(all, &Muro.IR.Check.contains_buf_lay?(&1, %{book: st.book})) do
+        {:ok, {:data, name, all}}
+      else
+        {:ok, {:data, name}}
+      end
+    end
+  end
+
   defp apply_data_args(_st, lay, _args), do: {:ok, lay}
 
   defp arg_lays(st, args) do
@@ -2053,27 +2490,35 @@ defmodule Muro.IR do
 
   # Restrict spec alias unfolding to the exact non-F32 scalar and Vec F32
   # subset that gfold2 parameters use (while refusing F32-bearing aliases
-  # under refuse_f32: true), so unrelated data wrappers (Opt32, PolyId,
-  # etc.) stay opaque and in agreement across all backends.
+  # under refuse_f32: true) and to Buf-bearing spec aliases, so unrelated
+  # data wrappers (Opt32, PolyId, etc.) stay opaque and in agreement across
+  # all backends.
   defp layout_of_spec_expr(st, t) do
-    cond do
-      st.refuse_f32 and f32_dom?(st, t) ->
-        {:error, "c:machine"}
+    if st.refuse_f32 and f32_dom?(st, t) do
+      {:error, "c:machine"}
+    else
+      case buf_alias_layout(st, t, st.spec_env) do
+        {:ok, lay} ->
+          {:ok, lay}
 
-      map_size(st.gfold2) > 0 ->
-        case gfold2_alias_layout(t, st.book, st.all_specs, st.spec_env, st.closures) do
-          {:ok, lay} -> {:ok, lay}
-          :none -> {:ok, :opaque}
-        end
+        :none ->
+          cond do
+            map_size(st.gfold2) > 0 ->
+              case gfold2_alias_layout(t, st.book, st.all_specs, st.spec_env, st.closures) do
+                {:ok, lay} -> {:ok, lay}
+                :none -> {:ok, :opaque}
+              end
 
-      not st.refuse_f32 ->
-        case eval_scalar_alias_layout(t, st.all_specs, st.spec_env) do
-          {:ok, lay} -> {:ok, lay}
-          :none -> {:ok, :opaque}
-        end
+            not st.refuse_f32 ->
+              case eval_scalar_alias_layout(t, st.all_specs, st.spec_env) do
+                {:ok, lay} -> {:ok, lay}
+                :none -> {:ok, :opaque}
+              end
 
-      true ->
-        {:ok, :opaque}
+            true ->
+              {:ok, :opaque}
+          end
+      end
     end
   end
 
@@ -2701,6 +3146,11 @@ defmodule Muro.IR do
 
   defp normalize_tm({:letp, a, b, lay, e, body}),
     do: {:letp, a, b, lay, normalize_tm(e), normalize_tm(body)}
+
+  defp normalize_tm({:with_buf, elem, len, init, bname, bgrade, body})
+       when is_binary(bname) and bgrade in @live_grades do
+    {:with_buf, elem, normalize_tm(len), normalize_tm(init), bname, bgrade, normalize_tm(body)}
+  end
 
   defp normalize_tm({:match, s, arms}) when is_list(arms) do
     {:match, normalize_tm(s), Enum.map(arms, &normalize_arm/1)}

@@ -75,8 +75,11 @@ defmodule Muro.IR.Check do
     funs = Enum.map(funs, &IR.normalize_fun/1)
     closures? = Keyword.get(opts, :closures, closures_image?(funs))
 
+    {by_name, steps_by_name} = fun_maps(funs)
+
     ctx = %{
-      by_name: Map.new(funs, &{&1.name, &1}),
+      by_name: by_name,
+      steps_by_name: steps_by_name,
       book: Keyword.get(opts, :book),
       closures: closures?
     }
@@ -101,12 +104,25 @@ defmodule Muro.IR.Check do
   # name, the book, and whether the image is the closures image.
   def layout_ctx(funs, opts \\ []) when is_list(funs) do
     funs = Enum.map(funs, &IR.normalize_fun/1)
+    {by_name, steps_by_name} = fun_maps(funs)
 
     %{
-      by_name: Map.new(funs, &{&1.name, &1}),
+      by_name: by_name,
+      steps_by_name: steps_by_name,
       book: Keyword.get(opts, :book),
       closures: Keyword.get(opts, :closures, closures_image?(funs))
     }
+  end
+
+  # Keep source runs (`by_name`) and generated stream/fold steps
+  # (`steps_by_name`) separate so a source run named `step0` never
+  # shadows a generated `step0` fold step, while still falling back to
+  # any matching function in hand-built IR unit tests.
+  defp fun_maps(funs) do
+    all = Map.new(funs, &{&1.name, &1})
+    source = for f <- funs, not Map.get(f, :generated, false), into: %{}, do: {f.name, f}
+    generated = for f <- funs, Map.get(f, :generated, false), into: %{}, do: {f.name, f}
+    {Map.merge(all, source), Map.merge(all, generated)}
   end
 
   @doc false
@@ -120,6 +136,22 @@ defmodule Muro.IR.Check do
   @doc false
   # The grade a closure gets when it is the value of a let.
   def arg_grade_of(t), do: arg_grade(t)
+
+  @doc false
+  # True when `lay` is or transitively contains a `{:buf, _}` field.
+  def contains_buf_lay?(lay, ctx), do: contains_buf_lay?(lay, ctx, MapSet.new())
+
+  @doc false
+  # Result layout of constructor `cname` of `dname`. A polymorphic data
+  # type instantiated with a buffer keeps `{:data, name, arg_lays}`.
+  # Every other constructor stays `{:data, name}`.
+  def con_result_lay(book, dname, cname, arg_lays)
+      when is_binary(dname) and is_binary(cname) and is_list(arg_lays) do
+    case con_inst_layout(%{book: book}, dname, cname, arg_lays) do
+      {:data, _, _} = lay -> lay
+      :same -> {:data, dname}
+    end
+  end
 
   @doc false
   # `env` with the binders of `arm` added, as the arm body is checked.
@@ -175,6 +207,16 @@ defmodule Muro.IR.Check do
   defp has_closure_form?({:data, _, args}) when is_list(args), do: true
   defp has_closure_form?({:match, _, lay, arms}) when not is_list(lay) and is_list(arms), do: true
 
+  defp has_closure_form?({:let, _x, _lay, _g, val, body}),
+    do: has_closure_form?(val) or has_closure_form?(body)
+
+  defp has_closure_form?({:loop, caps, _o, _r, _acc, z, s, stop, body}) do
+    Enum.any?(caps, fn {_, _, _, tm} -> has_closure_form?(tm) end) or
+      has_closure_form?(z) or has_closure_form?(s) or
+      (match?({_, _}, stop) and has_closure_form?(elem(stop, 1))) or
+      has_closure_form?(body)
+  end
+
   defp has_closure_form?({:gfold2, _}), do: false
 
   defp has_closure_form?(t) when is_tuple(t),
@@ -206,6 +248,9 @@ defmodule Muro.IR.Check do
 
           n in Enum.take(names, i) ->
             ["#{fun.name}: duplicate parameter #{n}"]
+
+          g == :reuse and contains_buf_lay?(lay, ctx) ->
+            ["#{fun.name}: parameter #{n} has buffer layout with :reuse grade"]
 
           true ->
             []
@@ -448,13 +493,16 @@ defmodule Muro.IR.Check do
         erased_in_lay?(lay) ->
           ["#{fun.name}: let #{x} has erased layout"]
 
+        g == :reuse and contains_buf_lay?(lay, ctx) ->
+          ["#{fun.name}: let #{x} has buffer layout with :reuse grade"]
+
         true ->
           []
       end
 
     {vpaths, verr} = check_tm(val, env, fun, ctx)
     errors = errors ++ verr ++ layout_agree(fun, "let #{x}", infer(val, env, ctx), lay)
-    errors = errors ++ reuse_capture_errors(fun, "let #{x}", g, val, env, lay, ctx.book)
+    errors = errors ++ reuse_capture_errors(fun, "let #{x}", g, val, env, lay, ctx)
 
     env1 = Map.put(env, x, %{grade: g, lay: lay, arg_grade: arg_grade(val)})
     {bpaths, berr} = check_tm(body, env1, fun, ctx)
@@ -498,6 +546,9 @@ defmodule Muro.IR.Check do
 
         erased_in_lay?(lay) ->
           ["#{fun.name}: λ #{name} has erased layout"]
+
+        g == :reuse and contains_buf_lay?(lay, ctx) ->
+          ["#{fun.name}: λ #{name} has buffer layout with :reuse grade"]
 
         true ->
           []
@@ -581,7 +632,7 @@ defmodule Muro.IR.Check do
     {ps, es} = check_seq(tms, env, fun, ctx)
 
     step_err =
-      if Map.has_key?(ctx.by_name, step),
+      if Map.has_key?(ctx.steps_by_name, step),
         do: [],
         else: ["#{fun.name}: unknown stream step #{step}"]
 
@@ -593,7 +644,7 @@ defmodule Muro.IR.Check do
     {ps, es} = check_seq(tms, env, fun, ctx)
 
     step_err =
-      if Map.has_key?(ctx.by_name, step),
+      if Map.has_key?(ctx.steps_by_name, step),
         do: [],
         else: ["#{fun.name}: unknown fold step #{step}"]
 
@@ -611,8 +662,18 @@ defmodule Muro.IR.Check do
 
         cap_err =
           Enum.flat_map(caps, fn {n, lay, g, tm} ->
-            layout_agree(fun, "capture #{n}", infer(tm, env, ctx), lay) ++
-              reuse_capture_errors(fun, "capture #{n}", g, tm, env, lay, ctx.book)
+            tlay = infer(tm, env, ctx)
+
+            buf_err =
+              if contains_buf_lay?(lay, ctx) or contains_buf_lay?(tlay, ctx) do
+                ["#{fun.name}: capture #{n} contains a buffer"]
+              else
+                []
+              end
+
+            buf_err ++
+              layout_agree(fun, "capture #{n}", tlay, lay) ++
+              reuse_capture_errors(fun, "capture #{n}", g, tm, env, lay, ctx)
           end)
 
         benv = Map.new(binders, fn {n, lay, g} -> {n, %{grade: g, lay: lay}} end)
@@ -639,6 +700,92 @@ defmodule Muro.IR.Check do
 
   defp check_tm({:inout, name, args}, env, fun, ctx) when is_list(args),
     do: check_tm({:call, name, args}, env, fun, ctx)
+
+  defp check_tm({:with_buf, elem, len, init, bname, bgrade, body}, env, fun, ctx)
+       when is_binary(bname) do
+    head_err =
+      cond do
+        elem not in [:u8, :u32, :u64, :i64] ->
+          ["#{fun.name}: withBuf has invalid element layout #{inspect(elem)}"]
+
+        bgrade not in [:affine, :linear] ->
+          ["#{fun.name}: withBuf binder #{bname} has invalid grade #{inspect(bgrade)}"]
+
+        true ->
+          []
+      end
+
+    {lpaths, lerr} = check_seq([len, init], env, fun, ctx)
+
+    arg_err =
+      layout_agree(fun, "withBuf length", infer(len, env, ctx), :u64) ++
+        if(elem in [:u8, :u32, :u64, :i64],
+          do: layout_agree(fun, "withBuf init", infer(init, env, ctx), elem),
+          else: []
+        )
+
+    env1 = Map.put(env, bname, %{grade: bgrade, lay: {:buf, elem}})
+    {bpaths, berr} = check_tm(body, env1, fun, ctx)
+
+    gerr =
+      if bgrade in [:affine, :linear],
+        do: path_grade_errors(fun.name, bname, bgrade, bpaths),
+        else: []
+
+    ret_err = check_withbuf_ret(body, env1, fun, ctx)
+
+    {seq(lpaths, Enum.map(bpaths, &drop_binder(&1, bname))),
+     head_err ++ lerr ++ arg_err ++ berr ++ gerr ++ ret_err}
+  end
+
+  defp check_tm({:buf_len, b}, env, fun, ctx) do
+    {ps, es} = check_tm(b, env, fun, ctx)
+    {ps, es ++ expect_buf_err(fun, "bufLen", infer(b, env, ctx))}
+  end
+
+  defp check_tm({:buf_get, b, i}, env, fun, ctx) do
+    {ps, es} = check_seq([b, i], env, fun, ctx)
+
+    err =
+      expect_buf_err(fun, "bufGet", infer(b, env, ctx)) ++
+        layout_agree(fun, "bufGet index", infer(i, env, ctx), :u64)
+
+    {ps, es ++ err}
+  end
+
+  defp check_tm({:buf_set, b, i, v}, env, fun, ctx) do
+    {ps, es} = check_seq([b, i, v], env, fun, ctx)
+    blay = infer(b, env, ctx)
+
+    val_err =
+      case blay do
+        {:buf, ek} -> layout_agree(fun, "bufSet value", infer(v, env, ctx), ek)
+        _ -> []
+      end
+
+    err =
+      expect_buf_err(fun, "bufSet", blay) ++
+        layout_agree(fun, "bufSet index", infer(i, env, ctx), :u64) ++ val_err
+
+    {ps, es ++ err}
+  end
+
+  defp check_tm({:buf_swap, b, i, v}, env, fun, ctx) do
+    {ps, es} = check_seq([b, i, v], env, fun, ctx)
+    blay = infer(b, env, ctx)
+
+    val_err =
+      case blay do
+        {:buf, ek} -> layout_agree(fun, "bufSwap value", infer(v, env, ctx), ek)
+        _ -> []
+      end
+
+    err =
+      expect_buf_err(fun, "bufSwap", blay) ++
+        layout_agree(fun, "bufSwap index", infer(i, env, ctx), :u64) ++ val_err
+
+    {ps, es ++ err}
+  end
 
   defp check_tm({:gfold2, plan}, env, _fun, _ctx) do
     used = Muro.Emit.Gfold2.used_param_names(plan)
@@ -768,6 +915,12 @@ defmodule Muro.IR.Check do
           lays -> pad_lays(lays, names)
         end
 
+      {{:data, d, args}, _} when is_list(args) ->
+        case ctor_field_lays_at(ctx.book, d, tag, args) do
+          :unknown -> Enum.map(names, fn _ -> :unknown end)
+          lays -> pad_lays(lays, names)
+        end
+
       _ ->
         Enum.map(names, fn _ -> :unknown end)
     end
@@ -814,6 +967,9 @@ defmodule Muro.IR.Check do
           gs -> {:ok, gs}
         end
 
+      {{:data, d, args}, _} when is_list(args) ->
+        arm_field_grades(scrut, {:data, d}, tag, [], env, ctx)
+
       _ ->
         :unknown
     end
@@ -840,6 +996,9 @@ defmodule Muro.IR.Check do
       lays -> length(lays)
     end
   end
+
+  defp known_field_count({:data, d, args}, tag, ctx) when is_list(args),
+    do: known_field_count({:data, d}, tag, ctx)
 
   defp known_field_count(_lay, _tag, _ctx), do: nil
 
@@ -889,6 +1048,9 @@ defmodule Muro.IR.Check do
     end
   end
 
+  defp expected_tags({:data, name, args}, book) when is_list(args),
+    do: expected_tags({:data, name}, book)
+
   defp expected_tags(_, _), do: nil
 
   defp appv_errors(fun, f, a, env, ctx) do
@@ -906,10 +1068,10 @@ defmodule Muro.IR.Check do
     caps =
       case {appv_arg_grade(f, env), flay} do
         {:reuse, {:fn, param_lay, _}} ->
-          reuse_capture_errors(fun, "application argument", :reuse, a, env, param_lay, ctx.book)
+          reuse_capture_errors(fun, "application argument", :reuse, a, env, param_lay, ctx)
 
         {:reuse, _} ->
-          reuse_capture_errors(fun, "application argument", :reuse, a, env, :unknown, ctx.book)
+          reuse_capture_errors(fun, "application argument", :reuse, a, env, :unknown, ctx)
 
         _ ->
           []
@@ -936,7 +1098,7 @@ defmodule Muro.IR.Check do
   # generated step. A non-Data capture that mentions a linear or affine
   # variable would be copied, as in a `:reuse` call argument.
   defp cap_errors(fun, caps, step, env, ctx) do
-    case Map.fetch(ctx.by_name, step) do
+    case Map.fetch(ctx.steps_by_name, step) do
       :error ->
         []
 
@@ -944,15 +1106,26 @@ defmodule Muro.IR.Check do
         caps
         |> Enum.zip(callee.params)
         |> Enum.flat_map(fn {{_n, tm}, p} ->
-          reuse_capture_errors(
-            fun,
-            "capture #{IR.param_name(p)}",
-            IR.param_grade(p),
-            tm,
-            env,
-            IR.param_lay(p),
-            ctx.book
-          )
+          play = IR.param_lay(p)
+          tlay = infer(tm, env, ctx)
+
+          buf_err =
+            if contains_buf_lay?(play, ctx) or contains_buf_lay?(tlay, ctx) do
+              ["#{fun.name}: capture #{IR.param_name(p)} contains a buffer"]
+            else
+              []
+            end
+
+          buf_err ++
+            reuse_capture_errors(
+              fun,
+              "capture #{IR.param_name(p)}",
+              IR.param_grade(p),
+              tm,
+              env,
+              play,
+              ctx
+            )
         end)
     end
   end
@@ -992,7 +1165,7 @@ defmodule Muro.IR.Check do
           arg,
           env,
           IR.param_lay(p),
-          ctx.book
+          ctx
         )
       end)
 
@@ -1070,6 +1243,113 @@ defmodule Muro.IR.Check do
     end)
   end
 
+  @doc false
+  # Live field layouts of `cname`, with the data parameters instantiated
+  # at `args`. Erased fields are skipped. `:unknown` when `book` has no
+  # such constructor. The C emitter uses this to see a `Buf` that a
+  # polymorphic field was instantiated at.
+  def ctor_field_lays_at(book, dname, cname, args) when is_list(book) and is_list(args) do
+    with d when d != nil <- find_data(book, dname),
+         ctor when ctor != nil <- Enum.find(d.ctors, &(&1.name == cname)) do
+      shadow = data_param_names(d)
+
+      env =
+        d
+        |> Map.get(:params, [])
+        |> Enum.zip(args)
+        |> Enum.reduce(%{}, fn
+          {{_q, x, _a}, arg}, acc when is_binary(x) and x != "_" -> Map.put(acc, x, arg)
+          _, acc -> acc
+        end)
+
+      inst_field_lays(book, ctor.type, env, shadow)
+    else
+      _ -> :unknown
+    end
+  end
+
+  def ctor_field_lays_at(_book, _d, _c, _args), do: :unknown
+
+  defp inst_field_lays(book, {:pi, q, a, x, b}, env, shadow) do
+    next_env = if is_binary(x) and x != "_", do: Map.delete(env, x), else: env
+    next_shadow = if is_binary(x) and x != "_", do: MapSet.put(shadow, x), else: shadow
+
+    if Muro.Grade.kernel_qty(q) == :erased do
+      inst_field_lays(book, b, next_env, next_shadow)
+    else
+      [lay_at(book, a, env, shadow) | inst_field_lays(book, b, next_env, next_shadow)]
+    end
+  end
+
+  defp inst_field_lays(_book, _ty, _env, _shadow), do: []
+
+  defp lay_at(_book, {:var, x}, env, _shadow) when is_map_key(env, x), do: Map.fetch!(env, x)
+  defp lay_at(_book, {:def, x}, env, _shadow) when is_map_key(env, x), do: Map.fetch!(env, x)
+  defp lay_at(book, {:ann, t, _}, env, shadow), do: lay_at(book, t, env, shadow)
+  defp lay_at(book, {:rwt, _, _, _, t}, env, shadow), do: lay_at(book, t, env, shadow)
+  defp lay_at(book, {:rwt, _, _, t}, env, shadow), do: lay_at(book, t, env, shadow)
+
+  defp lay_at(book, {:prod, a, b}, env, shadow),
+    do: {:pair, lay_at(book, a, env, shadow), lay_at(book, b, env, shadow)}
+
+  defp lay_at(book, {:word, :opt, [a]}, env, shadow), do: {:opt, lay_at(book, a, env, shadow)}
+
+  defp lay_at(book, {:stream, a}, env, shadow), do: {:stream, lay_at(book, a, env, shadow)}
+
+  defp lay_at(book, {:nu, x, {:prod, a, {:var, x}}}, env, shadow) do
+    next_env = if is_binary(x) and x != "_", do: Map.delete(env, x), else: env
+    next_shadow = if is_binary(x) and x != "_", do: MapSet.put(shadow, x), else: shadow
+    {:stream, lay_at(book, a, next_env, next_shadow)}
+  end
+
+  defp lay_at(book, {:app, _, _} = t, env, shadow) do
+    {head, args} = unapp_named(t, [])
+    arg_lays = Enum.map(args, &lay_at(book, &1, env, shadow))
+
+    case head do
+      {tag, name}
+      when tag in [:var, :def] and is_binary(name) and is_map_key(env, name) and args == [] ->
+        Map.fetch!(env, name)
+
+      {tag, name} when tag in [:var, :def] and is_binary(name) ->
+        shadowed? = tag == :var and MapSet.member?(shadow, name)
+
+        case if(shadowed?, do: nil, else: find_data(book, name)) do
+          nil ->
+            case IR.buf_alias_layout_in(book, t, lay_spec_env(env, shadow)) do
+              {:ok, lay} -> lay
+              :none -> type_lay(book, t, shadow)
+            end
+
+          _ ->
+            if Enum.any?(arg_lays, &contains_buf_lay?(&1, %{book: book})) do
+              {:data, name, arg_lays}
+            else
+              :unknown
+            end
+        end
+
+      _ ->
+        case IR.buf_alias_layout_in(book, t, lay_spec_env(env, shadow)) do
+          {:ok, lay} -> lay
+          :none -> :unknown
+        end
+    end
+  end
+
+  defp lay_at(book, t, _env, shadow), do: type_lay(book, t, shadow)
+
+  defp lay_spec_env(env), do: lay_spec_env(env, MapSet.new())
+
+  defp lay_spec_env(env, shadow) do
+    base = bound_spec_env(shadow)
+
+    Enum.reduce(env, base, fn
+      {k, :data_param}, acc -> Map.put(acc, k, :opaque)
+      {k, v}, acc -> Map.put(acc, k, {:lay, v})
+    end)
+  end
+
   defp ctor_field_grades(book, dname, cname) do
     case ctor_field_info(book, dname, cname) do
       :unknown -> :unknown
@@ -1118,38 +1398,93 @@ defmodule Muro.IR.Check do
   defp type_lay(book, {:prod, a, b}, bound),
     do: {:pair, type_lay(book, a, bound), type_lay(book, b, bound)}
 
+  defp type_lay(book, {:stream, a}, bound), do: {:stream, type_lay(book, a, bound)}
+
+  defp type_lay(book, {:nu, x, {:prod, a, {:var, x}}}, bound) do
+    next_bound = if is_binary(x) and x != "_", do: MapSet.put(bound, x), else: bound
+    {:stream, type_lay(book, a, next_bound)}
+  end
+
+  defp type_lay(book, {:bufty, e}, bound) do
+    case IR.buf_alias_layout_in(book, {:bufty, e}, bound_spec_env(bound)) do
+      {:ok, lay} -> lay
+      :none -> buf_elem_type_lay(book, e, bound)
+    end
+  end
+
   defp type_lay(book, {:ann, e, _}, bound), do: type_lay(book, e, bound)
   defp type_lay(book, {:rwt, _, _, _, t}, bound), do: type_lay(book, t, bound)
   defp type_lay(book, {:rwt, _, _, t}, bound), do: type_lay(book, t, bound)
   defp type_lay(_book, {:data, name}, _bound), do: {:data, name}
 
   defp type_lay(book, {:app, _, _} = app, bound) do
-    case app_head(app) do
+    {head, args} = unapp_named(app, [])
+
+    case head do
       {:var, name} when is_binary(name) ->
-        if MapSet.member?(bound, name), do: :unknown, else: data_name_lay(book, name)
+        if MapSet.member?(bound, name) do
+          :unknown
+        else
+          app_type_lay(book, app, name, args, bound)
+        end
 
       {:def, name} when is_binary(name) ->
-        data_name_lay(book, name)
+        app_type_lay(book, app, name, args, bound)
 
       _ ->
-        :unknown
+        case IR.buf_alias_layout_in(book, app, bound_spec_env(bound)) do
+          {:ok, lay} -> lay
+          :none -> :unknown
+        end
     end
   end
 
   defp type_lay(book, {:var, name}, bound) when is_binary(name) do
-    if MapSet.member?(bound, name), do: :unknown, else: data_name_lay(book, name)
+    if MapSet.member?(bound, name) do
+      :unknown
+    else
+      data_or_buf_lay(book, {:var, name}, name, bound)
+    end
   end
 
-  defp type_lay(book, {:def, name}, _bound) when is_binary(name), do: data_name_lay(book, name)
+  defp type_lay(book, {:def, name}, bound) when is_binary(name),
+    do: data_or_buf_lay(book, {:def, name}, name, bound)
+
   defp type_lay(book, {:const, name}, _bound), do: data_name_lay(book, name)
   defp type_lay(book, name, _bound) when is_binary(name), do: data_name_lay(book, name)
   defp type_lay(_, _, _), do: :unknown
 
-  defp app_head({:app, f, _}), do: app_head(f)
-  defp app_head({:ann, e, _}), do: app_head(e)
-  defp app_head({:rwt, _, _, _, t}), do: app_head(t)
-  defp app_head({:rwt, _, _, t}), do: app_head(t)
-  defp app_head(head), do: head
+  defp app_type_lay(book, app, name, args, bound) do
+    case find_data(book, name) do
+      nil ->
+        case IR.buf_alias_layout_in(book, app, bound_spec_env(bound)) do
+          {:ok, lay} -> lay
+          :none -> :unknown
+        end
+
+      _ ->
+        arg_lays = Enum.map(args, &type_lay(book, &1, bound))
+
+        if Enum.any?(arg_lays, &contains_buf_lay?(&1, %{book: book})) do
+          {:data, name, arg_lays}
+        else
+          {:data, name}
+        end
+    end
+  end
+
+  defp data_or_buf_lay(book, term, name, bound) do
+    case find_data(book, name) do
+      nil ->
+        case IR.buf_alias_layout_in(book, term, bound_spec_env(bound)) do
+          {:ok, lay} -> lay
+          :none -> :unknown
+        end
+
+      _ ->
+        {:data, name}
+    end
+  end
 
   defp data_name_lay(book, name) do
     case find_data(book, name) do
@@ -1157,6 +1492,34 @@ defmodule Muro.IR.Check do
       _ -> {:data, name}
     end
   end
+
+  defp bound_spec_env(bound), do: Map.new(bound, &{&1, :opaque})
+
+  defp buf_elem_type_lay(_book, :i64, _seen), do: {:buf, :i64}
+
+  defp buf_elem_type_lay(_book, {:word, {:ty, k}, []}, _seen) when k in [:u8, :u32, :u64, :i64],
+    do: {:buf, k}
+
+  defp buf_elem_type_lay(book, {:ann, t, _}, seen), do: buf_elem_type_lay(book, t, seen)
+
+  defp buf_elem_type_lay(book, {tag, name}, seen) when tag in [:var, :def] and is_binary(name) do
+    if tag == :var and MapSet.member?(seen, name) do
+      :unknown
+    else
+      case find_spec_def(book, name) do
+        %{body: body} -> buf_elem_type_lay(book, body, MapSet.put(seen, name))
+        _ -> :unknown
+      end
+    end
+  end
+
+  defp buf_elem_type_lay(_book, _, _seen), do: :unknown
+
+  defp expect_buf_err(_fun, _where, lay) when lay in [:unknown, :opaque], do: []
+  defp expect_buf_err(_fun, _where, {:buf, k}) when k in [:u8, :u32, :u64, :i64], do: []
+
+  defp expect_buf_err(fun, where, got),
+    do: ["#{fun.name}: #{where} expects a buffer layout, got #{inspect(got)}"]
 
   defp find_data(nil, _name), do: nil
 
@@ -1271,10 +1634,10 @@ defmodule Muro.IR.Check do
   defp ast_named_is_data?(book, name, args, bound, seen) do
     case find_data(book, name) do
       nil ->
-        if args == [] and not MapSet.member?(seen, name) do
+        if args == [] and not MapSet.member?(seen, {:alias, name}) do
           case find_spec_def(book, name) do
             %{body: body} when body != nil ->
-              ast_is_data?(book, body, MapSet.new(), MapSet.put(seen, name))
+              ast_is_data?(book, body, MapSet.new(), MapSet.put(seen, {:alias, name}))
 
             _ ->
               false
@@ -1289,7 +1652,8 @@ defmodule Muro.IR.Check do
         length(args) >= np and
           args
           |> Enum.take(np)
-          |> Enum.all?(&ast_is_data?(book, &1, bound, seen))
+          |> Enum.all?(&ast_is_data?(book, &1, bound, seen)) and
+          data_decl_is_data?(name, nil, %{book: book}, seen)
     end
   end
 
@@ -1307,7 +1671,8 @@ defmodule Muro.IR.Check do
        when got in [:unknown, :opaque] or expect in [:unknown, :opaque] or got == expect,
        do: true
 
-  # The default image stores a datatype as `{:data, name}`. The closures
+  # The default image stores a datatype as `{:data, name}`, and as
+  # `{:data, name, args}` when an argument mentions a buffer. The closures
   # image may add argument layouts. The name is the same layout.
   defp layouts_agree?({:data, n}, {:data, n, _}), do: true
   defp layouts_agree?({:data, n, _}, {:data, n}), do: true
@@ -1344,6 +1709,10 @@ defmodule Muro.IR.Check do
   defp infer({:str, _}, _env, _ctx), do: :string
   defp infer({:pair, a, b}, env, ctx), do: {:pair, infer(a, env, ctx), infer(b, env, ctx)}
   defp infer({:call, name, _}, _env, ctx), do: call_ret(ctx, name)
+
+  defp infer({:con, d, c, args}, env, ctx) when is_list(args),
+    do: con_result_lay(ctx.book, d, c, Enum.map(args, &infer(&1, env, ctx)))
+
   defp infer({:con, d, _, _}, _env, _ctx), do: {:data, d}
   # `{:wrd, k, op, args}` carries the word kind, not the result. The
   # result follows `Muro.IR`'s word images: checked arithmetic and
@@ -1402,16 +1771,43 @@ defmodule Muro.IR.Check do
   defp infer({:data, name, _}, _env, _ctx), do: {:data, name}
 
   defp infer({:match, s, arms}, env, ctx) when is_list(arms) and arms != [] do
-    infer_arm(hd(arms), infer(s, env, ctx), env, ctx)
+    scrut_lay = infer(s, env, ctx)
+    arms |> Enum.map(&infer_arm(&1, scrut_lay, env, ctx)) |> join_lays()
   end
 
-  defp infer({:match, s, _lay, arms}, env, ctx) when is_list(arms) and arms != [] do
-    infer_arm(hd(arms), infer(s, env, ctx), env, ctx)
+  defp infer({:match, s, lay, arms}, env, ctx) when is_list(arms) and arms != [] do
+    scrut_lay = join_lay(infer(s, env, ctx), lay)
+    arms |> Enum.map(&infer_arm(&1, scrut_lay, env, ctx)) |> join_lays()
   end
 
-  defp infer({:bfold, _, _, z, _}, env, ctx), do: infer(z, env, ctx)
+  defp infer({:bfold, step, _, z, _}, env, ctx),
+    do: join_lay(step_ret(ctx, step), infer(z, env, ctx))
+
   defp infer({:loop, _, _, _, {_, lay, _}, _, _, _, _}, _env, _ctx), do: lay
   defp infer({:inout, name, _}, _env, ctx), do: call_ret(ctx, name)
+
+  defp infer({:with_buf, elem, _len, _init, bname, bgrade, body}, env, ctx)
+       when is_binary(bname) do
+    infer(body, Map.put(env, bname, %{grade: bgrade, lay: {:buf, elem}}), ctx)
+  end
+
+  defp infer({:buf_len, b}, env, ctx), do: {:pair, :u64, infer(b, env, ctx)}
+
+  defp infer({:buf_get, b, _i}, env, ctx) do
+    case infer(b, env, ctx) do
+      {:buf, ek} -> {:pair, {:opt, ek}, {:buf, ek}}
+      _ -> {:pair, {:opt, :unknown}, :unknown}
+    end
+  end
+
+  defp infer({:buf_set, b, _i, _v}, env, ctx), do: infer(b, env, ctx)
+
+  defp infer({:buf_swap, b, _i, _v}, env, ctx) do
+    case infer(b, env, ctx) do
+      {:buf, ek} -> {:pair, {:opt, ek}, {:buf, ek}}
+      _ -> {:pair, {:opt, :unknown}, :unknown}
+    end
+  end
 
   defp infer({:gfold2, plan}, _env, ctx) do
     elem = Map.get(plan, :elem, :f32)
@@ -1419,6 +1815,93 @@ defmodule Muro.IR.Check do
   end
 
   defp infer(_, _, _), do: :unknown
+
+  defp con_inst_layout(ctx, dname, cname, lays) do
+    book = Map.get(ctx, :book)
+
+    with true <- Enum.any?(lays, &contains_buf_lay?(&1, ctx)),
+         true <- is_list(book),
+         d when d != nil <- find_data(book, dname),
+         params when params != [] <- Map.get(d, :params, []),
+         ctor when ctor != nil <- Enum.find(d.ctors, &(&1.name == cname)) do
+      full = inst_type_args(params, ctor.type, lays)
+
+      if Enum.any?(full, &contains_buf_lay?(&1, ctx)) do
+        {:data, dname, full}
+      else
+        :same
+      end
+    else
+      _ -> :same
+    end
+  end
+
+  defp inst_type_args(params, ctor_ty, lays) do
+    tparams = MapSet.new(type_param_names(params))
+
+    subst =
+      ctor_ty
+      |> live_pi_types()
+      |> Enum.zip(lays)
+      |> Enum.reduce(%{}, fn {ast, lay}, acc -> unify_lay(ast, lay, tparams, acc) end)
+
+    Enum.map(params, fn
+      {_q, x, a} when is_binary(x) ->
+        if type_sort?(a), do: Map.get(subst, x, :opaque), else: :opaque
+
+      _ ->
+        :opaque
+    end)
+  end
+
+  defp type_param_names(params) do
+    Enum.flat_map(params, fn
+      {_q, x, a} when is_binary(x) -> if type_sort?(a), do: [x], else: []
+      _ -> []
+    end)
+  end
+
+  defp type_sort?(:typ), do: true
+  defp type_sort?({:ann, t, _}), do: type_sort?(t)
+  defp type_sort?(_), do: false
+
+  defp live_pi_types({:pi, q, a, _x, b}) do
+    if Muro.Grade.kernel_qty(q) == :erased do
+      live_pi_types(b)
+    else
+      [a | live_pi_types(b)]
+    end
+  end
+
+  defp live_pi_types(_), do: []
+
+  defp unify_lay({:var, x}, lay, tparams, acc) do
+    if MapSet.member?(tparams, x) and lay not in [:opaque, :unknown, nil],
+      do: Map.put_new(acc, x, lay),
+      else: acc
+  end
+
+  defp unify_lay({:def, x}, lay, tparams, acc), do: unify_lay({:var, x}, lay, tparams, acc)
+  defp unify_lay({:ann, t, _}, lay, tparams, acc), do: unify_lay(t, lay, tparams, acc)
+
+  defp unify_lay({:prod, a, b}, {:pair, la, lb}, tparams, acc) do
+    acc = unify_lay(a, la, tparams, acc)
+    unify_lay(b, lb, tparams, acc)
+  end
+
+  defp unify_lay({:word, :opt, [a]}, {:opt, la}, tparams, acc),
+    do: unify_lay(a, la, tparams, acc)
+
+  defp unify_lay({:app, _, _} = t, {:data, _name, arg_lays}, tparams, acc)
+       when is_list(arg_lays) do
+    {_head, args} = unapp_named(t, [])
+
+    args
+    |> Enum.zip(arg_lays)
+    |> Enum.reduce(acc, fn {a, l}, acc -> unify_lay(a, l, tparams, acc) end)
+  end
+
+  defp unify_lay(_ast, _lay, _tparams, acc), do: acc
 
   defp infer_arm({:arm, tag, names, tm}, scrut_lay, env, ctx) do
     lays = arm_field_lays(scrut_lay, tag, names, ctx)
@@ -1432,8 +1915,125 @@ defmodule Muro.IR.Check do
     infer(tm, env1, ctx)
   end
 
+  defp check_withbuf_ret(tm, env, fun, ctx), do: check_withbuf_ret(tm, env, fun, ctx, true)
+
+  defp check_withbuf_ret({:let, x, lay, _g, _v, b}, env, fun, ctx, top?) when is_binary(x) do
+    check_withbuf_ret(b, Map.put(env, x, %{grade: :reuse, lay: lay}), fun, ctx, top?)
+  end
+
+  defp check_withbuf_ret({:letp, a, b, e, body}, env, fun, ctx, top?) do
+    {alay, blay} =
+      case infer(e, env, ctx) do
+        {:pair, x, y} -> {x, y}
+        _ -> {:unknown, :unknown}
+      end
+
+    env1 =
+      env
+      |> Map.put(a, %{grade: :reuse, lay: alay})
+      |> Map.put(b, %{grade: :reuse, lay: blay})
+
+    check_withbuf_ret(body, env1, fun, ctx, top?)
+  end
+
+  defp check_withbuf_ret({:match, s, arms}, env, fun, ctx, top?)
+       when is_list(arms) and arms != [] do
+    check_withbuf_arms(arms, infer(s, env, ctx), env, fun, ctx, top?)
+  end
+
+  defp check_withbuf_ret({:match, s, lay, arms}, env, fun, ctx, top?)
+       when is_list(arms) and arms != [] do
+    check_withbuf_arms(arms, join_lay(infer(s, env, ctx), lay), env, fun, ctx, top?)
+  end
+
+  defp check_withbuf_ret({:with_buf, elem, _len, _init, bname, bgrade, body}, env, fun, ctx, top?)
+       when is_binary(bname) do
+    check_withbuf_ret(
+      body,
+      Map.put(env, bname, %{grade: bgrade, lay: {:buf, elem}}),
+      fun,
+      ctx,
+      top?
+    )
+  end
+
+  defp check_withbuf_ret({:wrd, _, :none, _}, _env, _fun, _ctx, _top?), do: []
+
+  defp check_withbuf_ret({:pair, a, b}, env, fun, ctx, _top?) do
+    check_withbuf_ret(a, env, fun, ctx, false) ++ check_withbuf_ret(b, env, fun, ctx, false)
+  end
+
+  defp check_withbuf_ret({:wrd, _, :some, [x]}, env, fun, ctx, _top?) do
+    check_withbuf_ret(x, env, fun, ctx, false)
+  end
+
+  defp check_withbuf_ret(tm, env, fun, ctx, top?) do
+    ret_lay = infer(tm, env, ctx)
+
+    cond do
+      contains_buf_lay?(ret_lay, ctx) ->
+        ["#{fun.name}: withBuf result contains a buffer"]
+
+      ret_lay == :unknown ->
+        []
+
+      ret_lay == :opaque and top? ->
+        []
+
+      not data_lay?(ret_lay, ctx) ->
+        ["#{fun.name}: withBuf result layout #{inspect(ret_lay)} is not Data"]
+
+      true ->
+        []
+    end
+  end
+
+  defp check_withbuf_arms(arms, scrut_lay, env, fun, ctx, top?) do
+    Enum.flat_map(arms, fn {:arm, tag, names, tm} ->
+      lays = arm_field_lays(scrut_lay, tag, names, ctx)
+
+      env1 =
+        Enum.zip(names, lays)
+        |> Enum.reduce(env, fn {n, lay}, env ->
+          Map.put(env, n, %{grade: :reuse, lay: lay})
+        end)
+
+      check_withbuf_ret(tm, env1, fun, ctx, top?)
+    end)
+  end
+
+  defp join_lays([]), do: :unknown
+  defp join_lays(lays), do: Enum.reduce(lays, &join_lay/2)
+
+  defp join_lay(:unknown, b), do: b
+  defp join_lay(a, :unknown), do: a
+  defp join_lay(:opaque, b), do: b
+  defp join_lay(a, :opaque), do: a
+  defp join_lay({:opt, a}, {:opt, b}), do: {:opt, join_lay(a, b)}
+
+  defp join_lay({:pair, a1, b1}, {:pair, a2, b2}),
+    do: {:pair, join_lay(a1, a2), join_lay(b1, b2)}
+
+  defp join_lay({:stream, a}, {:stream, b}), do: {:stream, join_lay(a, b)}
+  defp join_lay({:fn, a1, b1}, {:fn, a2, b2}), do: {:fn, join_lay(a1, a2), join_lay(b1, b2)}
+  defp join_lay({:data, n}, {:data, n, args}) when is_list(args), do: {:data, n, args}
+  defp join_lay({:data, n, args}, {:data, n}) when is_list(args), do: {:data, n, args}
+
+  defp join_lay({:data, n, as}, {:data, n, bs})
+       when is_list(as) and is_list(bs) and length(as) == length(bs),
+       do: {:data, n, Enum.zip_with(as, bs, &join_lay/2)}
+
+  defp join_lay(a, _b), do: a
+
   defp call_ret(ctx, name) do
     case Map.fetch(ctx.by_name, name) do
+      {:ok, fun} -> fun.ret
+      :error -> :unknown
+    end
+  end
+
+  defp step_ret(ctx, name) do
+    case Map.fetch(ctx.steps_by_name, name) do
       {:ok, fun} -> fun.ret
       :error -> :unknown
     end
@@ -1481,10 +2081,10 @@ defmodule Muro.IR.Check do
   # A + position whose type is Data copies by value, so an affine or
   # linear variable may be moved there once (as in `Muro.Check.reuse_arg_uses/4`).
   # A function (or other non-Data) type would scale those uses to ω.
-  defp reuse_capture_errors(_fun, _where, g, _tm, _env, _lay, _book) when g != :reuse, do: []
+  defp reuse_capture_errors(_fun, _where, g, _tm, _env, _lay, _ctx) when g != :reuse, do: []
 
-  defp reuse_capture_errors(fun, where, :reuse, tm, env, lay, book) do
-    reuse_capture_errors_data(fun, where, :reuse, tm, env, data_lay?(lay, book))
+  defp reuse_capture_errors(fun, where, :reuse, tm, env, lay, ctx) do
+    reuse_capture_errors_data(fun, where, :reuse, tm, env, data_lay?(lay, ctx))
   end
 
   defp reuse_capture_errors_data(_fun, _where, g, _tm, _env, _data?) when g != :reuse, do: []
@@ -1503,40 +2103,344 @@ defmodule Muro.IR.Check do
   end
 
   # `Muro.Check.is_data/3`: a + argument of a Data type copies by value.
-  # `Atom` is not `Data`. A parameterized `{:data, name, args}` layout is
-  # `Data` only when its `length(d.params)` parameter arguments are `Data`.
-  defp data_lay?(:nat, _book), do: true
-  defp data_lay?(:unit, _book), do: true
-  defp data_lay?(:string, _book), do: true
-  defp data_lay?(:slice, _book), do: true
-  defp data_lay?(:u8, _book), do: true
-  defp data_lay?(:u32, _book), do: true
-  defp data_lay?(:u64, _book), do: true
-  defp data_lay?(:i64, _book), do: true
-  defp data_lay?(:wbool, _book), do: true
-  defp data_lay?(:f32, _book), do: true
-  defp data_lay?({:data, "Atom"}, _book), do: false
-  defp data_lay?({:data, "Atom", _}, _book), do: false
-  defp data_lay?({:data, _}, _book), do: true
+  # `Atom` is not `Data`. When a book is given, declared data types are
+  # checked across all live constructor fields so wrappers around Stream,
+  # Buf, Atom, or closures are not treated as copyable Data, and a
+  # parameterized `{:data, name, args}` layout is `Data` only when its
+  # `length(d.params)` parameter arguments are `Data`.
+  defp data_lay?(lay, ctx), do: data_lay?(lay, ctx, MapSet.new())
 
-  defp data_lay?({:data, name, args}, book) when is_list(args) do
-    case find_data(book, name) do
+  defp data_lay?(:nat, _ctx, _seen), do: true
+  defp data_lay?(:unit, _ctx, _seen), do: true
+  defp data_lay?(:string, _ctx, _seen), do: true
+  defp data_lay?(:slice, _ctx, _seen), do: true
+  defp data_lay?(:u8, _ctx, _seen), do: true
+  defp data_lay?(:u32, _ctx, _seen), do: true
+  defp data_lay?(:u64, _ctx, _seen), do: true
+  defp data_lay?(:i64, _ctx, _seen), do: true
+  defp data_lay?(:wbool, _ctx, _seen), do: true
+  defp data_lay?(:f32, _ctx, _seen), do: true
+  defp data_lay?({:buf, _}, _ctx, _seen), do: false
+  defp data_lay?({:data, "Atom"}, _ctx, _seen), do: false
+  defp data_lay?({:data, "Atom", _}, _ctx, _seen), do: false
+
+  defp data_lay?({:data, name}, ctx, seen) do
+    data_decl_is_data?(name, nil, ctx, seen)
+  end
+
+  defp data_lay?({:data, name, args}, ctx, seen) when is_list(args) do
+    case find_data(ctx.book, name) do
       nil ->
-        book == nil and Enum.all?(args, &data_lay?(&1, nil))
+        ctx.book == nil and Enum.all?(args, &data_lay?(&1, ctx, seen))
 
       d ->
         np = length(Map.get(d, :params, []))
 
-        length(args) >= np and
-          args
-          |> Enum.take(np)
-          |> Enum.all?(&data_lay?(&1, book))
+        if length(args) >= np do
+          param_args = Enum.take(args, np)
+
+          Enum.all?(param_args, &data_lay?(&1, ctx, seen)) and
+            data_decl_is_data?(name, param_args, ctx, seen)
+        else
+          false
+        end
     end
   end
 
-  defp data_lay?({:opt, a}, book), do: data_lay?(a, book)
-  defp data_lay?({:pair, a, b}, book), do: data_lay?(a, book) and data_lay?(b, book)
-  defp data_lay?(_, _book), do: false
+  defp data_lay?({:opt, a}, ctx, seen), do: data_lay?(a, ctx, seen)
+
+  defp data_lay?({:pair, a, b}, ctx, seen),
+    do: data_lay?(a, ctx, seen) and data_lay?(b, ctx, seen)
+
+  defp data_lay?(_, _ctx, _seen), do: false
+
+  defp data_decl_is_data?("Atom", _args, _ctx, _seen), do: false
+  defp data_decl_is_data?(_name, _args, %{book: nil}, _seen), do: true
+
+  defp data_decl_is_data?(name, args, ctx, seen) do
+    if MapSet.member?(seen, name) do
+      true
+    else
+      case find_data(ctx.book, name) do
+        nil ->
+          true
+
+        d ->
+          pnames = Enum.map(Map.get(d, :params, []), fn {_q, x, _a} -> x end)
+
+          p_env =
+            if is_list(args) do
+              Enum.zip(pnames, args) |> Map.new()
+            else
+              Map.new(pnames, &{&1, :data_param})
+            end
+
+          seen1 = MapSet.put(seen, name)
+          Enum.all?(d.ctors, &ctor_fields_data?(&1.type, p_env, ctx, seen1))
+      end
+    end
+  end
+
+  defp ctor_fields_data?({:pi, q, a, _x, b}, p_env, ctx, seen) do
+    case Muro.Grade.kernel_qty(q) do
+      :erased ->
+        ctor_fields_data?(b, p_env, ctx, seen)
+
+      :reuse ->
+        named_ty_is_copy?(a, p_env, ctx, seen) and ctor_fields_data?(b, p_env, ctx, seen)
+
+      _ ->
+        named_ty_is_data?(a, p_env, ctx, seen) and ctor_fields_data?(b, p_env, ctx, seen)
+    end
+  end
+
+  defp ctor_fields_data?(_ret, _p_env, _ctx, _seen), do: true
+
+  defp named_ty_is_copy?({:pi, _, _, _, _}, _p_env, _ctx, _seen), do: true
+
+  defp named_ty_is_copy?({:prod, a, b}, p_env, ctx, seen),
+    do: named_ty_is_copy?(a, p_env, ctx, seen) and named_ty_is_copy?(b, p_env, ctx, seen)
+
+  defp named_ty_is_copy?({:ann, t, _}, p_env, ctx, seen),
+    do: named_ty_is_copy?(t, p_env, ctx, seen)
+
+  defp named_ty_is_copy?({:rwt, _, _, _, t}, p_env, ctx, seen),
+    do: named_ty_is_copy?(t, p_env, ctx, seen)
+
+  defp named_ty_is_copy?({:rwt, _, _, t}, p_env, ctx, seen),
+    do: named_ty_is_copy?(t, p_env, ctx, seen)
+
+  defp named_ty_is_copy?({tag, name} = t, p_env, ctx, seen)
+       when tag in [:var, :def] and is_binary(name) do
+    cond do
+      Map.has_key?(p_env, name) ->
+        named_ty_is_data?(t, p_env, ctx, seen)
+
+      find_data(ctx.book, name) != nil ->
+        named_ty_is_data?(t, p_env, ctx, seen)
+
+      true ->
+        case find_spec_def(ctx.book, name) do
+          %{body: body} when body != nil ->
+            if MapSet.member?(seen, {:alias, name}) do
+              false
+            else
+              named_ty_is_copy?(body, %{}, ctx, MapSet.put(seen, {:alias, name}))
+            end
+
+          _ ->
+            false
+        end
+    end
+  end
+
+  defp named_ty_is_copy?(t, p_env, ctx, seen), do: named_ty_is_data?(t, p_env, ctx, seen)
+
+  defp named_ty_is_data?(:nat, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?(:unit, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?(:empty, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?(:string, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?(:bytes, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?(:slice, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?(:i64, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?(:f32ty, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?({:tensor, _, _}, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?({:word, {:ty, _}, []}, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?({:word, :bool, []}, _p_env, _ctx, _seen), do: true
+  defp named_ty_is_data?({:word, {:optk, _}, []}, _p_env, _ctx, _seen), do: true
+
+  defp named_ty_is_data?({:word, :opt, [a]}, p_env, ctx, seen),
+    do: named_ty_is_data?(a, p_env, ctx, seen)
+
+  defp named_ty_is_data?({:prod, a, b}, p_env, ctx, seen),
+    do: named_ty_is_data?(a, p_env, ctx, seen) and named_ty_is_data?(b, p_env, ctx, seen)
+
+  defp named_ty_is_data?({:ann, t, _}, p_env, ctx, seen),
+    do: named_ty_is_data?(t, p_env, ctx, seen)
+
+  defp named_ty_is_data?({:rwt, _, _, _, t}, p_env, ctx, seen),
+    do: named_ty_is_data?(t, p_env, ctx, seen)
+
+  defp named_ty_is_data?({:rwt, _, _, t}, p_env, ctx, seen),
+    do: named_ty_is_data?(t, p_env, ctx, seen)
+
+  defp named_ty_is_data?(:atom, _p_env, _ctx, _seen), do: false
+  defp named_ty_is_data?({:bufty, _}, _p_env, _ctx, _seen), do: false
+  defp named_ty_is_data?({:stream, _}, _p_env, _ctx, _seen), do: false
+  defp named_ty_is_data?({:nu, _, _}, _p_env, _ctx, _seen), do: false
+  defp named_ty_is_data?({:pi, _, _, _, _}, _p_env, _ctx, _seen), do: false
+
+  defp named_ty_is_data?(t, p_env, ctx, seen) do
+    {h, as} = unapp_named(t, [])
+
+    case h do
+      {tag, name} when tag in [:var, :def] and is_binary(name) ->
+        cond do
+          name == "Atom" ->
+            false
+
+          as == [] and Map.has_key?(p_env, name) ->
+            case Map.fetch!(p_env, name) do
+              :data_param -> true
+              lay -> data_lay?(lay, ctx, seen)
+            end
+
+          d = find_data(ctx.book, name) ->
+            np = length(Map.get(d, :params, []))
+
+            length(as) >= np and
+              Enum.all?(Enum.take(as, np), &named_ty_is_data?(&1, p_env, ctx, seen)) and
+              data_decl_is_data?(name, nil, ctx, seen)
+
+          true ->
+            case find_spec_def(ctx.book, name) do
+              %{body: body} when as == [] ->
+                if MapSet.member?(seen, {:alias, name}) do
+                  false
+                else
+                  named_ty_is_data?(body, %{}, ctx, MapSet.put(seen, {:alias, name}))
+                end
+
+              _ ->
+                false
+            end
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp unapp_named({:app, f, a}, acc), do: unapp_named(f, [a | acc])
+  defp unapp_named({:ann, f, _}, acc), do: unapp_named(f, acc)
+  defp unapp_named({:rwt, _, _, _, f}, acc), do: unapp_named(f, acc)
+  defp unapp_named({:rwt, _, _, f}, acc), do: unapp_named(f, acc)
+  defp unapp_named(h, acc), do: {h, acc}
+
+  defp contains_buf_lay?({:buf, _}, _ctx, _seen), do: true
+
+  defp contains_buf_lay?({:pair, a, b}, ctx, seen),
+    do: contains_buf_lay?(a, ctx, seen) or contains_buf_lay?(b, ctx, seen)
+
+  defp contains_buf_lay?({:opt, a}, ctx, seen), do: contains_buf_lay?(a, ctx, seen)
+  defp contains_buf_lay?({:stream, a}, ctx, seen), do: contains_buf_lay?(a, ctx, seen)
+
+  defp contains_buf_lay?({:fn, a, b}, ctx, seen),
+    do: contains_buf_lay?(a, ctx, seen) or contains_buf_lay?(b, ctx, seen)
+
+  defp contains_buf_lay?({:data, name}, ctx, seen),
+    do: data_decl_contains_buf?(name, nil, ctx, seen)
+
+  defp contains_buf_lay?({:data, name, args}, ctx, seen) when is_list(args) do
+    Enum.any?(args, &contains_buf_lay?(&1, ctx, seen)) or
+      data_decl_contains_buf?(name, args, ctx, seen)
+  end
+
+  defp contains_buf_lay?(_, _ctx, _seen), do: false
+
+  defp data_decl_contains_buf?(_name, _args, %{book: nil}, _seen), do: false
+
+  defp data_decl_contains_buf?(name, args, ctx, seen) do
+    if MapSet.member?(seen, name) do
+      false
+    else
+      case find_data(ctx.book, name) do
+        nil ->
+          false
+
+        d ->
+          pnames = Enum.map(Map.get(d, :params, []), fn {_q, x, _a} -> x end)
+
+          p_env =
+            if is_list(args) do
+              Enum.zip(pnames, args) |> Map.new()
+            else
+              Map.new(pnames, &{&1, :data_param})
+            end
+
+          seen1 = MapSet.put(seen, name)
+          Enum.any?(d.ctors, &ctor_fields_buf?(&1.type, p_env, ctx, seen1))
+      end
+    end
+  end
+
+  defp ctor_fields_buf?({:pi, q, a, _x, b}, p_env, ctx, seen) do
+    if Muro.Grade.kernel_qty(q) == :erased do
+      ctor_fields_buf?(b, p_env, ctx, seen)
+    else
+      named_ty_contains_buf?(a, p_env, ctx, seen) or ctor_fields_buf?(b, p_env, ctx, seen)
+    end
+  end
+
+  defp ctor_fields_buf?(_ret, _p_env, _ctx, _seen), do: false
+
+  defp named_ty_contains_buf?({:bufty, _}, _p_env, _ctx, _seen), do: true
+
+  defp named_ty_contains_buf?({:prod, a, b}, p_env, ctx, seen),
+    do: named_ty_contains_buf?(a, p_env, ctx, seen) or named_ty_contains_buf?(b, p_env, ctx, seen)
+
+  defp named_ty_contains_buf?({:word, :opt, [a]}, p_env, ctx, seen),
+    do: named_ty_contains_buf?(a, p_env, ctx, seen)
+
+  defp named_ty_contains_buf?({:stream, a}, p_env, ctx, seen),
+    do: named_ty_contains_buf?(a, p_env, ctx, seen)
+
+  defp named_ty_contains_buf?({:nu, _, a}, p_env, ctx, seen),
+    do: named_ty_contains_buf?(a, p_env, ctx, seen)
+
+  defp named_ty_contains_buf?({:pi, q, a, _x, b}, p_env, ctx, seen) do
+    if Muro.Grade.kernel_qty(q) == :erased do
+      named_ty_contains_buf?(b, p_env, ctx, seen)
+    else
+      named_ty_contains_buf?(a, p_env, ctx, seen) or named_ty_contains_buf?(b, p_env, ctx, seen)
+    end
+  end
+
+  defp named_ty_contains_buf?({:ann, t, _}, p_env, ctx, seen),
+    do: named_ty_contains_buf?(t, p_env, ctx, seen)
+
+  defp named_ty_contains_buf?(t, p_env, ctx, seen) do
+    {h, as} = unapp_named(t, [])
+
+    case h do
+      {tag, name} when tag in [:var, :def] and is_binary(name) ->
+        cond do
+          as == [] and Map.has_key?(p_env, name) ->
+            case Map.fetch!(p_env, name) do
+              :data_param -> false
+              lay -> contains_buf_lay?(lay, ctx, seen)
+            end
+
+          d = find_data(ctx.book, name) ->
+            np = length(Map.get(d, :params, []))
+
+            Enum.any?(Enum.take(as, np), &named_ty_contains_buf?(&1, p_env, ctx, seen)) or
+              data_decl_contains_buf?(name, nil, ctx, seen)
+
+          true ->
+            case find_spec_def(ctx.book, name) do
+              %{body: body} when as == [] ->
+                if MapSet.member?(seen, {:alias, name}) do
+                  false
+                else
+                  named_ty_contains_buf?(body, %{}, ctx, MapSet.put(seen, {:alias, name}))
+                end
+
+              %{body: _} ->
+                case IR.buf_alias_layout_in(ctx.book, t, lay_spec_env(p_env)) do
+                  {:ok, lay} -> contains_buf_lay?(lay, ctx, seen)
+                  :none -> false
+                end
+
+              _ ->
+                false
+            end
+        end
+
+      _ ->
+        false
+    end
+  end
 
   defp restricted_free({:var, x}, env, bound) do
     if MapSet.member?(bound, x) do
@@ -1559,6 +2463,13 @@ defmodule Muro.IR.Check do
   defp restricted_free({:letp, a, b, e, body}, env, bound) do
     restricted_free(e, env, bound) ++
       restricted_free(body, env, bound |> MapSet.put(a) |> MapSet.put(b))
+  end
+
+  defp restricted_free({:with_buf, _elem, len, init, bname, _g, body}, env, bound)
+       when is_binary(bname) do
+    restricted_free(len, env, bound) ++
+      restricted_free(init, env, bound) ++
+      restricted_free(body, env, MapSet.put(bound, bname))
   end
 
   defp restricted_free({:match, s, arms}, env, bound) when is_list(arms) do
@@ -1671,6 +2582,18 @@ defmodule Muro.IR.Check do
 
       {:inout, _, args} ->
         args
+
+      {:buf_len, b} ->
+        [b]
+
+      {:buf_get, b, i} ->
+        [b, i]
+
+      {:buf_set, b, i, v} ->
+        [b, i, v]
+
+      {:buf_swap, b, i, v} ->
+        [b, i, v]
 
       {:bcat, a, b} ->
         [a, b]

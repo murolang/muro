@@ -62,7 +62,7 @@ All compound types flatten into one packed bit vector, MSB-first:
 Everything outside Slice 1 is refused by name (`verilog:scope: run <name>: <reason>`) and never approximated. Refused forms include:
 
 - `F32` types, literals, and operators, and `Tensor` (`addt`, `packI`)
-- `String`, `Bytes`, and dynamic `Slice`
+- `String`, `Bytes`, dynamic `Slice`, and `Buf` (flat buffers)
 - `Nat`, `Unit`, `Atom`, `Empty`, and `Stream` (`ν`, `unfold`, `uncons`, `head`, `tail`)
 - Runtime `toNat` outside a shift amount (or casting to another word)
 - Heap-allocating data types: recursive data (such as `List`) and multi-constructor data with fields
