@@ -48,7 +48,9 @@ defmodule Muro.Emit.Core.Cert do
     with {:ok, book_bytes} <- read_bytes(book_path),
          {:ok, raw_book} <- load_or_reuse_book(book_path, opts),
          analysis = Scope.analyze(raw_book),
-         {:ok, cmod_term} <- Muro.Emit.Core.Parser.parse_string(core_source),
+         {:ok, %{cmod: cmod_term, exports: actual_exports}} <-
+           Muro.Emit.Core.Parser.parse_module(core_source),
+         :ok <- check_module_exports(actual_exports, analysis.expected_exports),
          {:ok, cert_source} <-
            render_certificate(
              book_path,
@@ -150,7 +152,10 @@ defmodule Muro.Emit.Core.Cert do
          :ok <- check_hashes(header, book_path, book_bytes, core_bytes, opts),
          {:ok, raw_book} <- load_or_reuse_book(book_path, opts),
          analysis = Scope.analyze(raw_book),
-         {:ok, cmod_term} <- Muro.Emit.Core.Parser.parse_string(core_bytes),
+         :ok <- check_coverage_header(header, analysis),
+         {:ok, %{cmod: cmod_term, exports: actual_exports}} <-
+           Muro.Emit.Core.Parser.parse_module(core_bytes),
+         :ok <- check_module_exports(actual_exports, analysis.expected_exports),
          {:ok, cert_decls} <- parse_cert_muro(cert_bytes, cert_path),
          :ok <- audit_cert_ast(cert_decls, analysis, cmod_term),
          :ok <- check_cert_with_kernel(cert_path, cert_bytes, fuel, opts) do
@@ -1103,19 +1108,19 @@ defmodule Muro.Emit.Core.Cert do
 
       case {scrut_lay, arms} do
         {:nat, [{:arm, "zero", [], z_b}, {:arm, "suc", [y], s_b}]} ->
-          pick_non_opaque(
+          merge_opaque_lay(
             infer_expr_lay(z_b, ctx, :opaque, analysis),
             infer_expr_lay(s_b, [{y, :nat} | ctx], :opaque, analysis)
           )
 
         {:wbool, [{:arm, "wtrue", [], t_b}, {:arm, "wfalse", [], f_b}]} ->
-          pick_non_opaque(
+          merge_opaque_lay(
             infer_expr_lay(t_b, ctx, :opaque, analysis),
             infer_expr_lay(f_b, ctx, :opaque, analysis)
           )
 
         {{:opt, pay}, [{:arm, "wsome", [y], s_b}, {:arm, "wnone", [], n_b}]} ->
-          pick_non_opaque(
+          merge_opaque_lay(
             infer_expr_lay(s_b, [{y, pay} | ctx], :opaque, analysis),
             infer_expr_lay(n_b, ctx, :opaque, analysis)
           )
@@ -1125,17 +1130,13 @@ defmodule Muro.Emit.Core.Cert do
 
           Enum.zip(arms, data_info.ctors)
           |> Enum.reduce(:opaque, fn {{:arm, _, fnames, body}, cinfo}, best ->
-            if best != :opaque do
-              best
-            else
-              inst = Enum.map(cinfo.fields, &subst_lay_el(&1, targs))
+            inst = Enum.map(cinfo.fields, &subst_lay_el(&1, targs))
 
-              ctx1 =
-                Enum.zip(fnames, inst)
-                |> Enum.reduce(ctx, fn {fnm, fl}, c -> [{fnm, fl} | c] end)
+            ctx1 =
+              Enum.zip(fnames, inst)
+              |> Enum.reduce(ctx, fn {fnm, fl}, c -> [{fnm, fl} | c] end)
 
-              infer_expr_lay(body, ctx1, :opaque, analysis)
-            end
+            merge_opaque_lay(best, infer_expr_lay(body, ctx1, :opaque, analysis))
           end)
 
         _ ->
@@ -1143,9 +1144,6 @@ defmodule Muro.Emit.Core.Cert do
       end
     end
   end
-
-  defp pick_non_opaque(:opaque, b), do: b
-  defp pick_non_opaque(a, _b), do: a
 
   defp contains_opaque?(:opaque), do: true
   defp contains_opaque?({:opt, a}), do: contains_opaque?(a)
@@ -1510,36 +1508,96 @@ defmodule Muro.Emit.Core.Cert do
 
     case lines do
       [@cert_schema | rest] ->
-        comment_lines = Enum.take_while(rest, &String.starts_with?(&1, "-- "))
+        {comment_lines, after_header} = Enum.split_while(rest, &String.starts_with?(&1, "--"))
 
-        fields =
-          Enum.reduce(comment_lines, %{coverage: []}, fn line, acc ->
-            case String.replace_prefix(line, "-- ", "") |> String.split(": ", parts: 2) do
-              ["coverage", val] -> Map.update!(acc, :coverage, &(&1 ++ [val]))
-              [k, v] -> Map.put(acc, k, String.trim(v))
-              _ -> acc
+        stray_coverage? =
+          Enum.any?(after_header, fn line ->
+            String.starts_with?(String.trim_leading(line), "-- coverage")
+          end)
+
+        parsed_fields =
+          Enum.reduce_while(comment_lines, {:ok, %{coverage: []}}, fn line, {:ok, acc} ->
+            if String.starts_with?(line, "-- ") do
+              case String.replace_prefix(line, "-- ", "") |> String.split(": ", parts: 2) do
+                ["coverage", val] ->
+                  {:cont, {:ok, Map.update!(acc, :coverage, &(&1 ++ [val]))}}
+
+                [k, v] when k != "" ->
+                  {:cont, {:ok, Map.put(acc, k, String.trim(v))}}
+
+                _ ->
+                  {:halt, {:error, "malformed certificate header line: #{line}"}}
+              end
+            else
+              {:halt, {:error, "malformed certificate header line: #{line}"}}
             end
           end)
 
-        cond do
-          not is_binary(fields["source-sha256"]) ->
-            {:error, "certificate header missing source-sha256"}
+        case parsed_fields do
+          {:error, _} = err ->
+            err
 
-          not is_binary(fields["book-sha256"]) ->
-            {:error, "certificate header missing book-sha256"}
+          {:ok, fields} ->
+            cond do
+              stray_coverage? ->
+                {:error, "certificate contains coverage comment outside header block"}
 
-          not is_binary(fields["target-sha256"]) ->
-            {:error, "certificate header missing target-sha256"}
+              not is_binary(fields["source-sha256"]) ->
+                {:error, "certificate header missing source-sha256"}
 
-          fields["backend"] != "core" ->
-            {:error, "certificate header backend must be core, got #{inspect(fields["backend"])}"}
+              not is_binary(fields["book-sha256"]) ->
+                {:error, "certificate header missing book-sha256"}
 
-          true ->
-            {:ok, fields}
+              not is_binary(fields["target-sha256"]) ->
+                {:error, "certificate header missing target-sha256"}
+
+              fields["backend"] != "core" ->
+                {:error,
+                 "certificate header backend must be core, got #{inspect(fields["backend"])}"}
+
+              true ->
+                {:ok, fields}
+            end
         end
 
       _ ->
         {:error, "certificate must begin with #{@cert_schema}"}
+    end
+  end
+
+  defp check_coverage_header(header, analysis) do
+    expected = Enum.map(analysis.coverage, &Scope.format_coverage_entry/1)
+    actual = Map.get(header, :coverage, [])
+
+    if actual == expected do
+      :ok
+    else
+      {:error,
+       "certificate coverage header mismatch (header #{inspect(actual)}, actual #{inspect(expected)})"}
+    end
+  end
+
+  defp check_module_exports(actual_exports, expected_exports) do
+    actual_set = MapSet.new(actual_exports)
+    expected_set = MapSet.new(expected_exports)
+
+    missing =
+      Enum.find(expected_exports, fn sig -> not MapSet.member?(actual_set, sig) end)
+
+    extra =
+      Enum.find(actual_exports, fn sig -> not MapSet.member?(expected_set, sig) end)
+
+    cond do
+      missing != nil ->
+        {nm, ar} = missing
+        {:error, "Core Erlang module is missing expected export #{nm}/#{ar}"}
+
+      extra != nil ->
+        {nm, ar} = extra
+        {:error, "Core Erlang module has unexpected export #{nm}/#{ar}"}
+
+      true ->
+        :ok
     end
   end
 

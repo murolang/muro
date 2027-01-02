@@ -1079,4 +1079,438 @@ defmodule Muro.EmitCoreValidateTest do
       assert ex_src =~ "defmodule HalfOkCheck do"
     end
   end
+
+  # -- Review regression tests -------------------------------------------------
+
+  describe "review regressions: uniqueness, exports, binders, collisions, nested match, and --module" do
+    test "duplicate {name, arity} definitions, tampered exports, and tampered coverage headers fail closed across all verification paths" do
+      dir = tmp_dir()
+      book_path = Path.join(dir, "half_ok.muro")
+      File.write!(book_path, File.read!("examples/half_ok.muro"))
+
+      {_out, err, code} = cli(["emit", book_path, "--backend", "core", "--validate"])
+      assert code == 0, err
+      core_path = Path.join(dir, "half_ok.core")
+      cert_path = core_path <> ".cert.muro"
+      orig_core = File.read!(core_path)
+      orig_cert = File.read!(cert_path)
+
+      # 1. Duplicate {name, arity} in .core is rejected by Parser and verify_certificate
+      dup_core =
+        String.replace(
+          orig_core,
+          "\nend\n",
+          "\n\n'half'/1 =\n  fun (_P0) ->\n    999\nend\n"
+        )
+
+      assert {:error, dup_msg} = Muro.Emit.Core.Parser.parse_string(dup_core)
+      assert dup_msg =~ "duplicate Core Erlang function definition half/1"
+
+      dup_sha = Muro.Hash.sha256(dup_core)
+
+      dup_sha_cert =
+        Regex.replace(
+          ~r/-- target-sha256: [0-9a-f]{64}/,
+          orig_cert,
+          "-- target-sha256: #{dup_sha}"
+        )
+
+      File.write!(core_path, dup_core)
+      File.write!(cert_path, dup_sha_cert)
+      assert {:error, verify_dup_msg} = Muro.verify_certificate(book_path, core_path, cert_path)
+      assert verify_dup_msg =~ "duplicate Core Erlang function definition half/1"
+
+      # 2. Standalone `muro check <cert>` ALSO rejects duplicate {name, arity} in cert_ce
+      spoofed_cert_ce =
+        String.replace(
+          orig_cert,
+          "(cfs_cons (c_fun \"module_info\" 1",
+          "(cfs_cons (c_fun \"half\" 1 (ce_int (ci_pos 999))) (cfs_cons (c_fun \"module_info\" 1",
+          global: false
+        )
+        |> then(fn s ->
+          # Close the extra cfs_cons paren right before the end of cert_ce
+          String.replace(s, "cfs_nil)))))\n\ndef hint_", "cfs_nil))))))\n\ndef hint_",
+            global: false
+          )
+        end)
+
+      assert spoofed_cert_ce != orig_cert
+      File.write!(core_path, orig_core)
+      File.write!(cert_path, spoofed_cert_ce)
+      {_out_sc, err_sc, code_sc} = cli(["check", cert_path])
+      assert code_sc == 1
+      assert err_sc =~ "valid_1_half"
+      assert err_sc =~ "cannot convert wfalse"
+
+      # 3. Stripped module export in .core (with matching target-sha256) is rejected
+      stripped_core =
+        String.replace(
+          orig_core,
+          "'half'/1, ",
+          "",
+          global: false
+        )
+
+      assert stripped_core != orig_core
+      stripped_sha = Muro.Hash.sha256(stripped_core)
+
+      stripped_cert =
+        Regex.replace(
+          ~r/-- target-sha256: [0-9a-f]{64}/,
+          orig_cert,
+          "-- target-sha256: #{stripped_sha}"
+        )
+
+      File.write!(core_path, stripped_core)
+      File.write!(cert_path, stripped_cert)
+      assert {:error, exp_msg} = Muro.verify_certificate(book_path, core_path, cert_path)
+      assert exp_msg =~ "missing expected export half/1"
+
+      # 4. Tampered `-- coverage:` header comment is rejected
+      File.write!(core_path, orig_core)
+
+      tampered_cov_cert =
+        String.replace(
+          orig_cert,
+          "-- coverage: half: validated",
+          "-- coverage: half: tested_only (fake)",
+          global: false
+        )
+
+      assert tampered_cov_cert != orig_cert
+      File.write!(cert_path, tampered_cov_cert)
+      assert {:error, cov_msg} = Muro.verify_certificate(book_path, core_path, cert_path)
+      assert cov_msg =~ "coverage header mismatch"
+
+      stray_cov_cert = orig_cert <> "\n-- coverage: half: tested_only (fake)\n"
+      File.write!(cert_path, stray_cov_cert)
+      assert {:error, stray_msg} = Muro.verify_certificate(book_path, core_path, cert_path)
+      assert stray_msg =~ "coverage comment outside header block"
+    end
+
+    test "Core Erlang parser enforces binder uniqueness and handles _ as a bindable shadowing variable" do
+      for {label, bad_core, expected_err} <- [
+            {"duplicate top-level fun_vars",
+             "module 'm' ['f'/2] attributes [] 'f'/2 = fun (_X, _X) -> _X end",
+             "duplicate binder variable"},
+            {"duplicate top-level _ fun_vars",
+             "module 'm' ['f'/2] attributes [] 'f'/2 = fun (_, _) -> 0 end",
+             "duplicate binder variable"},
+            {"duplicate nested fun_vars",
+             "module 'm' ['f'/0] attributes [] 'f'/0 = fun () -> fun (_X, _X) -> _X end",
+             "duplicate binder variable"},
+            {"duplicate let_vars",
+             "module 'm' ['f'/1] attributes [] 'f'/1 = fun (_X) -> let <_Y, _Y> = <_X, _X> in _Y end",
+             "duplicate binder variable"},
+            {"duplicate _ let_vars",
+             "module 'm' ['f'/1] attributes [] 'f'/1 = fun (_X) -> let <_, _> = <_X, _X> in 0 end",
+             "duplicate binder variable"},
+            {"duplicate _ in pattern",
+             "module 'm' ['f'/1] attributes [] 'f'/1 = fun (_X) -> case _X of <{_, _}> when 'true' -> 0 end end",
+             "duplicate pattern variable"},
+            {"duplicate export",
+             "module 'm' ['f'/1, 'f'/1] attributes [] 'f'/1 = fun (_X) -> _X end",
+             "duplicate Core Erlang export f/1"},
+            {"undefined export",
+             "module 'm' ['f'/1, 'ghost'/0] attributes [] 'f'/1 = fun (_X) -> _X end",
+             "exported Core Erlang function ghost/0 is not defined"}
+          ] do
+        assert {:error, msg} = Muro.Emit.Core.Parser.parse_string(bad_core),
+               "expected #{label} to fail"
+
+        assert msg =~ expected_err, "#{label}: #{msg}"
+      end
+
+      # In Core Erlang, `_` is an ordinary variable that binds and shadows outer `_`.
+      shadow_core = """
+      module 'u_shadow' ['f'/2, 'module_info'/0, 'module_info'/1]
+        attributes []
+
+      'f'/2 =
+        fun (_A, _B) ->
+          let <_> = _A in
+          case _B of
+            <_> when 'true' ->
+              _
+          end
+
+      'module_info'/0 =
+        fun () ->
+          call 'erlang':'get_module_info'('u_shadow')
+
+      'module_info'/1 =
+        fun (_P0) ->
+          call 'erlang':'get_module_info'('u_shadow', _P0)
+      end
+      """
+
+      assert {:ok, {:c_mod, "u_shadow", [{:c_fun, "f", 2, body} | _]}} =
+               Muro.Emit.Core.Parser.parse_string(shadow_core)
+
+      assert {:ce_let, {:ce_var, 1},
+              {:ce_case, {:ce_var, 1}, [{:c_clause, [:cp_var], _, {:ce_var, 0}}]}} =
+               body
+
+      beam_mod = compile_and_load_core!(shadow_core, "u_shadow")
+      assert apply(beam_mod, :f, [10, 20]) == 20
+    end
+
+    test "honest book with module_info, muro__module_info, and internal helper names emits without collisions" do
+      dir = tmp_dir()
+      book_path = Path.join(dir, "collide_ok.muro")
+
+      File.write!(book_path, """
+      import "std:word.muro"
+
+      ν Stream (A : Type) : Type where
+        uncons : Stream A → A × Stream A
+
+      def module_info : run Nat → Nat :=
+        λ (n : Nat) → suc n
+
+      def muro__module_info : run Nat → Nat :=
+        λ (n : Nat) → toNat (addi (toU32 n) (toU32 2))
+
+      def muro__bfold : run Nat → Nat → Nat → Nat :=
+        λ (a : Nat) → λ (b : Nat) → λ (c : Nat) → plus a (plus b c)
+
+      def muro__stream_uncons : run Nat → Nat :=
+        λ (n : Nat) → plus n 5
+
+      def muro__step__step0 : run Nat → Nat :=
+        λ (n : Nat) → plus n 7
+
+      def sumBytes : run Slice → U64 :=
+        λ (s : Slice) →
+          sliceFold U64 (toU64 0) (λ (b : U8) → λ (_rest : Slice) → λ (acc : U64) → addi acc (asU64 b)) s
+
+      def countFrom : run Π (n : Nat) → Stream Nat :=
+        λ (n : Nat) →
+          unfold n (λ (+ k : Nat) → (k, suc k))
+
+      def headStream : run Nat → Nat :=
+        λ (n : Nat) →
+          let (h, _t) = uncons (countFrom n) in
+          h
+      """)
+
+      {out, err, code} = cli(["emit", book_path, "--backend", "core", "--validate"])
+      assert code == 0, "collide_ok emit failed: #{err}"
+      core_path = Path.join(dir, "collide_ok.core")
+      cert_path = core_path <> ".cert.muro"
+      assert out == "#{core_path}\n#{cert_path}\n"
+      assert err =~ "core: coverage: module_info: validated\n"
+      assert err =~ "core: coverage: muro__module_info: tested_only"
+
+      {_out_chk, err_chk, code_chk} =
+        cli(["check", "--certificate", book_path, core_path, cert_path])
+
+      assert code_chk == 0, "collide_ok cert audit failed: #{err_chk}"
+
+      beam_mod = compile_and_load_core!(File.read!(core_path), "collide_ok")
+      assert apply(beam_mod, :muro__module_info_2, [41]) == 42
+      assert apply(beam_mod, :muro__module_info, [40]) == 42
+      assert apply(beam_mod, :muro__bfold, [1, 2, 3]) == 6
+      assert apply(beam_mod, :muro__stream_uncons, [10]) == 15
+      assert apply(beam_mod, :muro__step__step0, [10]) == 17
+      assert apply(beam_mod, :sumBytes, [<<10, 20, 12>>]) == 42
+      assert apply(beam_mod, :headStream, [99]) == 99
+    end
+
+    test "nested match and letp over data, Atom, Opt, and polymorphic Box emit, validate, and agree on BEAM" do
+      dir = tmp_dir()
+      book_path = Path.join(dir, "nested_match.muro")
+
+      File.write!(book_path, """
+      data Color : Type where
+        red : Color
+        blue : Color
+
+      data Box (A : Type) : Type where
+        mkBox : A → Box A
+
+      def pickColor : run Nat → Nat :=
+        λ (n : Nat) →
+          match (match n motive (λ _ → Color) | 0 => red | suc _ => blue) motive (λ _ → Nat)
+            | red => 1
+            | blue => 2
+
+      def pickPair : run Nat → Nat :=
+        λ (n : Nat) →
+          let (c, _) =
+            (match n motive (λ _ → Color × Nat)
+              | 0 => (red, 0)
+              | suc k => (blue, k)) in
+          match c motive (λ _ → Nat)
+            | red => 1
+            | blue => 2
+
+      def pickAtom : run Nat → Nat :=
+        λ (n : Nat) →
+          match (match n motive (λ _ → Atom) | 0 => :ok | suc _ => :err) motive (λ _ → Nat)
+            | :ok => 1
+            | :err => 0
+
+      def pickOptColor : run Nat → Nat :=
+        λ (n : Nat) →
+          match (match n motive (λ _ → Opt Color) | 0 => wnone | suc _ => wsome red)
+            motive (λ _ → Nat)
+            | wsome c =>
+              (match c motive (λ _ → Nat)
+                | red => 7
+                | blue => 8)
+            | wnone => 9
+
+      def pickBoxColor : run Nat → Nat :=
+        λ (n : Nat) →
+          match (match n motive (λ _ → Box Color) | 0 => mkBox red | suc _ => mkBox blue)
+            motive (λ _ → Nat)
+            | mkBox c =>
+              (match c motive (λ _ → Nat)
+                | red => 11
+                | blue => 22)
+      """)
+
+      {_out, err, code} = cli(["emit", book_path, "--backend", "core", "--validate"])
+      assert code == 0, "nested_match emit failed: #{err}"
+      assert err =~ "core: coverage: pickColor: validated\n"
+      assert err =~ "core: coverage: pickPair: validated\n"
+      assert err =~ "core: coverage: pickAtom: validated\n"
+      assert err =~ "core: coverage: pickOptColor: validated\n"
+      assert err =~ "core: coverage: pickBoxColor: validated\n"
+
+      core_path = Path.join(dir, "nested_match.core")
+      cert_path = core_path <> ".cert.muro"
+
+      {_out_chk, err_chk, code_chk} =
+        cli(["check", "--certificate", book_path, core_path, cert_path])
+
+      assert code_chk == 0, "nested_match cert audit failed: #{err_chk}"
+
+      ctx = prepare_three_way(book_path, File.read!(core_path), "nested_match")
+
+      for {fname, inputs, expected} <- [
+            {"pickColor", [0, 1, 5], [1, 2, 2]},
+            {"pickPair", [0, 1, 5], [1, 2, 2]},
+            {"pickAtom", [0, 1, 5], [1, 0, 0]},
+            {"pickOptColor", [0, 1, 5], [9, 7, 7]},
+            {"pickBoxColor", [0, 1, 5], [11, 22, 22]}
+          ] do
+        for {n, exp} <- Enum.zip(inputs, expected) do
+          assert assert_three_way_agrees(ctx, fname, [{:nat, n}]) == exp
+        end
+      end
+    end
+
+    test "--module CLI flag and :core manifest module overrides work and validate inputs" do
+      dir = tmp_dir()
+      book_path = Path.join(dir, "half_ok.muro")
+      File.write!(book_path, File.read!("examples/half_ok.muro"))
+
+      # 1. CLI --module refusals on invalid backend and empty module name
+      {_out, err_be, code_be} =
+        cli(["emit", book_path, "--backend", "elixir", "--module", "custom_mod"])
+
+      assert code_be == 1
+      assert err_be =~ "--module is only valid with --backend core"
+
+      {_out, err_empty, code_empty} =
+        cli(["emit", book_path, "--backend", "core", "--module", ""])
+
+      assert code_empty == 1
+      assert err_empty =~ "Core Erlang module name cannot be empty"
+
+      # 2. CLI --module NAME with --validate
+      {_out, err_ok, code_ok} =
+        cli(["emit", book_path, "--backend", "core", "--module", "custom_cli_half", "--validate"])
+
+      assert code_ok == 0, err_ok
+      core_path = Path.join(dir, "half_ok.core")
+      cert_path = core_path <> ".cert.muro"
+      core_src = File.read!(core_path)
+      assert core_src =~ "module 'custom_cli_half'"
+
+      {_out_chk, err_chk, code_chk} =
+        cli(["check", "--certificate", book_path, core_path, cert_path])
+
+      assert code_chk == 0, err_chk
+      assert {:ok, toks, _} = :core_scan.string(String.to_charlist(core_src))
+      assert {:ok, cerl_mod} = :core_parse.parse(toks)
+
+      assert {:ok, :custom_cli_half, _bin, []} =
+               :compile.forms(cerl_mod, [:from_core, :binary, :return_errors, :return_warnings])
+
+      beam_mod = compile_and_load_core!(core_src, "custom_cli_half")
+      assert apply(beam_mod, :half, [14]) == 7
+
+      # 3. muro.exs manifest with atom, alias atom, and string module overrides on kind: :core
+      exs_dir = tmp_dir()
+      File.mkdir_p!(Path.join(exs_dir, "books"))
+      File.write!(Path.join(exs_dir, "books/half_ok.muro"), File.read!("examples/half_ok.muro"))
+      vsn = Mix.Project.config()[:version]
+
+      File.write!(Path.join(exs_dir, "muro.exs"), """
+      [
+        muro: #{inspect(vsn)},
+        modules: [
+          {"books/half_ok.muro", :atom_half_core, "gen/a.core", kind: :core, validate: true},
+          {"books/half_ok.muro", Demo.AliasHalfCore, "gen/b.core", kind: :core},
+          {"books/half_ok.muro", "str_half_core", "gen/c.core", kind: :core}
+        ]
+      ]
+      """)
+
+      assert {:ok, exs_manifest} = Muro.Manifest.load(exs_dir)
+      assert {:ok, _lines} = Muro.Gen.generate(exs_manifest, exs_dir, vsn)
+      assert :ok = Muro.Gen.check(exs_manifest, exs_dir, vsn)
+      assert File.read!(Path.join(exs_dir, "gen/a.core")) =~ "module 'atom_half_core'"
+      assert File.exists?(Path.join(exs_dir, "gen/a.core.cert.muro"))
+      assert File.read!(Path.join(exs_dir, "gen/b.core")) =~ "module 'Elixir.Demo.AliasHalfCore'"
+      assert File.read!(Path.join(exs_dir, "gen/c.core")) =~ "module 'str_half_core'"
+
+      # Invalid empty string in muro.exs is rejected
+      bad_exs_dir = tmp_dir()
+      File.mkdir_p!(Path.join(bad_exs_dir, "books"))
+
+      File.write!(
+        Path.join(bad_exs_dir, "books/half_ok.muro"),
+        File.read!("examples/half_ok.muro")
+      )
+
+      File.write!(Path.join(bad_exs_dir, "muro.exs"), """
+      [
+        muro: #{inspect(vsn)},
+        modules: [
+          {"books/half_ok.muro", "", "gen/bad.core", kind: :core}
+        ]
+      ]
+      """)
+
+      assert {:error, bad_exs_err} = Muro.Manifest.load(bad_exs_dir)
+      assert Enum.join(List.wrap(bad_exs_err), "\n") =~ "Core Erlang module name cannot be empty"
+
+      # 4. muro.toml manifest with module = "..." on kind = "core"
+      toml_dir = tmp_dir()
+      File.mkdir_p!(Path.join(toml_dir, "books"))
+      File.write!(Path.join(toml_dir, "books/half_ok.muro"), File.read!("examples/half_ok.muro"))
+
+      File.write!(Path.join(toml_dir, "muro.toml"), """
+      muro = #{inspect(vsn)}
+      backend = "core"
+
+      [[modules]]
+      book = "books/half_ok.muro"
+      target = "gen/toml_half.core"
+      module = "toml_custom_half"
+      validate = true
+      """)
+
+      assert {:ok, toml_manifest} = Muro.Manifest.load(toml_dir)
+      assert {:ok, _lines} = Muro.Gen.generate(toml_manifest, toml_dir, vsn)
+      assert :ok = Muro.Gen.check(toml_manifest, toml_dir, vsn)
+      assert File.read!(Path.join(toml_dir, "gen/toml_half.core")) =~ "module 'toml_custom_half'"
+      assert File.exists?(Path.join(toml_dir, "gen/toml_half.core.cert.muro"))
+    end
+  end
 end

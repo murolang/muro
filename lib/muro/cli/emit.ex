@@ -180,6 +180,14 @@ defmodule Muro.CLI.Emit do
           "With --backend asm (without --asm-skip-unsupported) or --backend verilog, a book outside the fragment is refused with one line per refused run, in book order, and writes no file. Each line is `asm:scope: run <name>: <detail>` or `verilog:scope: run <name>: <detail>`. Absent, the refusal is only the first of those lines. A book inside the fragment emits the same file either way. With --backend asm --asm-skip-unsupported the skipped runs are already listed, and this flag does not change that file. Other backends refuse the flag."
       },
       %{
+        name: :module,
+        type: :string,
+        value: "NAME",
+        default: "the book stem",
+        doc:
+          "With --backend core, the Core Erlang module atom. NAME is a non-empty UTF-8 string of at most 255 characters without control characters. Absent, the module atom is the book stem. The output path stays <stem>.core beside the book. Other backends refuse the flag."
+      },
+      %{
         name: :validate,
         type: :boolean,
         default: "false",
@@ -205,7 +213,7 @@ defmodule Muro.CLI.Emit do
           "    [--v-module NAME] [--contracts] [--fuel N] [--runtime-module PATH]",
           "    [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear]",
           "    [--asm-skip-unsupported] [--asm-prefix TEXT] [--explain]",
-          "    [--checker-only] [--validate]"
+          "    [--checker-only] [--validate] [--module NAME]"
         ])
       ),
       Muro.CLI.Text.section(
@@ -334,6 +342,7 @@ defmodule Muro.CLI.Emit do
         checker_only? = Keyword.get(parsed, :checker_only, false)
         explain? = Keyword.get(parsed, :explain, false)
         validate? = Keyword.get(parsed, :validate, false)
+        core_module = Keyword.get(parsed, :module)
 
         cond do
           fuel != nil and fuel <= 0 ->
@@ -341,6 +350,13 @@ defmodule Muro.CLI.Emit do
 
           validate? and backend != "core" ->
             {:raise, "", "--validate is only valid with --backend core"}
+
+          core_module != nil and backend != "core" ->
+            {:raise, "", "--module is only valid with --backend core"}
+
+          core_module != nil and Muro.Emit.Core.check_module_name(core_module) != :ok ->
+            {:error, message} = Muro.Emit.Core.check_module_name(core_module)
+            {:raise, "", message}
 
           (runtime != nil or emit_runtime?) and backend not in ["rust", "rattle"] ->
             {:raise, "",
@@ -398,6 +414,7 @@ defmodule Muro.CLI.Emit do
                 if(runtime, do: [runtime: runtime, emit_runtime: emit_runtime?], else: []) ++
                 if(no_judge?, do: [judge: false], else: []) ++
                 if(v_module not in [nil, ""], do: [module: v_module], else: []) ++
+                if(core_module != nil, do: [module: core_module], else: []) ++
                 if(contracts?, do: [contracts: true], else: []) ++
                 if(linear?, do: [linear: true], else: []) ++
                 if(asm_skip?, do: [skip_unsupported: true], else: []) ++

@@ -7152,6 +7152,63 @@ def FunCorrectExt : spec
       (λ (+ k : Nat) → fwd_call_fuel d ext_scale k)
       (λ (+ k : Nat) → bwd_call_fuel ir_p ce_m ce_ext ext_bwd ir_name ce_name (lay_list_len params) cargs k)
 
+-- Core Erlang module {name, arity} uniqueness and BEAM last-definition lookup.
+
+def lookup_funs_last : run Π (defs : CFuns) → Π (+ name : String) → Π (+ arity : Nat) → CFunOpt :=
+  λ (defs : CFuns) → λ (+ name : String) → λ (+ arity : Nat) →
+    match defs motive (λ _ → CFunOpt)
+      | cfs_nil => cfo_none
+      | cfs_cons fn rest =>
+        (match lookup_funs_last rest name arity motive (λ _ → CFunOpt)
+          | cfo_none =>
+            (match fn motive (λ _ → CFunOpt)
+              | c_fun n ar body =>
+                (match strEq n name motive (λ _ → CFunOpt)
+                  | wtrue =>
+                    (match nat_eq ar arity motive (λ _ → CFunOpt)
+                      | wtrue => cfo_some body
+                      | wfalse => cfo_none)
+                  | wfalse => cfo_none))
+          | cfo_some body2 => cfo_some body2)
+
+def lookup_fun_last : run Π (+ mod : CMod) → Π (+ name : String) → Π (+ arity : Nat) → CFunOpt :=
+  λ (+ mod : CMod) → λ (+ name : String) → λ (+ arity : Nat) →
+    match mod motive (λ _ → CFunOpt)
+      | c_mod _ defs => lookup_funs_last defs name arity
+
+def cfun_sig_diff : run Π (+ n1 : String) → Π (+ a1 : Nat) → Π (+ n2 : String) → Π (+ a2 : Nat) → WBool :=
+  λ (+ n1 : String) → λ (+ a1 : Nat) → λ (+ n2 : String) → λ (+ a2 : Nat) →
+    match strEq n1 n2 motive (λ _ → WBool)
+      | wtrue => wbool_not (nat_eq a1 a2)
+      | wfalse =>
+        (match strEq n2 n1 motive (λ _ → WBool)
+          | wtrue => wbool_not (nat_eq a1 a2)
+          | wfalse => wtrue)
+
+def cfun_fresh : run Π (+ fn_name : String) → Π (+ fn_ar : Nat) → Π (rest : CFuns) → WBool :=
+  λ (+ fn_name : String) → λ (+ fn_ar : Nat) → λ (rest : CFuns) →
+    match rest motive (λ _ → WBool)
+      | cfs_nil => wtrue
+      | cfs_cons fn2 tl =>
+        (match fn2 motive (λ _ → WBool)
+          | c_fun n2 a2 _ =>
+            wbool_and (cfun_sig_diff fn_name fn_ar n2 a2) (cfun_fresh fn_name fn_ar tl))
+
+def check_cfuns_unique : run Π (defs : CFuns) → WBool :=
+  λ (defs : CFuns) →
+    match defs motive (λ _ → WBool)
+      | cfs_nil => wtrue
+      | cfs_cons fn rest =>
+        (match fn motive (λ _ → WBool)
+          | c_fun fn_name fn_ar _ =>
+            wbool_and (strEq fn_name fn_name)
+              (wbool_and (cfun_fresh fn_name fn_ar rest) (check_cfuns_unique rest)))
+
+def check_cmod_unique : run Π (+ ce_m : CMod) → WBool :=
+  λ (+ ce_m : CMod) →
+    match ce_m motive (λ _ → WBool)
+      | c_mod _ defs => check_cfuns_unique defs
+
 def FunCorrect : spec
   Π (+ d : DataEnv) →
   Π (+ ir_p : IRProg) →
@@ -7168,8 +7225,9 @@ def FunCorrect : spec
         (match fn motive (λ _ → Type)
           | irf_fun ir_name ce_name ntparams params ret _ =>
             {ir_name ≡ fname : String} ×
-            FunCorrectExt d ir_p ce_m no_ir_ext no_ext_bif 0 no_ext_bwd
-              ir_name ce_name ntparams params ret)
+            ({check_cmod_unique ce_m ≡ wtrue : WBool} ×
+             FunCorrectExt d ir_p ce_m no_ir_ext no_ext_bif 0 no_ext_bwd
+               ir_name ce_name ntparams params ret))
 
 def AssumedOneCorrect : spec
   Π (+ d : DataEnv) →
@@ -7240,13 +7298,14 @@ def FunCorrectAssuming : spec
         (match fn motive (λ _ → Type)
           | irf_fun ir_name ce_name ntparams params ret _ =>
             {ir_name ≡ fname : String} ×
-            (Π (+ ir_ext : IRExt) →
-             Π (+ ce_ext : ExtBif) →
-             Π (+ ext_scale : Nat) →
-             Π (+ ext_bwd : ExtBwd) →
-             Π (+ hassumed : Unit → AssumedListCorrect assumed d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
-             FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
-               ir_name ce_name ntparams params ret))
+            ({check_cmod_unique ce_m ≡ wtrue : WBool} ×
+             (Π (+ ir_ext : IRExt) →
+              Π (+ ce_ext : ExtBif) →
+              Π (+ ext_scale : Nat) →
+              Π (+ ext_bwd : ExtBwd) →
+              Π (+ hassumed : Unit → AssumedListCorrect assumed d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
+              FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
+                ir_name ce_name ntparams params ret)))
 
 -- ============================================================================
 -- 8. Untrusted certificate hints, AST reconstruction, and boolean validator
@@ -8206,6 +8265,33 @@ def expected_cone_entries : run Π (+ d : DataEnv) → Π (+ ir_p : IRProg) → 
       | ch_cons fh rest =>
         ces_e_cons (expected_cone_entry d ir_p fh) (expected_cone_entries d ir_p rest)
 
+def cone_ok_core : run
+  Π (+ fname : String) →
+  Π (+ d : DataEnv) →
+  Π (+ ir_p : IRProg) →
+  Π (+ fhs : ConeHints) →
+  WBool :=
+  λ (+ fname : String) →
+  λ (+ d : DataEnv) →
+  λ (+ ir_p : IRProg) →
+  λ (+ fhs : ConeHints) →
+    wbool_and (strEq fname fname)
+      (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))
+
+def cone_ok_all : run
+  Π (+ ce_m : CMod) →
+  Π (+ fname : String) →
+  Π (+ d : DataEnv) →
+  Π (+ ir_p : IRProg) →
+  Π (+ fhs : ConeHints) →
+  WBool :=
+  λ (+ ce_m : CMod) →
+  λ (+ fname : String) →
+  λ (+ d : DataEnv) →
+  λ (+ ir_p : IRProg) →
+  λ (+ fhs : ConeHints) →
+    wbool_and (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+
 def cone_lhs : run
   Π (+ d : DataEnv) →
   Π (+ ir_p : IRProg) →
@@ -8227,8 +8313,7 @@ def cone_lhs : run
             cone_spec wfalse fname irfo_none assumed ces_e_nil
           | no_some root_ir_idx =>
             cone_spec
-              (wbool_and (strEq fname fname)
-                (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+              (cone_ok_all ce_m fname d ir_p fhs)
               fname
               (lookup_ir_fun ir_p fname)
               assumed
@@ -20277,8 +20362,7 @@ def valid_cone_assuming_implies_check : evidence
                 | no_none => cone_spec wfalse fname irfo_none assumed ces_e_nil
                 | no_some root_ir_idx =>
                   cone_spec
-                    (wbool_and (strEq fname fname)
-                      (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                    (cone_ok_all ce_m fname d ir_p fhs)
                     fname
                     (lookup_ir_fun ir_p fname)
                     assumed
@@ -20318,8 +20402,7 @@ def valid_cone_assuming_implies_check : evidence
                 Π (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ oz : IRFunOpt}) →
                 Π (hvalid :
                   {cone_spec
-                    (wbool_and (strEq fname fname)
-                      (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                    (cone_ok_all ce_m fname d ir_p fhs)
                     fname
                     (lookup_ir_fun ir_p fname)
                     assumed
@@ -20344,21 +20427,21 @@ def valid_cone_assuming_implies_check : evidence
                   λ (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ irfo_none : IRFunOpt}) →
                   λ (hvalid :
                     {cone_spec
-                      (wbool_and (strEq fname fname)
-                        (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                      (cone_ok_all ce_m fname d ir_p fhs)
                       fname
                       (lookup_ir_fun ir_p fname)
                       assumed
                       (actual_cone_entries d ir_p ce_m fhs)
                      ≡ cone_spec wtrue fname irfo_none sl_nil ces_e_nil : ConeSpec}) →
-                    let (hok_all, _) =
-                      (cong ConeSpec WBool cone_spec_ok
-                        (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
-                        (cone_spec wtrue fname irfo_none sl_nil ces_e_nil)
-                        hvalid, tt) in
+                    let (hok_core, _) =
+                      (wbool_and_right (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                        (cong ConeSpec WBool cone_spec_ok
+                          (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                          (cone_spec wtrue fname irfo_none sl_nil ces_e_nil)
+                          hvalid), tt) in
                     let (hcone_ok, _) =
                       (wbool_and_right (check_data_env d) (check_cone_hints fhs d ir_p fhs)
-                        (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)) hok_all), tt) in
+                        (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)) hok_core), tt) in
                     let (hidx_eq, hfh_ok) =
                       lookup_cone_ir_idx_sound fhs root_pos root_ir_idx d ir_p fhs hcone_ok hlz in
                     matchEmpty
@@ -20371,8 +20454,7 @@ def valid_cone_assuming_implies_check : evidence
                     Π (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ irfo_some fnz : IRFunOpt}) →
                     Π (hvalid :
                       {cone_spec
-                        (wbool_and (strEq fname fname)
-                          (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                        (cone_ok_all ce_m fname d ir_p fhs)
                         fname
                         (lookup_ir_fun ir_p fname)
                         assumed
@@ -20391,8 +20473,7 @@ def valid_cone_assuming_implies_check : evidence
                       λ (_hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body) : IRFunOpt}) →
                       λ (hvalid :
                         {cone_spec
-                          (wbool_and (strEq fname fname)
-                            (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                          (cone_ok_all ce_m fname d ir_p fhs)
                           fname
                           (lookup_ir_fun ir_p fname)
                           assumed
@@ -20401,8 +20482,7 @@ def valid_cone_assuming_implies_check : evidence
                         ((λ (+ hv_fn :
                               Unit →
                               {cone_spec
-                                (wbool_and (strEq fname fname)
-                                  (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                                (cone_ok_all ce_m fname d ir_p fhs)
                                 fname
                                 (lookup_ir_fun ir_p fname)
                                 assumed
@@ -20410,19 +20490,20 @@ def valid_cone_assuming_implies_check : evidence
                                ≡ cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs) : ConeSpec}) →
                             rewrite sym String fname root_ir_name
                               (cong ConeSpec String cone_spec_root_name
-                                (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                                (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
                                 (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
                                 (hv_fn tt))
                               motive (λ rnz →
                                 {wbool_and (strEq rnz fname)
                                    (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))
                                  ≡ wtrue : WBool}) in
-                            cong ConeSpec WBool cone_spec_ok
-                              (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
-                              (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
-                              (hv_fn tt))
+                            wbool_and_right (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                              (cong ConeSpec WBool cone_spec_ok
+                                (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                                (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
+                                (hv_fn tt)))
                          (dup_eq_conespec
-                           (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                           (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
                            (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
                            hvalid))))
               refl)
@@ -20449,8 +20530,7 @@ def valid_cone_implies_check : evidence
                 | no_none => cone_spec wfalse fname irfo_none sl_nil ces_e_nil
                 | no_some root_ir_idx =>
                   cone_spec
-                    (wbool_and (strEq fname fname)
-                      (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                    (cone_ok_all ce_m fname d ir_p fhs)
                     fname
                     (lookup_ir_fun ir_p fname)
                     sl_nil
@@ -20499,8 +20579,7 @@ def valid_cone_implies_check : evidence
                 Π (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ oz : IRFunOpt}) →
                 Π (hvalid :
                   {cone_spec
-                    (wbool_and (strEq fname fname)
-                      (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                    (cone_ok_all ce_m fname d ir_p fhs)
                     fname
                     (lookup_ir_fun ir_p fname)
                     sl_nil
@@ -20528,21 +20607,21 @@ def valid_cone_implies_check : evidence
                   λ (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ irfo_none : IRFunOpt}) →
                   λ (hvalid :
                     {cone_spec
-                      (wbool_and (strEq fname fname)
-                        (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                      (cone_ok_all ce_m fname d ir_p fhs)
                       fname
                       (lookup_ir_fun ir_p fname)
                       sl_nil
                       (actual_cone_entries d ir_p ce_m fhs)
                      ≡ cone_spec wtrue fname irfo_none sl_nil ces_e_nil : ConeSpec}) →
-                    let (hok_all, _) =
-                      (cong ConeSpec WBool cone_spec_ok
-                        (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
-                        (cone_spec wtrue fname irfo_none sl_nil ces_e_nil)
-                        hvalid, tt) in
+                    let (hok_core, _) =
+                      (wbool_and_right (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                        (cong ConeSpec WBool cone_spec_ok
+                          (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
+                          (cone_spec wtrue fname irfo_none sl_nil ces_e_nil)
+                          hvalid), tt) in
                     let (hcone_ok, _) =
                       (wbool_and_right (check_data_env d) (check_cone_hints fhs d ir_p fhs)
-                        (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)) hok_all), tt) in
+                        (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)) hok_core), tt) in
                     let (hidx_eq, hfh_ok) =
                       lookup_cone_ir_idx_sound fhs root_pos root_ir_idx d ir_p fhs hcone_ok hlz in
                     matchEmpty
@@ -20558,8 +20637,7 @@ def valid_cone_implies_check : evidence
                     Π (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ irfo_some fnz : IRFunOpt}) →
                     Π (hvalid :
                       {cone_spec
-                        (wbool_and (strEq fname fname)
-                          (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                        (cone_ok_all ce_m fname d ir_p fhs)
                         fname
                         (lookup_ir_fun ir_p fname)
                         sl_nil
@@ -20581,8 +20659,7 @@ def valid_cone_implies_check : evidence
                       λ (_hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body) : IRFunOpt}) →
                       λ (hvalid :
                         {cone_spec
-                          (wbool_and (strEq fname fname)
-                            (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                          (cone_ok_all ce_m fname d ir_p fhs)
                           fname
                           (lookup_ir_fun ir_p fname)
                           sl_nil
@@ -20591,8 +20668,7 @@ def valid_cone_implies_check : evidence
                         ((λ (+ hv_fn :
                               Unit →
                               {cone_spec
-                                (wbool_and (strEq fname fname)
-                                  (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                                (cone_ok_all ce_m fname d ir_p fhs)
                                 fname
                                 (lookup_ir_fun ir_p fname)
                                 sl_nil
@@ -20600,7 +20676,7 @@ def valid_cone_implies_check : evidence
                                ≡ cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs) : ConeSpec}) →
                             rewrite sym StringList sl_nil (cone_assumed_names ir_p fhs)
                               (cong ConeSpec StringList cone_spec_assumed
-                                (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
+                                (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
                                 (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
                                 (hv_fn tt))
                               motive (λ sz →
@@ -20612,19 +20688,20 @@ def valid_cone_implies_check : evidence
                                  ≡ wtrue : WBool}) in
                             rewrite sym String fname root_ir_name
                               (cong ConeSpec String cone_spec_root_name
-                                (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
+                                (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
                                 (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
                                 (hv_fn tt))
                               motive (λ rnz →
                                 {wbool_and (strEq rnz fname)
                                    (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))
                                  ≡ wtrue : WBool}) in
-                            cong ConeSpec WBool cone_spec_ok
-                              (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
-                              (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
-                              (hv_fn tt))
+                            wbool_and_right (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                              (cong ConeSpec WBool cone_spec_ok
+                                (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
+                                (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
+                                (hv_fn tt)))
                          (dup_eq_conespec
-                           (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
+                           (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) sl_nil (actual_cone_entries d ir_p ce_m fhs))
                            (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
                            hvalid))))
               refl)
@@ -20652,8 +20729,7 @@ def check_fun_sim_assuming_sound : evidence
                 | no_none => cone_spec wfalse fname irfo_none assumed ces_e_nil
                 | no_some root_ir_idx =>
                   cone_spec
-                    (wbool_and (strEq fname fname)
-                      (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                    (cone_ok_all ce_m fname d ir_p fhs)
                     fname
                     (lookup_ir_fun ir_p fname)
                     assumed
@@ -20686,8 +20762,7 @@ def check_fun_sim_assuming_sound : evidence
                 Π (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ oz : IRFunOpt}) →
                 Π (hvalid :
                   {cone_spec
-                    (wbool_and (strEq fname fname)
-                      (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                    (cone_ok_all ce_m fname d ir_p fhs)
                     fname
                     (lookup_ir_fun ir_p fname)
                     assumed
@@ -20705,21 +20780,21 @@ def check_fun_sim_assuming_sound : evidence
                   λ (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ irfo_none : IRFunOpt}) →
                   λ (hvalid :
                     {cone_spec
-                      (wbool_and (strEq fname fname)
-                        (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                      (cone_ok_all ce_m fname d ir_p fhs)
                       fname
                       (lookup_ir_fun ir_p fname)
                       assumed
                       (actual_cone_entries d ir_p ce_m fhs)
                      ≡ cone_spec wtrue fname irfo_none sl_nil ces_e_nil : ConeSpec}) →
-                    let (hok_all, _) =
-                      (cong ConeSpec WBool cone_spec_ok
-                        (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
-                        (cone_spec wtrue fname irfo_none sl_nil ces_e_nil)
-                        hvalid, tt) in
+                    let (hok_core, _) =
+                      (wbool_and_right (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                        (cong ConeSpec WBool cone_spec_ok
+                          (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                          (cone_spec wtrue fname irfo_none sl_nil ces_e_nil)
+                          hvalid), tt) in
                     let (hcone_ok, _) =
                       (wbool_and_right (check_data_env d) (check_cone_hints fhs d ir_p fhs)
-                        (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)) hok_all), tt) in
+                        (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)) hok_core), tt) in
                     let (hidx_eq, hfh_ok) =
                       lookup_cone_ir_idx_sound fhs root_pos root_ir_idx d ir_p fhs hcone_ok hlz in
                     matchEmpty
@@ -20732,8 +20807,7 @@ def check_fun_sim_assuming_sound : evidence
                     Π (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ irfo_some fnz : IRFunOpt}) →
                     Π (hvalid :
                       {cone_spec
-                        (wbool_and (strEq fname fname)
-                          (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                        (cone_ok_all ce_m fname d ir_p fhs)
                         fname
                         (lookup_ir_fun ir_p fname)
                         assumed
@@ -20748,8 +20822,7 @@ def check_fun_sim_assuming_sound : evidence
                       λ (hoz : {lookup_ir_fun_idx ir_p root_ir_idx ≡ irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body) : IRFunOpt}) →
                       λ (hvalid :
                         {cone_spec
-                          (wbool_and (strEq fname fname)
-                            (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                          (cone_ok_all ce_m fname d ir_p fhs)
                           fname
                           (lookup_ir_fun ir_p fname)
                           assumed
@@ -20760,8 +20833,7 @@ def check_fun_sim_assuming_sound : evidence
                           λ (+ hv_fn :
                               Unit →
                               {cone_spec
-                                (wbool_and (strEq fname fname)
-                                  (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs)))
+                                (cone_ok_all ce_m fname d ir_p fhs)
                                 fname
                                 (lookup_ir_fun ir_p fname)
                                 assumed
@@ -20769,7 +20841,7 @@ def check_fun_sim_assuming_sound : evidence
                                ≡ cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs) : ConeSpec}) →
                             rewrite
                               (cong ConeSpec IRFunOpt cone_spec_root_lookup
-                                (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                                (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
                                 (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
                                 (hv_fn tt))
                               motive (λ rlz →
@@ -20779,100 +20851,108 @@ def check_fun_sim_assuming_sound : evidence
                                     (match fn motive (λ _ → Type)
                                       | irf_fun ir_name ce_name ntparams params ret _ =>
                                         {ir_name ≡ fname : String} ×
-                                        (Π (+ ir_ext : IRExt) →
-                                         Π (+ ce_ext : ExtBif) →
-                                         Π (+ ext_scale : Nat) →
-                                         Π (+ ext_bwd : ExtBwd) →
-                                         Π (+ hassumed : Unit → AssumedListCorrect assumed d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
-                                         FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
-                                           ir_name ce_name ntparams params ret))) in
+                                        ({check_cmod_unique ce_m ≡ wtrue : WBool} ×
+                                         (Π (+ ir_ext : IRExt) →
+                                          Π (+ ce_ext : ExtBif) →
+                                          Π (+ ext_scale : Nat) →
+                                          Π (+ ext_bwd : ExtBwd) →
+                                          Π (+ hassumed : Unit → AssumedListCorrect assumed d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
+                                          FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
+                                            ir_name ce_name ntparams params ret)))) in
                             ( sym String fname root_ir_name
                                 (cong ConeSpec String cone_spec_root_name
-                                  (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                                  (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
                                   (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
                                   (hv_fn tt)),
-                              (λ (+ ir_ext : IRExt) →
-                               λ (+ ce_ext : ExtBif) →
-                               λ (+ ext_scale : Nat) →
-                               λ (+ ext_bwd : ExtBwd) →
-                               λ (+ hassumed : Unit → AssumedListCorrect assumed d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
-                                 ((λ (+ hd_wf : Unit → {check_data_env d ≡ wtrue : WBool}) →
-                                   λ (+ hcone_ok : Unit → {check_cone_hints fhs d ir_p fhs ≡ wtrue : WBool}) →
-                                   λ (+ hentries : Unit → {actual_cone_entries d ir_p ce_m fhs ≡ expected_cone_entries d ir_p fhs : ConeEntries}) →
-                                   λ (+ hassumed_cone : Unit → AssumedListCorrect (cone_assumed_names ir_p fhs) d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
-                                   λ (+ hpos_fn : Unit → {cone_pos_matches fhs root_pos root_ir_idx ≡ wtrue : WBool}) →
-                                     cone_fun_correct_ext
-                                       (lookup_cone_fh fhs root_pos)
-                                       d ir_p ce_m fhs ir_ext ce_ext ext_scale ext_bwd
-                                       root_ir_idx root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body
-                                       hd_wf hcone_ok hentries hassumed_cone hoz_fn
-                                       (λ (_u : Unit) →
-                                         let (h1, _) =
-                                           lookup_cone_pos_sound fhs root_pos root_ir_idx d ir_p ce_m fhs
-                                             ir_ext ce_ext ext_scale ext_bwd
-                                             (hcone_ok tt) (hentries tt) (hassumed_cone tt) (hpos_fn tt) in
-                                         h1)
-                                       (λ (_u : Unit) →
-                                         let (_, r1) =
-                                           lookup_cone_pos_sound fhs root_pos root_ir_idx d ir_p ce_m fhs
-                                             ir_ext ce_ext ext_scale ext_bwd
-                                             (hcone_ok tt) (hentries tt) (hassumed_cone tt) (hpos_fn tt) in
-                                         let (h2, _) = r1 in
-                                         h2)
-                                       (λ (_u : Unit) →
-                                         let (_, r1) =
-                                           lookup_cone_pos_sound fhs root_pos root_ir_idx d ir_p ce_m fhs
-                                             ir_ext ce_ext ext_scale ext_bwd
-                                             (hcone_ok tt) (hentries tt) (hassumed_cone tt) (hpos_fn tt) in
-                                         let (_, r2) = r1 in
-                                         let (h3, _) = r2 in
-                                         h3)
-                                       (λ (_u : Unit) →
-                                         let (_, r1) =
-                                           lookup_cone_pos_sound fhs root_pos root_ir_idx d ir_p ce_m fhs
-                                             ir_ext ce_ext ext_scale ext_bwd
-                                             (hcone_ok tt) (hentries tt) (hassumed_cone tt) (hpos_fn tt) in
-                                         let (_, r2) = r1 in
-                                         let (_, h4) = r2 in
-                                         h4))
-                                  (λ (_u : Unit) →
-                                    wbool_and_left (check_data_env d) (check_cone_hints fhs d ir_p fhs)
-                                      (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))
-                                        (cong ConeSpec WBool cone_spec_ok
-                                          (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
-                                          (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
-                                          (hv_fn tt))))
-                                  (λ (_u : Unit) →
-                                    wbool_and_right (check_data_env d) (check_cone_hints fhs d ir_p fhs)
-                                      (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))
-                                        (cong ConeSpec WBool cone_spec_ok
-                                          (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
-                                          (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
-                                          (hv_fn tt))))
-                                  (λ (_u : Unit) →
-                                    cong ConeSpec ConeEntries cone_spec_entries
-                                      (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
-                                      (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
-                                      (hv_fn tt))
-                                  (λ (_u : Unit) →
-                                    rewrite sym StringList assumed (cone_assumed_names ir_p fhs)
-                                      (cong ConeSpec StringList cone_spec_assumed
-                                        (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                              ( wbool_and_left (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                                  (cong ConeSpec WBool cone_spec_ok
+                                    (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                                    (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
+                                    (hv_fn tt)),
+                                (λ (+ ir_ext : IRExt) →
+                                 λ (+ ce_ext : ExtBif) →
+                                 λ (+ ext_scale : Nat) →
+                                 λ (+ ext_bwd : ExtBwd) →
+                                 λ (+ hassumed : Unit → AssumedListCorrect assumed d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
+                                   ((λ (+ hd_wf : Unit → {check_data_env d ≡ wtrue : WBool}) →
+                                     λ (+ hcone_ok : Unit → {check_cone_hints fhs d ir_p fhs ≡ wtrue : WBool}) →
+                                     λ (+ hentries : Unit → {actual_cone_entries d ir_p ce_m fhs ≡ expected_cone_entries d ir_p fhs : ConeEntries}) →
+                                     λ (+ hassumed_cone : Unit → AssumedListCorrect (cone_assumed_names ir_p fhs) d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
+                                     λ (+ hpos_fn : Unit → {cone_pos_matches fhs root_pos root_ir_idx ≡ wtrue : WBool}) →
+                                       cone_fun_correct_ext
+                                         (lookup_cone_fh fhs root_pos)
+                                         d ir_p ce_m fhs ir_ext ce_ext ext_scale ext_bwd
+                                         root_ir_idx root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body
+                                         hd_wf hcone_ok hentries hassumed_cone hoz_fn
+                                         (λ (_u : Unit) →
+                                           let (h1, _) =
+                                             lookup_cone_pos_sound fhs root_pos root_ir_idx d ir_p ce_m fhs
+                                               ir_ext ce_ext ext_scale ext_bwd
+                                               (hcone_ok tt) (hentries tt) (hassumed_cone tt) (hpos_fn tt) in
+                                           h1)
+                                         (λ (_u : Unit) →
+                                           let (_, r1) =
+                                             lookup_cone_pos_sound fhs root_pos root_ir_idx d ir_p ce_m fhs
+                                               ir_ext ce_ext ext_scale ext_bwd
+                                               (hcone_ok tt) (hentries tt) (hassumed_cone tt) (hpos_fn tt) in
+                                           let (h2, _) = r1 in
+                                           h2)
+                                         (λ (_u : Unit) →
+                                           let (_, r1) =
+                                             lookup_cone_pos_sound fhs root_pos root_ir_idx d ir_p ce_m fhs
+                                               ir_ext ce_ext ext_scale ext_bwd
+                                               (hcone_ok tt) (hentries tt) (hassumed_cone tt) (hpos_fn tt) in
+                                           let (_, r2) = r1 in
+                                           let (h3, _) = r2 in
+                                           h3)
+                                         (λ (_u : Unit) →
+                                           let (_, r1) =
+                                             lookup_cone_pos_sound fhs root_pos root_ir_idx d ir_p ce_m fhs
+                                               ir_ext ce_ext ext_scale ext_bwd
+                                               (hcone_ok tt) (hentries tt) (hassumed_cone tt) (hpos_fn tt) in
+                                           let (_, r2) = r1 in
+                                           let (_, h4) = r2 in
+                                           h4))
+                                    (λ (_u : Unit) →
+                                      wbool_and_left (check_data_env d) (check_cone_hints fhs d ir_p fhs)
+                                        (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))
+                                          (wbool_and_right (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                                            (cong ConeSpec WBool cone_spec_ok
+                                              (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                                              (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
+                                              (hv_fn tt)))))
+                                    (λ (_u : Unit) →
+                                      wbool_and_right (check_data_env d) (check_cone_hints fhs d ir_p fhs)
+                                        (wbool_and_right (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))
+                                          (wbool_and_right (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                                            (cong ConeSpec WBool cone_spec_ok
+                                              (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                                              (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
+                                              (hv_fn tt)))))
+                                    (λ (_u : Unit) →
+                                      cong ConeSpec ConeEntries cone_spec_entries
+                                        (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
                                         (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
                                         (hv_fn tt))
-                                      motive (λ sz → AssumedListCorrect sz d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) in
-                                    hassumed tt)
-                                  (λ (_u : Unit) →
-                                    rewrite hlz_fn tt motive (λ nz →
-                                      {(match nz motive (λ _ → WBool)
-                                          | no_none => wfalse
-                                          | no_some found => nat_eq found root_ir_idx)
-                                       ≡ wtrue : WBool}) in
-                                    nat_eq_refl root_ir_idx)))))
+                                    (λ (_u : Unit) →
+                                      rewrite sym StringList assumed (cone_assumed_names ir_p fhs)
+                                        (cong ConeSpec StringList cone_spec_assumed
+                                          (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                                          (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
+                                          (hv_fn tt))
+                                        motive (λ sz → AssumedListCorrect sz d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) in
+                                      hassumed tt)
+                                    (λ (_u : Unit) →
+                                      rewrite hlz_fn tt motive (λ nz →
+                                        {(match nz motive (λ _ → WBool)
+                                            | no_none => wfalse
+                                            | no_some found => nat_eq found root_ir_idx)
+                                         ≡ wtrue : WBool}) in
+                                      nat_eq_refl root_ir_idx))))))
                          (dup_eq_natopt (lookup_cone_ir_idx fhs root_pos) (no_some root_ir_idx) hlz)
                          (dup_eq_irfunopt (lookup_ir_fun_idx ir_p root_ir_idx) (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) hoz)
                          (dup_eq_conespec
-                           (cone_spec (wbool_and (strEq fname fname) (wbool_and (check_data_env d) (check_cone_hints fhs d ir_p fhs))) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                           (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
                            (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
                            hvalid))))
               refl)
@@ -20894,21 +20974,23 @@ def assuming_nil_implies_fun_correct : evidence
             (match fn motive (λ _ → Type)
               | irf_fun ir_name ce_name ntparams params ret _ =>
                 {ir_name ≡ fname : String} ×
-                (Π (+ ir_ext : IRExt) →
-                 Π (+ ce_ext : ExtBif) →
-                 Π (+ ext_scale : Nat) →
-                 Π (+ ext_bwd : ExtBwd) →
-                 Π (+ hassumed : Unit → AssumedListCorrect sl_nil d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
-                 FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
-                   ir_name ce_name ntparams params ret)))) →
+                ({check_cmod_unique ce_m ≡ wtrue : WBool} ×
+                 (Π (+ ir_ext : IRExt) →
+                  Π (+ ce_ext : ExtBif) →
+                  Π (+ ext_scale : Nat) →
+                  Π (+ ext_bwd : ExtBwd) →
+                  Π (+ hassumed : Unit → AssumedListCorrect sl_nil d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
+                  FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
+                    ir_name ce_name ntparams params ret))))) →
       (match lz motive (λ _ → Type)
         | irfo_none => Empty
         | irfo_some fn =>
           (match fn motive (λ _ → Type)
             | irf_fun ir_name ce_name ntparams params ret _ =>
               {ir_name ≡ fname : String} ×
-              FunCorrectExt d ir_p ce_m no_ir_ext no_ext_bif 0 no_ext_bwd
-                ir_name ce_name ntparams params ret)))
+              ({check_cmod_unique ce_m ≡ wtrue : WBool} ×
+               FunCorrectExt d ir_p ce_m no_ir_ext no_ext_bif 0 no_ext_bwd
+                 ir_name ce_name ntparams params ret))))
       | irfo_none => λ (h : Empty) → h
       | irfo_some fn =>
         (match fn motive (λ fnz →
@@ -20916,30 +20998,34 @@ def assuming_nil_implies_fun_correct : evidence
             (match fnz motive (λ _ → Type)
               | irf_fun ir_name ce_name ntparams params ret _ =>
                 {ir_name ≡ fname : String} ×
-                (Π (+ ir_ext : IRExt) →
-                 Π (+ ce_ext : ExtBif) →
-                 Π (+ ext_scale : Nat) →
-                 Π (+ ext_bwd : ExtBwd) →
-                 Π (+ hassumed : Unit → AssumedListCorrect sl_nil d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
-                 FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
-                   ir_name ce_name ntparams params ret))) →
+                ({check_cmod_unique ce_m ≡ wtrue : WBool} ×
+                 (Π (+ ir_ext : IRExt) →
+                  Π (+ ce_ext : ExtBif) →
+                  Π (+ ext_scale : Nat) →
+                  Π (+ ext_bwd : ExtBwd) →
+                  Π (+ hassumed : Unit → AssumedListCorrect sl_nil d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd) →
+                  FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
+                    ir_name ce_name ntparams params ret)))) →
           (match fnz motive (λ _ → Type)
             | irf_fun ir_name ce_name ntparams params ret _ =>
               {ir_name ≡ fname : String} ×
-              FunCorrectExt d ir_p ce_m no_ir_ext no_ext_bif 0 no_ext_bwd
-                ir_name ce_name ntparams params ret))
+              ({check_cmod_unique ce_m ≡ wtrue : WBool} ×
+               FunCorrectExt d ir_p ce_m no_ir_ext no_ext_bif 0 no_ext_bwd
+                 ir_name ce_name ntparams params ret)))
           | irf_fun ir_name ce_name ntparams params ret _ =>
             λ (h :
               {ir_name ≡ fname : String} ×
-              (Π (+ ir_ext : IRExt) →
-               Π (+ ce_ext : ExtBif) →
-               Π (+ ext_scale : Nat) →
-               Π (+ ext_bwd : ExtBwd) →
-               Π (+ hassumed : Unit → Unit) →
-               FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
-                 ir_name ce_name ntparams params ret)) →
-              let (hn, hfn) = h in
-              (hn, hfn no_ir_ext no_ext_bif 0 no_ext_bwd (λ (_u : Unit) → tt)))
+              ({check_cmod_unique ce_m ≡ wtrue : WBool} ×
+               (Π (+ ir_ext : IRExt) →
+                Π (+ ce_ext : ExtBif) →
+                Π (+ ext_scale : Nat) →
+                Π (+ ext_bwd : ExtBwd) →
+                Π (+ hassumed : Unit → Unit) →
+                FunCorrectExt d ir_p ce_m ir_ext ce_ext ext_scale ext_bwd
+                  ir_name ce_name ntparams params ret))) →
+              let (hn, hrest) = h in
+              let (huniq, hfn) = hrest in
+              (hn, (huniq, hfn no_ir_ext no_ext_bif 0 no_ext_bwd (λ (_u : Unit) → tt))))
 
 def check_fun_sim_sound : evidence
   Π (+ d : DataEnv) →
@@ -20954,5 +21040,687 @@ def check_fun_sim_sound : evidence
   λ (hvalid : ValidCone d ir_p ce_m fname hint) →
     assuming_nil_implies_fun_correct d ir_p ce_m fname
       (check_fun_sim_assuming_sound d ir_p ce_m sl_nil fname hint hvalid)
+
+-- ============================================================================
+-- 9.10 Core Erlang {name, arity} uniqueness and BEAM last-definition agreement
+-- ============================================================================
+
+def valid_cone_assuming_implies_cmod_unique : evidence
+  Π (+ d : DataEnv) →
+  Π (+ ir_p : IRProg) →
+  Π (+ ce_m : CMod) →
+  Π (+ assumed : StringList) →
+  Π (+ fname : String) →
+  Π (+ hint : CertHint) →
+  Π (hvalid : ValidConeAssuming d ir_p ce_m assumed fname hint) →
+  {check_cmod_unique ce_m ≡ wtrue : WBool} :=
+  λ (+ d : DataEnv) → λ (+ ir_p : IRProg) → λ (+ ce_m : CMod) →
+  λ (+ assumed : StringList) → λ (+ fname : String) → λ (+ hint : CertHint) →
+    match hint motive (λ hz →
+      Π (hvalid : ValidConeAssuming d ir_p ce_m assumed fname hz) →
+      {check_cmod_unique ce_m ≡ wtrue : WBool})
+      | cert_hint root_pos fhs =>
+        (match lookup_cone_ir_idx fhs root_pos motive (λ lz →
+          Π (hvalid :
+            {(match lz motive (λ _ → ConeSpec)
+                | no_none => cone_spec wfalse fname irfo_none assumed ces_e_nil
+                | no_some _ =>
+                  cone_spec
+                    (cone_ok_all ce_m fname d ir_p fhs)
+                    fname
+                    (lookup_ir_fun ir_p fname)
+                    assumed
+                    (actual_cone_entries d ir_p ce_m fhs))
+             ≡
+             (match lz motive (λ _ → ConeSpec)
+                | no_none => cone_spec wtrue fname irfo_none sl_nil ces_e_nil
+                | no_some root_ir_idx =>
+                  (match lookup_ir_fun_idx ir_p root_ir_idx motive (λ _ → ConeSpec)
+                    | irfo_none => cone_spec wtrue fname irfo_none sl_nil ces_e_nil
+                    | irfo_some root_fn =>
+                      (match root_fn motive (λ _ → ConeSpec)
+                        | irf_fun root_ir_name _ _ _ _ _ =>
+                          cone_spec wtrue root_ir_name (irfo_some root_fn) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))))
+             : ConeSpec}) →
+          {check_cmod_unique ce_m ≡ wtrue : WBool})
+          | no_none =>
+            λ (hvalid : {cone_spec wfalse fname irfo_none assumed ces_e_nil ≡ cone_spec wtrue fname irfo_none sl_nil ces_e_nil : ConeSpec}) →
+              matchEmpty
+                (wfalse_ne_wtrue
+                  (cong ConeSpec WBool cone_spec_ok
+                    (cone_spec wfalse fname irfo_none assumed ces_e_nil)
+                    (cone_spec wtrue fname irfo_none sl_nil ces_e_nil)
+                    hvalid))
+                motive (λ _ → {check_cmod_unique ce_m ≡ wtrue : WBool})
+          | no_some root_ir_idx =>
+            (match lookup_ir_fun_idx ir_p root_ir_idx motive (λ oz →
+              Π (hvalid :
+                {cone_spec
+                  (cone_ok_all ce_m fname d ir_p fhs)
+                  fname
+                  (lookup_ir_fun ir_p fname)
+                  assumed
+                  (actual_cone_entries d ir_p ce_m fhs)
+                 ≡
+                 (match oz motive (λ _ → ConeSpec)
+                    | irfo_none => cone_spec wtrue fname irfo_none sl_nil ces_e_nil
+                    | irfo_some root_fn =>
+                      (match root_fn motive (λ _ → ConeSpec)
+                        | irf_fun root_ir_name _ _ _ _ _ =>
+                          cone_spec wtrue root_ir_name (irfo_some root_fn) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs)))
+                 : ConeSpec}) →
+              {check_cmod_unique ce_m ≡ wtrue : WBool})
+              | irfo_none =>
+                λ (hvalid :
+                  {cone_spec
+                    (cone_ok_all ce_m fname d ir_p fhs)
+                    fname
+                    (lookup_ir_fun ir_p fname)
+                    assumed
+                    (actual_cone_entries d ir_p ce_m fhs)
+                   ≡ cone_spec wtrue fname irfo_none sl_nil ces_e_nil : ConeSpec}) →
+                  wbool_and_left (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                    (cong ConeSpec WBool cone_spec_ok
+                      (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                      (cone_spec wtrue fname irfo_none sl_nil ces_e_nil)
+                      hvalid)
+              | irfo_some root_fn =>
+                (match root_fn motive (λ fnz →
+                  Π (hvalid :
+                    {cone_spec
+                      (cone_ok_all ce_m fname d ir_p fhs)
+                      fname
+                      (lookup_ir_fun ir_p fname)
+                      assumed
+                      (actual_cone_entries d ir_p ce_m fhs)
+                     ≡
+                     (match fnz motive (λ _ → ConeSpec)
+                        | irf_fun root_ir_name _ _ _ _ _ =>
+                          cone_spec wtrue root_ir_name (irfo_some fnz) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
+                     : ConeSpec}) →
+                  {check_cmod_unique ce_m ≡ wtrue : WBool})
+                  | irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body =>
+                    λ (hvalid :
+                      {cone_spec
+                        (cone_ok_all ce_m fname d ir_p fhs)
+                        fname
+                        (lookup_ir_fun ir_p fname)
+                        assumed
+                        (actual_cone_entries d ir_p ce_m fhs)
+                       ≡ cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs) : ConeSpec}) →
+                      wbool_and_left (check_cmod_unique ce_m) (cone_ok_core fname d ir_p fhs)
+                        (cong ConeSpec WBool cone_spec_ok
+                          (cone_spec (cone_ok_all ce_m fname d ir_p fhs) fname (lookup_ir_fun ir_p fname) assumed (actual_cone_entries d ir_p ce_m fhs))
+                          (cone_spec wtrue root_ir_name (irfo_some (irf_fun root_ir_name root_ce_name root_ntp root_params root_ret root_ir_body)) (cone_assumed_names ir_p fhs) (expected_cone_entries d ir_p fhs))
+                          hvalid))))
+
+def valid_cone_implies_cmod_unique : evidence
+  Π (+ d : DataEnv) →
+  Π (+ ir_p : IRProg) →
+  Π (+ ce_m : CMod) →
+  Π (+ fname : String) →
+  Π (+ hint : CertHint) →
+  Π (hvalid : ValidCone d ir_p ce_m fname hint) →
+  {check_cmod_unique ce_m ≡ wtrue : WBool} :=
+  λ (+ d : DataEnv) → λ (+ ir_p : IRProg) → λ (+ ce_m : CMod) →
+  λ (+ fname : String) → λ (+ hint : CertHint) →
+  λ (hvalid : ValidCone d ir_p ce_m fname hint) →
+    valid_cone_assuming_implies_cmod_unique d ir_p ce_m sl_nil fname hint hvalid
+
+def dup_eq_cfun : evidence
+  Π (+ x : CFun) → Π (+ y : CFun) →
+  Π (h : {x ≡ y : CFun}) →
+  (Unit → {x ≡ y : CFun}) :=
+  λ (+ x : CFun) → λ (+ y : CFun) → λ (h : {x ≡ y : CFun}) →
+    rewrite sym CFun x y h motive (λ z → Unit → {x ≡ z : CFun}) in
+    (λ (_u : Unit) → refl)
+
+def dup_eq_cfunopt : evidence
+  Π (+ x : CFunOpt) → Π (+ y : CFunOpt) →
+  Π (h : {x ≡ y : CFunOpt}) →
+  (Unit → {x ≡ y : CFunOpt}) :=
+  λ (+ x : CFunOpt) → λ (+ y : CFunOpt) → λ (h : {x ≡ y : CFunOpt}) →
+    rewrite sym CFunOpt x y h motive (λ z → Unit → {x ≡ z : CFunOpt}) in
+    (λ (_u : Unit) → refl)
+
+def eq_trans_cfunopt : evidence
+  Π (+ x : CFunOpt) → Π (+ y : CFunOpt) → Π (+ z : CFunOpt) →
+  Π (h1 : {x ≡ y : CFunOpt}) →
+  Π (h2 : {y ≡ z : CFunOpt}) →
+  {x ≡ z : CFunOpt} :=
+  λ (+ _x : CFunOpt) → λ (+ _y : CFunOpt) → λ (+ z : CFunOpt) →
+  λ (h1 : {_x ≡ _y : CFunOpt}) →
+  λ (h2 : {_y ≡ z : CFunOpt}) →
+    rewrite h1 motive (λ w → {w ≡ z : CFunOpt}) in h2
+
+def nat_eq_false_sym : evidence
+  Π (+ a : Nat) → Π (+ b : Nat) →
+  Π (h : {nat_eq a b ≡ wfalse : WBool}) →
+  {nat_eq b a ≡ wfalse : WBool} :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    (match nat_eq b a motive (λ bz →
+      Π (hbz : {nat_eq b a ≡ bz : WBool}) →
+      Π (h : {nat_eq a b ≡ wfalse : WBool}) →
+      {bz ≡ wfalse : WBool})
+      | wtrue =>
+        λ (hbz : {nat_eq b a ≡ wtrue : WBool}) →
+        λ (h : {nat_eq a b ≡ wfalse : WBool}) →
+          matchEmpty
+            (wfalse_ne_wtrue
+              (rewrite sym WBool (nat_eq a b) wfalse h motive (λ wz → {wz ≡ wtrue : WBool}) in
+               rewrite nat_eq_sound b a hbz motive (λ z → {nat_eq a z ≡ wtrue : WBool}) in
+               nat_eq_refl a))
+            motive (λ _ → {wtrue ≡ wfalse : WBool})
+      | wfalse =>
+        λ (_hbz : {nat_eq b a ≡ wfalse : WBool}) →
+        λ (_h : {nat_eq a b ≡ wfalse : WBool}) →
+          refl)
+    refl
+
+def cfun_sig_diff_no_match_left : evidence
+  Π (+ n1 : String) → Π (+ a1 : Nat) →
+  Π (+ n2 : String) → Π (+ a2 : Nat) →
+  Π (+ body1 : CExpr) → Π (+ fallback : CFunOpt) →
+  Π (hdiff : {cfun_sig_diff n1 a1 n2 a2 ≡ wtrue : WBool}) →
+  {(match strEq n1 n2 motive (λ _ → CFunOpt)
+      | wtrue =>
+        (match nat_eq a1 a2 motive (λ _ → CFunOpt)
+          | wtrue => cfo_some body1
+          | wfalse => fallback)
+      | wfalse => fallback)
+   ≡ fallback : CFunOpt} :=
+  λ (+ n1 : String) → λ (+ a1 : Nat) →
+  λ (+ n2 : String) → λ (+ a2 : Nat) →
+  λ (+ body1 : CExpr) → λ (+ fallback : CFunOpt) →
+    match strEq n1 n2 motive (λ sz →
+      Π (hdiff :
+        {(match sz motive (λ _ → WBool)
+            | wtrue => wbool_not (nat_eq a1 a2)
+            | wfalse =>
+              (match strEq n2 n1 motive (λ _ → WBool)
+                | wtrue => wbool_not (nat_eq a1 a2)
+                | wfalse => wtrue))
+         ≡ wtrue : WBool}) →
+      {(match sz motive (λ _ → CFunOpt)
+          | wtrue =>
+            (match nat_eq a1 a2 motive (λ _ → CFunOpt)
+              | wtrue => cfo_some body1
+              | wfalse => fallback)
+          | wfalse => fallback)
+       ≡ fallback : CFunOpt})
+      | wtrue =>
+        λ (hdiff : {wbool_not (nat_eq a1 a2) ≡ wtrue : WBool}) →
+          rewrite wbool_not_true_eq_false (nat_eq a1 a2) hdiff
+            motive (λ az →
+              {(match az motive (λ _ → CFunOpt)
+                  | wtrue => cfo_some body1
+                  | wfalse => fallback)
+               ≡ fallback : CFunOpt}) in
+          refl
+      | wfalse =>
+        λ (_hdiff :
+          {(match strEq n2 n1 motive (λ _ → WBool)
+              | wtrue => wbool_not (nat_eq a1 a2)
+              | wfalse => wtrue)
+           ≡ wtrue : WBool}) →
+          refl
+
+def cfun_sig_diff_sym : evidence
+  Π (+ n1 : String) → Π (+ a1 : Nat) →
+  Π (+ n2 : String) → Π (+ a2 : Nat) →
+  Π (hdiff : {cfun_sig_diff n1 a1 n2 a2 ≡ wtrue : WBool}) →
+  {cfun_sig_diff n2 a2 n1 a1 ≡ wtrue : WBool} :=
+  λ (+ n1 : String) → λ (+ a1 : Nat) →
+  λ (+ n2 : String) → λ (+ a2 : Nat) →
+    match strEq n1 n2 motive (λ s12 →
+      Π (hdiff :
+        {(match s12 motive (λ _ → WBool)
+            | wtrue => wbool_not (nat_eq a1 a2)
+            | wfalse =>
+              (match strEq n2 n1 motive (λ _ → WBool)
+                | wtrue => wbool_not (nat_eq a1 a2)
+                | wfalse => wtrue))
+         ≡ wtrue : WBool}) →
+      {(match strEq n2 n1 motive (λ _ → WBool)
+          | wtrue => wbool_not (nat_eq a2 a1)
+          | wfalse =>
+            (match s12 motive (λ _ → WBool)
+              | wtrue => wbool_not (nat_eq a2 a1)
+              | wfalse => wtrue))
+       ≡ wtrue : WBool})
+      | wtrue =>
+        (match strEq n2 n1 motive (λ s21 →
+          Π (hdiff : {wbool_not (nat_eq a1 a2) ≡ wtrue : WBool}) →
+          {(match s21 motive (λ _ → WBool)
+              | wtrue => wbool_not (nat_eq a2 a1)
+              | wfalse => wbool_not (nat_eq a2 a1))
+           ≡ wtrue : WBool})
+          | wtrue =>
+            λ (hdiff : {wbool_not (nat_eq a1 a2) ≡ wtrue : WBool}) →
+              rewrite nat_eq_false_sym a1 a2 (wbool_not_true_eq_false (nat_eq a1 a2) hdiff)
+                motive (λ az → {wbool_not az ≡ wtrue : WBool}) in
+              refl
+          | wfalse =>
+            λ (hdiff : {wbool_not (nat_eq a1 a2) ≡ wtrue : WBool}) →
+              rewrite nat_eq_false_sym a1 a2 (wbool_not_true_eq_false (nat_eq a1 a2) hdiff)
+                motive (λ az → {wbool_not az ≡ wtrue : WBool}) in
+              refl)
+      | wfalse =>
+        (match strEq n2 n1 motive (λ s21 →
+          Π (hdiff :
+            {(match s21 motive (λ _ → WBool)
+                | wtrue => wbool_not (nat_eq a1 a2)
+                | wfalse => wtrue)
+             ≡ wtrue : WBool}) →
+          {(match s21 motive (λ _ → WBool)
+              | wtrue => wbool_not (nat_eq a2 a1)
+              | wfalse => wtrue)
+           ≡ wtrue : WBool})
+          | wtrue =>
+            λ (hdiff : {wbool_not (nat_eq a1 a2) ≡ wtrue : WBool}) →
+              rewrite nat_eq_false_sym a1 a2 (wbool_not_true_eq_false (nat_eq a1 a2) hdiff)
+                motive (λ az → {wbool_not az ≡ wtrue : WBool}) in
+              refl
+          | wfalse => λ (_hdiff : {wtrue ≡ wtrue : WBool}) → refl)
+
+def cfun_sig_diff_no_match_right : evidence
+  Π (+ n1 : String) → Π (+ a1 : Nat) →
+  Π (+ n2 : String) → Π (+ a2 : Nat) →
+  Π (+ body2 : CExpr) → Π (+ fallback : CFunOpt) →
+  Π (hdiff : {cfun_sig_diff n1 a1 n2 a2 ≡ wtrue : WBool}) →
+  {(match strEq n2 n1 motive (λ _ → CFunOpt)
+      | wtrue =>
+        (match nat_eq a2 a1 motive (λ _ → CFunOpt)
+          | wtrue => cfo_some body2
+          | wfalse => fallback)
+      | wfalse => fallback)
+   ≡ fallback : CFunOpt} :=
+  λ (+ n1 : String) → λ (+ a1 : Nat) →
+  λ (+ n2 : String) → λ (+ a2 : Nat) →
+  λ (+ body2 : CExpr) → λ (+ fallback : CFunOpt) →
+  λ (hdiff : {cfun_sig_diff n1 a1 n2 a2 ≡ wtrue : WBool}) →
+    cfun_sig_diff_no_match_left n2 a2 n1 a1 body2 fallback (cfun_sig_diff_sym n1 a1 n2 a2 hdiff)
+
+def cfun_fresh_lookup_last_none : evidence
+  Π (rest : CFuns) →
+  Π (+ name : String) →
+  Π (+ arity : Nat) →
+  Π (hfresh : {cfun_fresh name arity rest ≡ wtrue : WBool}) →
+  {lookup_funs_last rest name arity ≡ cfo_none : CFunOpt} :=
+  λ (rest : CFuns) →
+    match rest motive (λ rz →
+      Π (+ name : String) →
+      Π (+ arity : Nat) →
+      Π (hfresh : {cfun_fresh name arity rz ≡ wtrue : WBool}) →
+      {lookup_funs_last rz name arity ≡ cfo_none : CFunOpt})
+      | cfs_nil =>
+        λ (+ _name : String) → λ (+ _arity : Nat) →
+        λ (_hfresh : {wtrue ≡ wtrue : WBool}) →
+          refl
+      | cfs_cons fn2 tl =>
+        (match fn2 motive (λ fz →
+          Π (+ name : String) →
+          Π (+ arity : Nat) →
+          Π (hfresh : {cfun_fresh name arity (cfs_cons fz tl) ≡ wtrue : WBool}) →
+          {lookup_funs_last (cfs_cons fz tl) name arity ≡ cfo_none : CFunOpt})
+          | c_fun n2 a2 b2 =>
+            λ (+ name : String) → λ (+ arity : Nat) →
+            λ (hfresh : {wbool_and (cfun_sig_diff name arity n2 a2) (cfun_fresh name arity tl) ≡ wtrue : WBool}) →
+              ((λ (+ hf_fn : Unit → {wbool_and (cfun_sig_diff name arity n2 a2) (cfun_fresh name arity tl) ≡ wtrue : WBool}) →
+                  rewrite cfun_fresh_lookup_last_none tl name arity
+                    (wbool_and_right (cfun_sig_diff name arity n2 a2) (cfun_fresh name arity tl) (hf_fn tt))
+                    motive (λ lz →
+                      {(match lz motive (λ _ → CFunOpt)
+                          | cfo_none =>
+                            (match strEq n2 name motive (λ _ → CFunOpt)
+                              | wtrue =>
+                                (match nat_eq a2 arity motive (λ _ → CFunOpt)
+                                  | wtrue => cfo_some b2
+                                  | wfalse => cfo_none)
+                              | wfalse => cfo_none)
+                          | cfo_some body2 => cfo_some body2)
+                       ≡ cfo_none : CFunOpt}) in
+                  cfun_sig_diff_no_match_right name arity n2 a2 b2 cfo_none
+                    (wbool_and_left (cfun_sig_diff name arity n2 a2) (cfun_fresh name arity tl) (hf_fn tt)))
+               (dup_eq_wbool (wbool_and (cfun_sig_diff name arity n2 a2) (cfun_fresh name arity tl)) wtrue hfresh)))
+
+def CFunAtIdx : spec
+  Π (defs : CFuns) →
+  Π (+ idx : Nat) →
+  Π (+ name : String) →
+  Π (+ arity : Nat) →
+  Π (+ body : CExpr) →
+  Type :=
+  λ (defs : CFuns) → λ (+ idx : Nat) → λ (+ name : String) → λ (+ arity : Nat) → λ (+ body : CExpr) →
+    match defs motive (λ _ → Type)
+      | cfs_nil => Empty
+      | cfs_cons fn rest =>
+        (match idx motive (λ _ → Type)
+          | 0 => {fn ≡ c_fun name arity body : CFun}
+          | suc j => CFunAtIdx rest j name arity body)
+
+def CModFunAtIdx : spec
+  Π (+ mod : CMod) →
+  Π (+ idx : Nat) →
+  Π (+ name : String) →
+  Π (+ arity : Nat) →
+  Π (+ body : CExpr) →
+  Type :=
+  λ (+ mod : CMod) → λ (+ idx : Nat) → λ (+ name : String) → λ (+ arity : Nat) → λ (+ body : CExpr) →
+    match mod motive (λ _ → Type)
+      | c_mod _ defs => CFunAtIdx defs idx name arity body
+
+def dup_cfun_at_idx : evidence
+  Π (defs : CFuns) →
+  Π (+ idx : Nat) →
+  Π (+ name : String) →
+  Π (+ arity : Nat) →
+  Π (+ body : CExpr) →
+  Π (h : CFunAtIdx defs idx name arity body) →
+  (Unit → CFunAtIdx defs idx name arity body) :=
+  λ (defs : CFuns) →
+    match defs motive (λ dz →
+      Π (+ idx : Nat) →
+      Π (+ name : String) →
+      Π (+ arity : Nat) →
+      Π (+ body : CExpr) →
+      Π (h : CFunAtIdx dz idx name arity body) →
+      (Unit → CFunAtIdx dz idx name arity body))
+      | cfs_nil =>
+        λ (+ _idx : Nat) → λ (+ _name : String) → λ (+ _arity : Nat) → λ (+ _body : CExpr) →
+        λ (h : Empty) →
+          matchEmpty h motive (λ _ → Unit → Empty)
+      | cfs_cons fn rest =>
+        λ (+ idx : Nat) → λ (+ name : String) → λ (+ arity : Nat) → λ (+ body : CExpr) →
+          (match idx motive (λ iz →
+            Π (h : CFunAtIdx (cfs_cons fn rest) iz name arity body) →
+            (Unit → CFunAtIdx (cfs_cons fn rest) iz name arity body))
+            | 0 =>
+              λ (h : {fn ≡ c_fun name arity body : CFun}) →
+                dup_eq_cfun fn (c_fun name arity body) h
+            | suc j =>
+              λ (h : CFunAtIdx rest j name arity body) →
+                dup_cfun_at_idx rest j name arity body h)
+
+def cfun_fresh_at_idx : evidence
+  Π (defs : CFuns) →
+  Π (+ idx : Nat) →
+  Π (+ n0 : String) →
+  Π (+ a0 : Nat) →
+  Π (+ name : String) →
+  Π (+ arity : Nat) →
+  Π (+ body : CExpr) →
+  Π (hfresh : {cfun_fresh n0 a0 defs ≡ wtrue : WBool}) →
+  Π (hmem : CFunAtIdx defs idx name arity body) →
+  {cfun_sig_diff n0 a0 name arity ≡ wtrue : WBool} :=
+  λ (defs : CFuns) →
+    match defs motive (λ dz →
+      Π (+ idx : Nat) →
+      Π (+ n0 : String) →
+      Π (+ a0 : Nat) →
+      Π (+ name : String) →
+      Π (+ arity : Nat) →
+      Π (+ body : CExpr) →
+      Π (hfresh : {cfun_fresh n0 a0 dz ≡ wtrue : WBool}) →
+      Π (hmem : CFunAtIdx dz idx name arity body) →
+      {cfun_sig_diff n0 a0 name arity ≡ wtrue : WBool})
+      | cfs_nil =>
+        λ (+ _idx : Nat) → λ (+ n0 : String) → λ (+ a0 : Nat) →
+        λ (+ name : String) → λ (+ arity : Nat) → λ (+ _body : CExpr) →
+        λ (_hfresh : {wtrue ≡ wtrue : WBool}) →
+        λ (hmem : Empty) →
+          matchEmpty hmem motive (λ _ → {cfun_sig_diff n0 a0 name arity ≡ wtrue : WBool})
+      | cfs_cons fn2 tl =>
+        λ (+ idx : Nat) → λ (+ n0 : String) → λ (+ a0 : Nat) →
+        λ (+ name : String) → λ (+ arity : Nat) → λ (+ body : CExpr) →
+          (match idx motive (λ iz →
+            Π (hfresh : {cfun_fresh n0 a0 (cfs_cons fn2 tl) ≡ wtrue : WBool}) →
+            Π (hmem : CFunAtIdx (cfs_cons fn2 tl) iz name arity body) →
+            {cfun_sig_diff n0 a0 name arity ≡ wtrue : WBool})
+            | 0 =>
+              λ (hfresh : {cfun_fresh n0 a0 (cfs_cons fn2 tl) ≡ wtrue : WBool}) →
+              λ (hmem : {fn2 ≡ c_fun name arity body : CFun}) →
+                (rewrite hmem motive (λ fz →
+                  Π (hf : {cfun_fresh n0 a0 (cfs_cons fz tl) ≡ wtrue : WBool}) →
+                  {cfun_sig_diff n0 a0 name arity ≡ wtrue : WBool}) in
+                 λ (hf : {wbool_and (cfun_sig_diff n0 a0 name arity) (cfun_fresh n0 a0 tl) ≡ wtrue : WBool}) →
+                   wbool_and_left (cfun_sig_diff n0 a0 name arity) (cfun_fresh n0 a0 tl) hf)
+                hfresh
+            | suc j =>
+              (match fn2 motive (λ fz →
+                Π (hfresh : {cfun_fresh n0 a0 (cfs_cons fz tl) ≡ wtrue : WBool}) →
+                Π (hmem : CFunAtIdx tl j name arity body) →
+                {cfun_sig_diff n0 a0 name arity ≡ wtrue : WBool})
+                | c_fun n2 a2 _b2 =>
+                  λ (hfresh : {wbool_and (cfun_sig_diff n0 a0 n2 a2) (cfun_fresh n0 a0 tl) ≡ wtrue : WBool}) →
+                  λ (hmem : CFunAtIdx tl j name arity body) →
+                    cfun_fresh_at_idx tl j n0 a0 name arity body
+                      (wbool_and_right (cfun_sig_diff n0 a0 n2 a2) (cfun_fresh n0 a0 tl) hfresh)
+                      hmem))
+
+def unique_cfuns_idx_lookup : evidence
+  Π (defs : CFuns) →
+  Π (+ idx : Nat) →
+  Π (+ name : String) →
+  Π (+ arity : Nat) →
+  Π (+ body : CExpr) →
+  Π (huniq : {check_cfuns_unique defs ≡ wtrue : WBool}) →
+  Π (hmem : CFunAtIdx defs idx name arity body) →
+  ({lookup_funs defs name arity ≡ cfo_some body : CFunOpt} ×
+   ({lookup_funs_last defs name arity ≡ cfo_some body : CFunOpt} ×
+    {lookup_funs defs name arity ≡ lookup_funs_last defs name arity : CFunOpt})) :=
+  λ (defs : CFuns) →
+    match defs motive (λ dz →
+      Π (+ idx : Nat) →
+      Π (+ name : String) →
+      Π (+ arity : Nat) →
+      Π (+ body : CExpr) →
+      Π (huniq : {check_cfuns_unique dz ≡ wtrue : WBool}) →
+      Π (hmem : CFunAtIdx dz idx name arity body) →
+      ({lookup_funs dz name arity ≡ cfo_some body : CFunOpt} ×
+       ({lookup_funs_last dz name arity ≡ cfo_some body : CFunOpt} ×
+        {lookup_funs dz name arity ≡ lookup_funs_last dz name arity : CFunOpt})))
+      | cfs_nil =>
+        λ (+ _idx : Nat) → λ (+ name : String) → λ (+ arity : Nat) → λ (+ body : CExpr) →
+        λ (_huniq : {wtrue ≡ wtrue : WBool}) →
+        λ (hmem : Empty) →
+          matchEmpty hmem motive (λ _ →
+            ({cfo_none ≡ cfo_some body : CFunOpt} ×
+             ({cfo_none ≡ cfo_some body : CFunOpt} ×
+              {cfo_none ≡ cfo_none : CFunOpt})))
+      | cfs_cons fn rest =>
+        λ (+ idx : Nat) → λ (+ name : String) → λ (+ arity : Nat) → λ (+ body : CExpr) →
+          (match idx motive (λ iz →
+            Π (huniq : {check_cfuns_unique (cfs_cons fn rest) ≡ wtrue : WBool}) →
+            Π (hmem : CFunAtIdx (cfs_cons fn rest) iz name arity body) →
+            ({lookup_funs (cfs_cons fn rest) name arity ≡ cfo_some body : CFunOpt} ×
+             ({lookup_funs_last (cfs_cons fn rest) name arity ≡ cfo_some body : CFunOpt} ×
+              {lookup_funs (cfs_cons fn rest) name arity ≡ lookup_funs_last (cfs_cons fn rest) name arity : CFunOpt})))
+            | 0 =>
+              λ (huniq : {check_cfuns_unique (cfs_cons fn rest) ≡ wtrue : WBool}) →
+              λ (hmem : {fn ≡ c_fun name arity body : CFun}) →
+                (rewrite hmem motive (λ fz →
+                  Π (hu : {check_cfuns_unique (cfs_cons fz rest) ≡ wtrue : WBool}) →
+                  ({lookup_funs (cfs_cons fz rest) name arity ≡ cfo_some body : CFunOpt} ×
+                   ({lookup_funs_last (cfs_cons fz rest) name arity ≡ cfo_some body : CFunOpt} ×
+                    {lookup_funs (cfs_cons fz rest) name arity ≡ lookup_funs_last (cfs_cons fz rest) name arity : CFunOpt}))) in
+                 λ (hu : {wbool_and (strEq name name) (wbool_and (cfun_fresh name arity rest) (check_cfuns_unique rest)) ≡ wtrue : WBool}) →
+                   ((λ (+ hu_fn : Unit → {wbool_and (strEq name name) (wbool_and (cfun_fresh name arity rest) (check_cfuns_unique rest)) ≡ wtrue : WBool}) →
+                       ((λ (+ hfirst_fn : Unit → {lookup_funs (cfs_cons (c_fun name arity body) rest) name arity ≡ cfo_some body : CFunOpt}) →
+                         λ (+ hlast_fn : Unit → {lookup_funs_last (cfs_cons (c_fun name arity body) rest) name arity ≡ cfo_some body : CFunOpt}) →
+                           ( hfirst_fn tt,
+                             ( hlast_fn tt,
+                               eq_trans_cfunopt
+                                 (lookup_funs (cfs_cons (c_fun name arity body) rest) name arity)
+                                 (cfo_some body)
+                                 (lookup_funs_last (cfs_cons (c_fun name arity body) rest) name arity)
+                                 (hfirst_fn tt)
+                                 (sym CFunOpt (lookup_funs_last (cfs_cons (c_fun name arity body) rest) name arity) (cfo_some body) (hlast_fn tt)) ) ))
+                        (dup_eq_cfunopt
+                          (lookup_funs (cfs_cons (c_fun name arity body) rest) name arity)
+                          (cfo_some body)
+                          (rewrite wbool_and_left (strEq name name) (wbool_and (cfun_fresh name arity rest) (check_cfuns_unique rest)) (hu_fn tt)
+                             motive (λ sz →
+                               {(match sz motive (λ _ → CFunOpt)
+                                   | wtrue =>
+                                     (match nat_eq arity arity motive (λ _ → CFunOpt)
+                                       | wtrue => cfo_some body
+                                       | wfalse => lookup_funs rest name arity)
+                                   | wfalse => lookup_funs rest name arity)
+                                ≡ cfo_some body : CFunOpt}) in
+                           rewrite nat_eq_refl arity
+                             motive (λ az →
+                               {(match az motive (λ _ → CFunOpt)
+                                   | wtrue => cfo_some body
+                                   | wfalse => lookup_funs rest name arity)
+                                ≡ cfo_some body : CFunOpt}) in
+                           refl))
+                        (dup_eq_cfunopt
+                          (lookup_funs_last (cfs_cons (c_fun name arity body) rest) name arity)
+                          (cfo_some body)
+                          (rewrite
+                             cfun_fresh_lookup_last_none rest name arity
+                               (wbool_and_left (cfun_fresh name arity rest) (check_cfuns_unique rest)
+                                 (wbool_and_right (strEq name name) (wbool_and (cfun_fresh name arity rest) (check_cfuns_unique rest)) (hu_fn tt)))
+                             motive (λ lz →
+                               {(match lz motive (λ _ → CFunOpt)
+                                   | cfo_none =>
+                                     (match strEq name name motive (λ _ → CFunOpt)
+                                       | wtrue =>
+                                         (match nat_eq arity arity motive (λ _ → CFunOpt)
+                                           | wtrue => cfo_some body
+                                           | wfalse => cfo_none)
+                                       | wfalse => cfo_none)
+                                   | cfo_some body2 => cfo_some body2)
+                                ≡ cfo_some body : CFunOpt}) in
+                           rewrite wbool_and_left (strEq name name) (wbool_and (cfun_fresh name arity rest) (check_cfuns_unique rest)) (hu_fn tt)
+                             motive (λ sz →
+                               {(match sz motive (λ _ → CFunOpt)
+                                   | wtrue =>
+                                     (match nat_eq arity arity motive (λ _ → CFunOpt)
+                                       | wtrue => cfo_some body
+                                       | wfalse => cfo_none)
+                                   | wfalse => cfo_none)
+                                ≡ cfo_some body : CFunOpt}) in
+                           rewrite nat_eq_refl arity
+                             motive (λ az →
+                               {(match az motive (λ _ → CFunOpt)
+                                   | wtrue => cfo_some body
+                                   | wfalse => cfo_none)
+                                ≡ cfo_some body : CFunOpt}) in
+                           refl))))
+                    (dup_eq_wbool
+                      (wbool_and (strEq name name) (wbool_and (cfun_fresh name arity rest) (check_cfuns_unique rest)))
+                      wtrue
+                      hu)))
+                huniq
+            | suc j =>
+              (match fn motive (λ fz →
+                Π (huniq : {check_cfuns_unique (cfs_cons fz rest) ≡ wtrue : WBool}) →
+                Π (hmem : CFunAtIdx rest j name arity body) →
+                ({lookup_funs (cfs_cons fz rest) name arity ≡ cfo_some body : CFunOpt} ×
+                 ({lookup_funs_last (cfs_cons fz rest) name arity ≡ cfo_some body : CFunOpt} ×
+                  {lookup_funs (cfs_cons fz rest) name arity ≡ lookup_funs_last (cfs_cons fz rest) name arity : CFunOpt})))
+                | c_fun n0 a0 b0 =>
+                  λ (huniq : {wbool_and (strEq n0 n0) (wbool_and (cfun_fresh n0 a0 rest) (check_cfuns_unique rest)) ≡ wtrue : WBool}) →
+                  λ (hmem : CFunAtIdx rest j name arity body) →
+                    ((λ (+ hu_fn : Unit → {wbool_and (strEq n0 n0) (wbool_and (cfun_fresh n0 a0 rest) (check_cfuns_unique rest)) ≡ wtrue : WBool}) →
+                      λ (+ hm_fn : Unit → CFunAtIdx rest j name arity body) →
+                        let (hfirst_rest, hpair_rest) =
+                          unique_cfuns_idx_lookup rest j name arity body
+                            (wbool_and_right (cfun_fresh n0 a0 rest) (check_cfuns_unique rest)
+                              (wbool_and_right (strEq n0 n0) (wbool_and (cfun_fresh n0 a0 rest) (check_cfuns_unique rest)) (hu_fn tt)))
+                            (hm_fn tt) in
+                        let (hlast_rest, _) = hpair_rest in
+                        ((λ (+ hfirst_fn : Unit → {lookup_funs (cfs_cons (c_fun n0 a0 b0) rest) name arity ≡ cfo_some body : CFunOpt}) →
+                          λ (+ hlast_fn : Unit → {lookup_funs_last (cfs_cons (c_fun n0 a0 b0) rest) name arity ≡ cfo_some body : CFunOpt}) →
+                            ( hfirst_fn tt,
+                              ( hlast_fn tt,
+                                eq_trans_cfunopt
+                                  (lookup_funs (cfs_cons (c_fun n0 a0 b0) rest) name arity)
+                                  (cfo_some body)
+                                  (lookup_funs_last (cfs_cons (c_fun n0 a0 b0) rest) name arity)
+                                  (hfirst_fn tt)
+                                  (sym CFunOpt (lookup_funs_last (cfs_cons (c_fun n0 a0 b0) rest) name arity) (cfo_some body) (hlast_fn tt)) ) ))
+                         (dup_eq_cfunopt
+                           (lookup_funs (cfs_cons (c_fun n0 a0 b0) rest) name arity)
+                           (cfo_some body)
+                           (eq_trans_cfunopt
+                             (lookup_funs (cfs_cons (c_fun n0 a0 b0) rest) name arity)
+                             (lookup_funs rest name arity)
+                             (cfo_some body)
+                             (cfun_sig_diff_no_match_left n0 a0 name arity b0 (lookup_funs rest name arity)
+                               (cfun_fresh_at_idx rest j n0 a0 name arity body
+                                 (wbool_and_left (cfun_fresh n0 a0 rest) (check_cfuns_unique rest)
+                                   (wbool_and_right (strEq n0 n0) (wbool_and (cfun_fresh n0 a0 rest) (check_cfuns_unique rest)) (hu_fn tt)))
+                                 (hm_fn tt)))
+                             hfirst_rest))
+                         (dup_eq_cfunopt
+                           (lookup_funs_last (cfs_cons (c_fun n0 a0 b0) rest) name arity)
+                           (cfo_some body)
+                           (rewrite hlast_rest
+                              motive (λ lz →
+                                {(match lz motive (λ _ → CFunOpt)
+                                    | cfo_none =>
+                                      (match strEq n0 name motive (λ _ → CFunOpt)
+                                        | wtrue =>
+                                          (match nat_eq a0 arity motive (λ _ → CFunOpt)
+                                            | wtrue => cfo_some b0
+                                            | wfalse => cfo_none)
+                                        | wfalse => cfo_none)
+                                    | cfo_some body2 => cfo_some body2)
+                                 ≡ cfo_some body : CFunOpt}) in
+                            refl))))
+                     (dup_eq_wbool
+                       (wbool_and (strEq n0 n0) (wbool_and (cfun_fresh n0 a0 rest) (check_cfuns_unique rest)))
+                       wtrue
+                       huniq)
+                     (dup_cfun_at_idx rest j name arity body hmem))))
+
+def unique_cmod_idx_lookup : evidence
+  Π (+ mod : CMod) →
+  Π (+ idx : Nat) →
+  Π (+ name : String) →
+  Π (+ arity : Nat) →
+  Π (+ body : CExpr) →
+  Π (huniq : {check_cmod_unique mod ≡ wtrue : WBool}) →
+  Π (hmem : CModFunAtIdx mod idx name arity body) →
+  ({lookup_fun mod name arity ≡ cfo_some body : CFunOpt} ×
+   ({lookup_fun_last mod name arity ≡ cfo_some body : CFunOpt} ×
+    {lookup_fun mod name arity ≡ lookup_fun_last mod name arity : CFunOpt})) :=
+  λ (+ mod : CMod) →
+    match mod motive (λ mz →
+      Π (+ idx : Nat) →
+      Π (+ name : String) →
+      Π (+ arity : Nat) →
+      Π (+ body : CExpr) →
+      Π (huniq : {check_cmod_unique mz ≡ wtrue : WBool}) →
+      Π (hmem : CModFunAtIdx mz idx name arity body) →
+      ({lookup_fun mz name arity ≡ cfo_some body : CFunOpt} ×
+       ({lookup_fun_last mz name arity ≡ cfo_some body : CFunOpt} ×
+        {lookup_fun mz name arity ≡ lookup_fun_last mz name arity : CFunOpt})))
+      | c_mod _mname defs =>
+        λ (+ idx : Nat) → λ (+ name : String) → λ (+ arity : Nat) → λ (+ body : CExpr) →
+        λ (huniq : {check_cfuns_unique defs ≡ wtrue : WBool}) →
+        λ (hmem : CFunAtIdx defs idx name arity body) →
+          unique_cfuns_idx_lookup defs idx name arity body huniq hmem
+
+def first_and_last_some_imply_lookup_eq : evidence
+  Π (+ mod : CMod) →
+  Π (+ name : String) →
+  Π (+ arity : Nat) →
+  Π (+ body : CExpr) →
+  Π (hfirst : {lookup_fun mod name arity ≡ cfo_some body : CFunOpt}) →
+  Π (hlast : {lookup_fun_last mod name arity ≡ cfo_some body : CFunOpt}) →
+  {lookup_fun mod name arity ≡ lookup_fun_last mod name arity : CFunOpt} :=
+  λ (+ mod : CMod) → λ (+ name : String) → λ (+ arity : Nat) → λ (+ body : CExpr) →
+  λ (hfirst : {lookup_fun mod name arity ≡ cfo_some body : CFunOpt}) →
+  λ (hlast : {lookup_fun_last mod name arity ≡ cfo_some body : CFunOpt}) →
+    eq_trans_cfunopt
+      (lookup_fun mod name arity)
+      (cfo_some body)
+      (lookup_fun_last mod name arity)
+      hfirst
+      (sym CFunOpt (lookup_fun_last mod name arity) (cfo_some body) hlast)
 
 

@@ -1546,6 +1546,16 @@ defmodule Muro.Manifest do
     ]
   end
 
+  defp validate_module(module, index, :core) when not is_nil(module) do
+    case Muro.Emit.Core.check_module_name(module) do
+      :ok ->
+        []
+
+      {:error, reason} ->
+        ["modules entry #{index}: #{reason}"]
+    end
+  end
+
   defp validate_module(module, index, _kind) do
     if alias_atom?(module) do
       []

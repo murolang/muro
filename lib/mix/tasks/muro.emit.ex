@@ -9,6 +9,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro
       mix muro.emit path.muro --backend elixir
       mix muro.emit path.muro --backend core
+      mix muro.emit path.muro --backend core --module NAME
       mix muro.emit path.muro --backend core --validate
       mix muro.emit path.muro --backend c
       mix muro.emit path.muro --backend rust
@@ -364,7 +365,9 @@ defmodule Mix.Tasks.Muro.Emit do
 
   `--backend core` writes `<stem>.core` next to the file directly from
   `Muro.IR` (`closures: false`) for compilation by OTP `:from_core`,
-  and prints that path. With `--validate`, it also builds and checks
+  and prints that path. `--module NAME` overrides the Core Erlang
+  module atom while keeping the `<stem>.core` output path. With
+  `--validate`, it also builds and checks
   `<stem>.core.cert.muro` by proof by reflection against
   `core-erlang/kernel.muro` and `core-erlang/validate.muro` before
   writing any file, reporting per-function coverage on standard error

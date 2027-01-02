@@ -119,7 +119,7 @@ Emit only after a successful check. Spec and evidence are omitted; arguments tha
 
 ```
 mix muro.emit path.muro                     # Elixir (default); module name from the file stem; carries runs, repr codecs, and order checks (sessions, choreographies, keyed families, with `snapshot/1` and `waiting_on/2`) in one module
-mix muro.emit path.muro --backend core [--validate]  # <stem>.core directly from Muro.IR for OTP :from_core; --validate writes <stem>.core.cert.muro and reports three-state coverage
+mix muro.emit path.muro --backend core [--module NAME] [--validate]  # <stem>.core directly from Muro.IR for OTP :from_core; --validate writes <stem>.core.cert.muro and reports three-state coverage
 mix muro.emit path.muro --backend exunit    # ExUnit suite on stdout; test module is the stem plus Test
 mix muro.emit path.muro --backend pytest    # pytest module on stdout; the same equations, plus order tests for sessions, choreographies, and keyed families
 mix muro.emit path.muro --backend pytest --checker-only  # the order checker alone; standard library only

@@ -20,6 +20,41 @@ defmodule Muro.Emit.Core do
   @word_bits %{u8: 8, u32: 32, u64: 64, i64: 64}
 
   @doc """
+  Validate an optional `:module` override for `--backend core`.
+  """
+  def check_module_name(nil), do: :ok
+
+  def check_module_name(mod) when is_atom(mod) and not is_boolean(mod) do
+    check_module_name_str(Atom.to_string(mod))
+  end
+
+  def check_module_name(mod) when is_binary(mod) do
+    check_module_name_str(mod)
+  end
+
+  def check_module_name(other) do
+    {:error, "invalid Core Erlang module name #{inspect(other)}"}
+  end
+
+  defp check_module_name_str(""), do: {:error, "Core Erlang module name cannot be empty"}
+
+  defp check_module_name_str(str) when is_binary(str) do
+    cond do
+      not String.valid?(str) ->
+        {:error, "Core Erlang module name is not valid UTF-8"}
+
+      String.length(str) > 255 ->
+        {:error, "Core Erlang module name exceeds 255 characters"}
+
+      String.contains?(str, ["\n", "\r", <<0>>]) ->
+        {:error, "Core Erlang module name cannot contain control characters"}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc """
   Render `raw_book` (a checked book from `Muro.Load.file/2`) as Core Erlang.
 
   Returns `{:ok, %{source: core_source, analysis: analysis, mod_name: mod_name}}`
@@ -27,13 +62,15 @@ defmodule Muro.Emit.Core do
   """
   def render(raw_book, stem, opts \\ [])
       when is_list(raw_book) and is_binary(stem) and is_list(opts) do
+    mod_opt = Keyword.get(opts, :module)
     analysis = Scope.analyze(raw_book)
     emit_book = analysis.emit_book
 
-    with :ok <- Fail.refuse_emit(emit_book),
+    with :ok <- check_module_name(mod_opt),
+         :ok <- Fail.refuse_emit(emit_book),
          {:ok, kept_book, f32_notes} <- F32Refuse.prepare(emit_book, :elixir),
          {:ok, closure_funs, closure_steps} <- elaborate_closure_fallbacks(kept_book, analysis) do
-      mod_name = resolve_mod_name(stem, Keyword.get(opts, :module))
+      mod_name = resolve_mod_name(stem, mod_opt)
       mutate = Keyword.get(opts, :_test_mutate)
       dropped_f32 = MapSet.new(f32_notes, &elem(&1, 0))
 
@@ -92,20 +129,21 @@ defmodule Muro.Emit.Core do
          mutate
        ) do
     try do
+      all_steps = merge_steps(analysis.steps, closure_steps)
+      helpers = allocate_helper_names(analysis.funs, all_steps)
+
       emitted_funs =
         Enum.flat_map(analysis.funs, fn f ->
           if MapSet.member?(dropped_f32, f.name) do
             []
           else
-            [emit_top_fun!(f, analysis, closure_funs, mutate)]
+            [emit_top_fun!(f, analysis, closure_funs, helpers, mutate)]
           end
         end)
 
-      all_steps = merge_steps(analysis.steps, closure_steps)
-
       step_defs =
         Enum.map(all_steps, fn step ->
-          emit_step_fun!(step, analysis)
+          emit_step_fun!(step, analysis, helpers)
         end)
 
       need_bfold? =
@@ -115,8 +153,11 @@ defmodule Muro.Emit.Core do
         Enum.any?(emitted_funs ++ step_defs, fn d -> d.uses_uncons end)
 
       extra_helpers =
-        if(need_bfold?, do: [bfold_helper_def()], else: []) ++
-          if(need_uncons?, do: [uncons_helper_def(all_steps)], else: [])
+        if(need_bfold?, do: [bfold_helper_def(helpers.bfold)], else: []) ++
+          if(need_uncons?,
+            do: [uncons_helper_def(helpers.uncons, all_steps, helpers.steps)],
+            else: []
+          )
 
       exports =
         (emitted_funs
@@ -155,12 +196,32 @@ defmodule Muro.Emit.Core do
     end
   end
 
+  defp allocate_helper_names(funs, all_steps) do
+    used0 =
+      funs
+      |> Enum.map(& &1.ce_name)
+      |> MapSet.new()
+      |> MapSet.put("module_info")
+
+    {step_map, used1} =
+      Enum.reduce(all_steps, {%{}, used0}, fn step, {acc, used} ->
+        ce = Scope.allocate_fresh_name("muro__step__" <> step.name, used)
+        {Map.put(acc, step.name, ce), MapSet.put(used, ce)}
+      end)
+
+    bfold_ce = Scope.allocate_fresh_name("muro__bfold", used1)
+    used2 = MapSet.put(used1, bfold_ce)
+    uncons_ce = Scope.allocate_fresh_name("muro__stream_uncons", used2)
+
+    %{steps: step_map, bfold: bfold_ce, uncons: uncons_ce}
+  end
+
   defp merge_steps(steps1, steps2) do
     seen = MapSet.new(steps1, & &1.name)
     steps1 ++ Enum.reject(steps2, &MapSet.member?(seen, &1.name))
   end
 
-  defp emit_top_fun!(f, analysis, closure_funs, mutate) do
+  defp emit_top_fun!(f, analysis, closure_funs, helpers, mutate) do
     cond do
       f.scope == :in_scope and f.nat_prim != nil ->
         {pvars, code} = emit_nat_prim_body(f.nat_prim.op, f.arity, mutate)
@@ -189,7 +250,7 @@ defmodule Muro.Emit.Core do
         }
 
       f.ir_fun != nil ->
-        {pvars, var_env, st} = init_tested_state(f.ir_fun.params, analysis)
+        {pvars, var_env, st} = init_tested_state(f.ir_fun.params, analysis, helpers)
         {body_code, st1} = emit_tested_expr(f.ir_fun.body, var_env, st)
 
         %{
@@ -203,7 +264,7 @@ defmodule Muro.Emit.Core do
 
       Map.has_key?(closure_funs, f.name) ->
         cf = Map.fetch!(closure_funs, f.name)
-        {pvars, var_env, st} = init_tested_state(cf.params, analysis)
+        {pvars, var_env, st} = init_tested_state(cf.params, analysis, helpers)
         {body_code, st1} = emit_tested_expr(cf.body, var_env, st)
 
         %{
@@ -226,9 +287,9 @@ defmodule Muro.Emit.Core do
     end
   end
 
-  defp emit_step_fun!(step, analysis) do
-    ce_name = "muro__step__" <> step.name
-    {pvars, var_env, st} = init_tested_state(step.params, analysis)
+  defp emit_step_fun!(step, analysis, helpers) do
+    ce_name = Map.fetch!(helpers.steps, step.name)
+    {pvars, var_env, st} = init_tested_state(step.params, analysis, helpers)
     {body_code, st1} = emit_tested_expr(step.body, var_env, st)
 
     %{
@@ -503,7 +564,7 @@ defmodule Muro.Emit.Core do
     scrut_lay = infer_quick_lay(scrut, lay_env, st.analysis)
     {sc, st1} = emit_in_scope_expr(scrut, var_env, lay_env, st)
 
-    case classify_match(scrut_lay, arms) do
+    case classify_match(scrut_lay, arms, st.analysis) do
       {:nat, z_body, y, s_body} ->
         {zc, st2} = emit_in_scope_expr(z_body, var_env, lay_env, st1)
         {[vn, vp], st3} = fresh_vars(2, st2)
@@ -605,136 +666,203 @@ defmodule Muro.Emit.Core do
     end
   end
 
-  defp classify_match(:nat, [{:arm, "zero", [], z_b}, {:arm, "suc", [y], s_b}]),
+  defp classify_match(:nat, [{:arm, "zero", [], z_b}, {:arm, "suc", [y], s_b}], _an),
     do: {:nat, z_b, y, s_b}
 
-  defp classify_match(:wbool, [{:arm, "wtrue", [], t_b}, {:arm, "wfalse", [], f_b}]),
+  defp classify_match(:wbool, [{:arm, "wtrue", [], t_b}, {:arm, "wfalse", [], f_b}], _an),
     do: {:wbool, t_b, f_b}
 
-  defp classify_match({:opt, pay}, [{:arm, "wsome", [y], s_b}, {:arm, "wnone", [], n_b}]),
+  defp classify_match({:opt, pay}, [{:arm, "wsome", [y], s_b}, {:arm, "wnone", [], n_b}], _an),
     do: {:opt, pay, y, s_b, n_b}
 
-  defp classify_match({:data_info, data_info, targs}, _arms),
-    do: {:data, data_info, targs}
+  defp classify_match({:data, d_idx, targs}, _arms, an) do
+    {:data, Enum.at(an.data_decls, d_idx), targs}
+  end
 
-  defp classify_match(_lay, [{:arm, "zero", [], z_b}, {:arm, "suc", [y], s_b}]),
+  defp classify_match(_lay, [{:arm, "zero", [], z_b}, {:arm, "suc", [y], s_b}], _an),
     do: {:nat, z_b, y, s_b}
 
-  defp classify_match(_lay, [{:arm, "wtrue", [], t_b}, {:arm, "wfalse", [], f_b}]),
+  defp classify_match(_lay, [{:arm, "wtrue", [], t_b}, {:arm, "wfalse", [], f_b}], _an),
     do: {:wbool, t_b, f_b}
 
-  defp classify_match(_lay, [{:arm, "wsome", [y], s_b}, {:arm, "wnone", [], n_b}]),
+  defp classify_match(_lay, [{:arm, "wsome", [y], s_b}, {:arm, "wnone", [], n_b}], _an),
     do: {:opt, :opaque, y, s_b, n_b}
 
-  defp infer_quick_lay(tm, lay_env, analysis) do
-    raw = infer_quick_lay_raw(tm, lay_env, analysis)
-
-    case raw do
-      {:data, d_idx, targs} ->
-        data_info = Enum.at(analysis.data_decls, d_idx)
-        {:data_resolved, data_info, targs}
-
-      other ->
-        other
-    end
-    |> unwrap_resolved(tm, arms_fallback(tm, analysis))
+  defp classify_match(_lay, arms, an) do
+    data_info = resolve_data_from_arms!(arms, an)
+    {:data, data_info, List.duplicate(:opaque, data_info.nparams)}
   end
 
-  defp unwrap_resolved({:data_resolved, data_info, targs}, _tm, _fb) when data_info != nil do
-    {:data_info, data_info, targs}
+  defp resolve_data_from_arms!([{:arm, first_c, _, _} | _] = arms, an) do
+    arm_names = Enum.map(arms, fn {:arm, cname, _, _} -> cname end)
+
+    Enum.find(an.data_decls, fn d ->
+      Enum.map(d.ctors, & &1.cname) == arm_names
+    end) ||
+      Enum.find(an.data_decls, fn d ->
+        Enum.any?(d.ctors, &(&1.cname == first_c))
+      end) ||
+      throw({:core_emit_error, "c:unsupported: unknown match arms #{inspect(arm_names)}"})
   end
 
-  defp unwrap_resolved(:opaque, {:match, _, _}, _fb), do: :opaque
-  defp unwrap_resolved(other, _tm, nil), do: other
-  defp unwrap_resolved(:opaque, _tm, fb), do: fb
-  defp unwrap_resolved(other, _tm, _fb), do: other
+  defp infer_quick_lay({:var, x}, lay_env, _an), do: Map.get(lay_env, x, :opaque)
+  defp infer_quick_lay(:ze, _le, _an), do: :nat
+  defp infer_quick_lay({:nat, _}, _le, _an), do: :nat
+  defp infer_quick_lay({:su, _}, _le, _an), do: :nat
+  defp infer_quick_lay(:tt, _le, _an), do: :unit
+  defp infer_quick_lay(:abort, _le, _an), do: :opaque
+  defp infer_quick_lay({:wrd, _, b, []}, _le, _an) when b in [true, false], do: :wbool
+  defp infer_quick_lay({:wrd, _, :none, []}, _le, _an), do: {:opt, :opaque}
 
-  defp arms_fallback({:match, _s, [{:arm, first_c, _, _} | _]}, analysis) do
-    case Enum.find(analysis.data_decls, fn d ->
-           Enum.any?(d.ctors, &(&1.cname == first_c))
-         end) do
-      nil -> nil
-      d -> {:data_info, d, List.duplicate(:opaque, d.nparams)}
-    end
-  end
+  defp infer_quick_lay({:wrd, _, :some, [e]}, le, an),
+    do: {:opt, infer_quick_lay(e, le, an)}
 
-  defp arms_fallback(_, _), do: nil
+  defp infer_quick_lay({:pair, a, b}, le, an),
+    do: {:pair, infer_quick_lay(a, le, an), infer_quick_lay(b, le, an)}
 
-  defp infer_quick_lay_raw({:var, x}, lay_env, analysis) do
-    case Map.get(lay_env, x, :opaque) do
-      {:data, d_idx, targs} ->
-        {:data_resolved, Enum.at(analysis.data_decls, d_idx), targs}
-
-      other ->
-        other
-    end
-  end
-
-  defp infer_quick_lay_raw(:ze, _le, _an), do: :nat
-  defp infer_quick_lay_raw({:nat, _}, _le, _an), do: :nat
-  defp infer_quick_lay_raw({:su, _}, _le, _an), do: :nat
-  defp infer_quick_lay_raw(:tt, _le, _an), do: :unit
-  defp infer_quick_lay_raw({:wrd, _, b, []}, _le, _an) when b in [true, false], do: :wbool
-  defp infer_quick_lay_raw({:wrd, _, :none, []}, _le, _an), do: {:opt, :opaque}
-
-  defp infer_quick_lay_raw({:wrd, _, :some, [e]}, le, an),
-    do: {:opt, normalize_quick(infer_quick_lay_raw(e, le, an))}
-
-  defp infer_quick_lay_raw({:pair, a, b}, le, an),
-    do:
-      {:pair, normalize_quick(infer_quick_lay_raw(a, le, an)),
-       normalize_quick(infer_quick_lay_raw(b, le, an))}
-
-  defp infer_quick_lay_raw({:con, dname, _cname, _args}, _le, an) do
+  defp infer_quick_lay({:con, dname, cname, args}, le, an) do
     case Map.fetch(an.data_index, dname) do
-      {:ok, d} -> {:data_resolved, d, List.duplicate(:opaque, d.nparams)}
-      :error -> :opaque
-    end
-  end
+      {:ok, d} ->
+        targs =
+          if d.nparams == 0 do
+            []
+          else
+            ctor_info = Enum.find(d.ctors, &(&1.cname == cname))
 
-  defp infer_quick_lay_raw({:call, fname, _args}, _le, an) do
-    case Map.fetch(an.fun_index, fname) do
-      {:ok, f} ->
-        targs = List.duplicate(:opaque, f.ntparams)
-        normalize_from_sig(subst_targs(f.ret, targs), an)
+            subst =
+              if ctor_info != nil do
+                Enum.zip(ctor_info.fields, args)
+                |> Enum.reduce(%{}, fn {pf, arg}, acc ->
+                  unify_quick_lay(pf, infer_quick_lay(arg, le, an), acc)
+                end)
+              else
+                %{}
+              end
+
+            Enum.map(0..(d.nparams - 1), &Map.get(subst, &1, :opaque))
+          end
+
+        {:data, d.d_idx, targs}
 
       :error ->
         :opaque
     end
   end
 
-  defp infer_quick_lay_raw({:let, _x, :erased, _g, _rhs, body}, le, an),
-    do: infer_quick_lay_raw(body, le, an)
+  defp infer_quick_lay({:call, fname, args}, le, an) do
+    case Map.fetch(an.fun_index, fname) do
+      {:ok, f} ->
+        targs =
+          if f.ntparams == 0 do
+            []
+          else
+            p_lays = Enum.map(f.params, &elem(&1, 1))
 
-  defp infer_quick_lay_raw({:let, x, _l, _g, rhs, body}, le, an) do
-    rl = normalize_quick(infer_quick_lay_raw(rhs, le, an))
-    infer_quick_lay_raw(body, Map.put(le, x, rl), an)
+            subst =
+              Enum.zip(p_lays, args)
+              |> Enum.reduce(%{}, fn {pf, arg}, acc ->
+                unify_quick_lay(pf, infer_quick_lay(arg, le, an), acc)
+              end)
+
+            Enum.map(0..(f.ntparams - 1), &Map.get(subst, &1, :opaque))
+          end
+
+        subst_targs(f.ret, targs)
+
+      :error ->
+        :opaque
+    end
   end
 
-  defp infer_quick_lay_raw({:letp, a, b, rhs, body}, le, an) do
+  defp infer_quick_lay({:let, _x, :erased, _g, _rhs, body}, le, an),
+    do: infer_quick_lay(body, le, an)
+
+  defp infer_quick_lay({:let, x, _l, _g, rhs, body}, le, an) do
+    rl = infer_quick_lay(rhs, le, an)
+    infer_quick_lay(body, Map.put(le, x, rl), an)
+  end
+
+  defp infer_quick_lay({:letp, a, b, rhs, body}, le, an) do
     {la, lb} =
-      case normalize_quick(infer_quick_lay_raw(rhs, le, an)) do
+      case infer_quick_lay(rhs, le, an) do
         {:pair, pa, pb} -> {pa, pb}
         _ -> {:opaque, :opaque}
       end
 
-    infer_quick_lay_raw(body, le |> Map.put(a, la) |> Map.put(b, lb), an)
+    infer_quick_lay(body, le |> Map.put(a, la) |> Map.put(b, lb), an)
   end
 
-  defp infer_quick_lay_raw(_other, _le, _an), do: :opaque
+  defp infer_quick_lay({:match, scrut, arms}, le, an) do
+    scrut_lay = infer_quick_lay(scrut, le, an)
 
-  defp normalize_quick({:data_resolved, d, targs}) when d != nil,
-    do: {:data, d.d_idx, targs}
+    case classify_match(scrut_lay, arms, an) do
+      {:nat, z_b, y, s_b} ->
+        merge_quick_lay(
+          infer_quick_lay(z_b, le, an),
+          infer_quick_lay(s_b, Map.put(le, y, :nat), an)
+        )
 
-  defp normalize_quick({:data_info, d, targs}) when d != nil,
-    do: {:data, d.d_idx, targs}
+      {:wbool, t_b, f_b} ->
+        merge_quick_lay(
+          infer_quick_lay(t_b, le, an),
+          infer_quick_lay(f_b, le, an)
+        )
 
-  defp normalize_quick(other), do: other
+      {:opt, pay_lay, y, s_b, n_b} ->
+        merge_quick_lay(
+          infer_quick_lay(s_b, Map.put(le, y, pay_lay), an),
+          infer_quick_lay(n_b, le, an)
+        )
 
-  defp normalize_from_sig({:data, d_idx, targs}, an),
-    do: {:data_resolved, Enum.at(an.data_decls, d_idx), targs}
+      {:data, data_info, targs} ->
+        Enum.zip(arms, data_info.ctors)
+        |> Enum.reduce(:opaque, fn {{:arm, _cname, fnames, arm_body}, cinfo}, acc ->
+          flays = Enum.map(cinfo.fields, &subst_targs(&1, targs))
 
-  defp normalize_from_sig(other, _an), do: other
+          le1 =
+            Enum.zip(fnames, flays)
+            |> Enum.reduce(le, fn {fnm, fl}, e -> Map.put(e, fnm, fl) end)
+
+          merge_quick_lay(acc, infer_quick_lay(arm_body, le1, an))
+        end)
+    end
+  end
+
+  defp infer_quick_lay(_other, _le, _an), do: :opaque
+
+  defp merge_quick_lay(:opaque, b), do: b
+  defp merge_quick_lay(a, :opaque), do: a
+  defp merge_quick_lay({:opt, a}, {:opt, b}), do: {:opt, merge_quick_lay(a, b)}
+
+  defp merge_quick_lay({:pair, a1, a2}, {:pair, b1, b2}),
+    do: {:pair, merge_quick_lay(a1, b1), merge_quick_lay(a2, b2)}
+
+  defp merge_quick_lay({:data, d, as}, {:data, d, bs}) when length(as) == length(bs),
+    do: {:data, d, Enum.zip_with(as, bs, &merge_quick_lay/2)}
+
+  defp merge_quick_lay(a, _b), do: a
+
+  defp unify_quick_lay({:tparam, idx}, actual, acc) do
+    if actual != :opaque and Scope.lay_live?(actual) do
+      Map.put_new(acc, idx, actual)
+    else
+      acc
+    end
+  end
+
+  defp unify_quick_lay({:pair, pa, pb}, {:pair, aa, ab}, acc) do
+    acc |> then(&unify_quick_lay(pa, aa, &1)) |> then(&unify_quick_lay(pb, ab, &1))
+  end
+
+  defp unify_quick_lay({:opt, pa}, {:opt, aa}, acc), do: unify_quick_lay(pa, aa, acc)
+
+  defp unify_quick_lay({:data, d, pargs}, {:data, d, aargs}, acc)
+       when length(pargs) == length(aargs) do
+    Enum.zip(pargs, aargs)
+    |> Enum.reduce(acc, fn {p, a}, m -> unify_quick_lay(p, a, m) end)
+  end
+
+  defp unify_quick_lay(_, _, acc), do: acc
 
   defp subst_targs({:tparam, idx}, targs), do: Enum.at(targs, idx, :opaque)
 
@@ -750,7 +878,7 @@ defmodule Muro.Emit.Core do
 
   # -- Out-of-scope (tested_only) Core Erlang emission -------------------------
 
-  defp init_tested_state(params, analysis) do
+  defp init_tested_state(params, analysis, helpers) do
     live_params =
       Enum.reject(params, fn
         {_n, :type, :erased} -> true
@@ -769,6 +897,7 @@ defmodule Muro.Emit.Core do
     st = %{
       next_id: 0,
       analysis: analysis,
+      helpers: helpers,
       uses_bfold: false,
       uses_uncons: false
     }
@@ -835,8 +964,8 @@ defmodule Muro.Emit.Core do
 
     case Map.fetch(st1.analysis.fun_index, fname) do
       {:ok, callee} ->
-        if length(arg_codes) == callee.arity do
-          {"apply #{core_atom(callee.ce_name)}/#{callee.arity}(#{Enum.join(arg_codes, ", ")})",
+        if length(arg_codes) == callee.emitted_arity do
+          {"apply #{core_atom(callee.ce_name)}/#{callee.emitted_arity}(#{Enum.join(arg_codes, ", ")})",
            st1}
         else
           throw({:core_emit_error, "c:machine: run #{fname}"})
@@ -1073,12 +1202,15 @@ defmodule Muro.Emit.Core do
 
     {zc, st2} = emit_tested_expr(z, env, st1)
     {sc, st3} = emit_tested_expr(s, env, st2)
+    {[vb, vr, va], st4} = fresh_vars(3, st3)
+    step_ce = Map.fetch!(st4.helpers.steps, step)
+    bfold_ce = st4.helpers.bfold
 
     step_fun =
-      "fun (_B, _R, _A) -> apply #{core_atom("muro__step__" <> step)}/#{length(cap_codes) + 3}(#{Enum.join(cap_codes ++ ["_B", "_R", "_A"], ", ")})"
+      "fun (#{vb}, #{vr}, #{va}) -> apply #{core_atom(step_ce)}/#{length(cap_codes) + 3}(#{Enum.join(cap_codes ++ [vb, vr, va], ", ")})"
 
-    code = "apply 'muro__bfold'/3(#{step_fun}, #{zc}, #{sc})"
-    {code, %{st3 | uses_bfold: true}}
+    code = "apply #{core_atom(bfold_ce)}/3(#{step_fun}, #{zc}, #{sc})"
+    {code, %{st4 | uses_bfold: true}}
   end
 
   defp emit_tested_expr({:stream, seed, caps, step}, env, st) do
@@ -1092,7 +1224,7 @@ defmodule Muro.Emit.Core do
 
   defp emit_tested_expr({:uncons, s}, env, st) do
     {sc, st1} = emit_tested_expr(s, env, st)
-    {"apply 'muro__stream_uncons'/1(#{sc})", %{st1 | uses_uncons: true}}
+    {"apply #{core_atom(st1.helpers.uncons)}/1(#{sc})", %{st1 | uses_uncons: true}}
   end
 
   defp emit_tested_expr(other, _env, _st) do
@@ -1270,8 +1402,8 @@ defmodule Muro.Emit.Core do
     "call 'erlang':'list_to_binary'(#{list_code})"
   end
 
-  defp bfold_helper_def do
-    "'muro__bfold'/3 =\n" <>
+  defp bfold_helper_def(bfold_ce) do
+    "#{core_atom(bfold_ce)}/3 =\n" <>
       "  fun (_F, _Acc, _Bin) ->\n" <>
       "    case call 'erlang':'byte_size'(_Bin) of\n" <>
       "      <0> when 'true' ->\n" <>
@@ -1280,15 +1412,16 @@ defmodule Muro.Emit.Core do
       "        let <_B> = call 'binary':'at'(_Bin, 0) in\n" <>
       "        let <_Rest> = call 'binary':'part'(_Bin, 1, call 'erlang':'-'(_Sz, 1)) in\n" <>
       "        let <_Next> = apply _F(_B, _Rest, _Acc) in\n" <>
-      "        apply 'muro__bfold'/3(_F, _Next, _Rest)\n" <>
+      "        apply #{core_atom(bfold_ce)}/3(_F, _Next, _Rest)\n" <>
       "    end"
   end
 
-  defp uncons_helper_def(steps) do
+  defp uncons_helper_def(uncons_ce, steps, step_ce_names) do
     stream_steps = Enum.reject(steps, &(Map.get(&1, :fold, false) == true))
 
     clauses =
       Enum.map(stream_steps, fn step ->
+        step_ce = Map.fetch!(step_ce_names, step.name)
         arity = length(step.params)
         cap_count = max(arity - 1, 0)
         cap_vars = if cap_count == 0, do: [], else: Enum.map(0..(cap_count - 1), &"_C#{&1}")
@@ -1302,7 +1435,7 @@ defmodule Muro.Emit.Core do
           end
 
         "      <{'muro_stream', #{core_atom(step.name)}, #{caps_pat}, _Seed}> when 'true' ->\n" <>
-          "        case apply #{core_atom("muro__step__" <> step.name)}/#{arity}(#{Enum.join(call_args, ", ")}) of\n" <>
+          "        case apply #{core_atom(step_ce)}/#{arity}(#{Enum.join(call_args, ", ")}) of\n" <>
           "          <{_Head, _NextSeed}> when 'true' ->\n" <>
           "            {_Head, {'muro_stream', #{core_atom(step.name)}, #{caps_pat}, _NextSeed}}\n" <>
           "        end"
@@ -1315,7 +1448,7 @@ defmodule Muro.Emit.Core do
         "    case _S of\n" <> Enum.join(clauses, "\n") <> "\n    end"
       end
 
-    "'muro__stream_uncons'/1 =\n" <>
+    "#{core_atom(uncons_ce)}/1 =\n" <>
       "  fun (_S) ->\n" <>
       body
   end

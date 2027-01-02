@@ -1296,6 +1296,15 @@ defmodule Muro.Toml do
         {:error,
          "#{path}:#{node_line(node)}: modules entry #{index}: module is not valid for kind: #{inspect(kind)}; use namespace instead"}
 
+      {:string, value, line} when kind == :core ->
+        case Muro.Emit.Core.check_module_name(value) do
+          :ok ->
+            {:ok, value}
+
+          {:error, reason} ->
+            {:error, "#{path}:#{line}: modules entry #{index}: #{reason}"}
+        end
+
       {:string, value, line} ->
         if alias_string?(value) do
           {:ok, Module.concat(String.split(value, "."))}
@@ -1303,6 +1312,10 @@ defmodule Muro.Toml do
           {:error,
            "#{path}:#{line}: modules entry #{index}: module is not an alias, got: #{inspect(value)}"}
         end
+
+      node when kind == :core ->
+        {:error,
+         "#{path}:#{node_line(node)}: modules entry #{index}: module must be a non-empty string, got: #{inspect(elem(node, 1))}"}
 
       node ->
         {:error,

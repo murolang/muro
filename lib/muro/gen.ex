@@ -731,13 +731,15 @@ defmodule Muro.Gen do
   end
 
   defp render_core(root, entry, version, fuel, loaded, lines) do
-    mod_name =
+    default_stem = Path.basename(entry.target, ".core")
+
+    core_opts =
       case Map.get(entry, :module) do
-        nil -> Path.basename(entry.target, ".core")
-        alias_atom when is_atom(alias_atom) -> Atom.to_string(alias_atom)
+        nil -> []
+        mod -> [module: mod]
       end
 
-    with {:ok, rendered} <- Muro.Emit.Core.render(loaded, mod_name) do
+    with {:ok, rendered} <- Muro.Emit.Core.render(loaded, default_stem, core_opts) do
       body = ensure_newline(rendered.source)
       book_sha = book_hash(root, entry.book)
       core_file = header(version, entry.book, book_sha, body_hash(body), lines, "% ") <> body

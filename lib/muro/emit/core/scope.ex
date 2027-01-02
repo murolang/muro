@@ -20,7 +20,7 @@ defmodule Muro.Emit.Core.Scope do
   """
 
   alias Muro.{Ast, Grade, IR, Prelude}
-  alias Muro.Emit.{NatPrim, QuotientRaw}
+  alias Muro.Emit.{F32Refuse, NatPrim, QuotientRaw}
 
   @word_labels %{
     u8: "U8",
@@ -113,8 +113,8 @@ defmodule Muro.Emit.Core.Scope do
       end
 
     {user_ir_funs, steps} = Enum.split_with(ir_funs_raw, &(not Map.get(&1, :generated, false)))
-    ir_by_name = Map.new(user_ir_funs, fn f -> {f.name, normalize_ir_fun(f)} end)
-    skipped_by_name = Map.new(skipped_raw)
+    ir_by_name0 = Map.new(user_ir_funs, fn f -> {f.name, normalize_ir_fun(f)} end)
+    skipped_by_name0 = Map.new(skipped_raw)
 
     # `Muro.IR` substitutes and drops `run internal` closed machine-word
     # constants (such as `cup` and `lid` in `std:word.muro`) when nothing
@@ -123,9 +123,19 @@ defmodule Muro.Emit.Core.Scope do
       Enum.filter(emit_book, fn d ->
         Map.get(d, :kind) != :data and Map.get(d, :mode) == :run and
           is_binary(Map.get(d, :name)) and
-          (Map.get(d, :export, true) or Map.has_key?(ir_by_name, d.name) or
-             Map.has_key?(skipped_by_name, d.name))
+          (Map.get(d, :export, true) or Map.has_key?(ir_by_name0, d.name) or
+             Map.has_key?(skipped_by_name0, d.name))
       end)
+
+    {dropped_f32, closure_funs} =
+      compute_emitted_fallbacks(emit_book, run_decls, ir_by_name0)
+
+    # When `closures: false` skipped a first-order polymorphic match with
+    # `c:unsupported` (because `Muro.IR.field_subst` only propagates polymorphic
+    # constructor field layouts under `closures: true`), recover the normalized
+    # first-order IR function if its elaborated closure-mode IR uses no closures.
+    {ir_by_name, skipped_by_name} =
+      recover_first_order_poly_ir(ir_by_name0, skipped_by_name0, closure_funs)
 
     run_name_set = MapSet.new(run_decls, & &1.name)
 
@@ -141,6 +151,7 @@ defmodule Muro.Emit.Core.Scope do
           data_index,
           out_of_scope_data,
           ir_by_name,
+          closure_funs,
           skipped_by_name,
           run_name_set
         )
@@ -193,6 +204,12 @@ defmodule Muro.Emit.Core.Scope do
         end
       end)
 
+    expected_exports =
+      (final_funs
+       |> Enum.filter(fn f -> f.export and not MapSet.member?(dropped_f32, f.name) end)
+       |> Enum.map(fn f -> {f.ce_name, f.emitted_arity} end)) ++
+        [{"module_info", 0}, {"module_info", 1}]
+
     %{
       raw_book: raw_book,
       emit_book: emit_book,
@@ -203,6 +220,7 @@ defmodule Muro.Emit.Core.Scope do
       funs: final_funs,
       fun_index: Map.new(final_funs, &{&1.name, &1}),
       steps: Enum.map(steps, &normalize_ir_fun/1),
+      expected_exports: expected_exports,
       coverage:
         Enum.map(final_funs, fn f ->
           %{
@@ -600,6 +618,100 @@ defmodule Muro.Emit.Core.Scope do
 
   # -- Per-function analysis ---------------------------------------------------
 
+  defp compute_emitted_fallbacks(emit_book, run_decls, ir_by_name) do
+    case F32Refuse.prepare(emit_book, :elixir) do
+      {:ok, kept_book, f32_notes} ->
+        dropped = MapSet.new(f32_notes, &elem(&1, 0))
+
+        needs_closure? =
+          Enum.any?(run_decls, fn d ->
+            not MapSet.member?(dropped, d.name) and not Map.has_key?(ir_by_name, d.name)
+          end)
+
+        closure_funs =
+          if needs_closure? do
+            case IR.elaborate_partial(kept_book, closures: true, refuse_f32: true) do
+              {:ok, funs, _skipped} ->
+                funs
+                |> Enum.reject(&Map.get(&1, :generated, false))
+                |> Map.new(&{&1.name, &1})
+            end
+          else
+            %{}
+          end
+
+        {dropped, closure_funs}
+
+      {:error, _} ->
+        {MapSet.new(), %{}}
+    end
+  end
+
+  defp recover_first_order_poly_ir(ir_by_name, skipped_by_name, closure_funs) do
+    Enum.reduce(skipped_by_name, {ir_by_name, skipped_by_name}, fn {name, reason},
+                                                                   {ir_acc, skip_acc} ->
+      with true <- is_binary(reason) and String.starts_with?(reason, "c:unsupported"),
+           {:ok, cf} <- Map.fetch(closure_funs, name),
+           norm = normalize_ir_fun(cf),
+           true <- first_order_ir_fun?(norm) do
+        {Map.put(ir_acc, name, norm), Map.delete(skip_acc, name)}
+      else
+        _ -> {ir_acc, skip_acc}
+      end
+    end)
+  end
+
+  defp first_order_ir_fun?(fun) do
+    Enum.all?(fun.params, fn {_n, lay, _g} -> not contains_fn_lay?(lay) end) and
+      not contains_fn_lay?(fun.ret) and
+      not contains_closure_term?(fun.body)
+  end
+
+  defp contains_fn_lay?({:fn, _, _}), do: true
+  defp contains_fn_lay?({:pair, a, b}), do: contains_fn_lay?(a) or contains_fn_lay?(b)
+  defp contains_fn_lay?({:opt, a}), do: contains_fn_lay?(a)
+
+  defp contains_fn_lay?({:data, _d, args}) when is_list(args),
+    do: Enum.any?(args, &contains_fn_lay?/1)
+
+  defp contains_fn_lay?(_), do: false
+
+  defp contains_closure_term?({:lam, _, _, _, _}), do: true
+  defp contains_closure_term?({:appv, _, _}), do: true
+
+  defp contains_closure_term?(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.any?(&contains_closure_term?/1)
+  end
+
+  defp contains_closure_term?(l) when is_list(l), do: Enum.any?(l, &contains_closure_term?/1)
+  defp contains_closure_term?(_), do: false
+
+  defp live_param_count(params) when is_list(params) do
+    Enum.count(params, fn
+      {_n, :type, :erased} -> false
+      _ -> true
+    end)
+  end
+
+  @doc false
+  def allocate_fresh_name(base, used_set) when is_binary(base) do
+    if not MapSet.member?(used_set, base) do
+      base
+    else
+      allocate_fresh_name_idx(base, used_set, 2)
+    end
+  end
+
+  defp allocate_fresh_name_idx(base, used_set, idx) do
+    cand = "#{base}_#{idx}"
+
+    if not MapSet.member?(used_set, cand) do
+      cand
+    else
+      allocate_fresh_name_idx(base, used_set, idx + 1)
+    end
+  end
+
   defp analyze_one_run(
          decl,
          ir_idx,
@@ -608,12 +720,14 @@ defmodule Muro.Emit.Core.Scope do
          data_index,
          out_of_scope_data,
          ir_by_name,
+         closure_funs,
          skipped_by_name,
          run_name_set
        ) do
     name = decl.name
     export = Map.get(decl, :export, true)
     ir_fun = Map.get(ir_by_name, name)
+    closure_fun = Map.get(closure_funs, name)
 
     {ntparams, tparam_names, sig_params, sig_ret, sig_extra_closure?} =
       peel_decl_sig(decl.type, decl.body, all_specs, data_index, out_of_scope_data)
@@ -624,9 +738,16 @@ defmodule Muro.Emit.Core.Scope do
         true -> length(sig_params)
       end
 
+    emitted_arity =
+      cond do
+        ir_fun != nil -> length(ir_fun.params)
+        closure_fun != nil -> live_param_count(closure_fun.params)
+        true -> arity
+      end
+
     ce_name =
-      if name == "module_info" and arity in [0, 1] do
-        "muro__module_info"
+      if name == "module_info" and (arity in [0, 1] or emitted_arity in [0, 1]) do
+        allocate_fresh_name("muro__module_info", run_name_set)
       else
         name
       end
@@ -684,6 +805,7 @@ defmodule Muro.Emit.Core.Scope do
       params: params,
       ret: sig_ret,
       arity: arity,
+      emitted_arity: emitted_arity,
       ir_fun: ir_fun,
       nat_prim: nat_prim,
       direct_callees: direct_callees,
@@ -1412,8 +1534,9 @@ defmodule Muro.Emit.Core.Scope do
     end
   end
 
-  # Strip `{_, :type, :erased}` parameters and 6-tuple `:letp` annotations so
-  # every in-scope IR function has the canonical `closures: false` Muro.IR shape.
+  # Strip `{_, :type, :erased}` parameters, `{:targ, _}` call arguments, and
+  # 6-tuple `:letp` annotations so every in-scope IR function has the canonical
+  # `closures: false` Muro.IR shape.
   defp normalize_ir_fun(fun) do
     params =
       fun.params
@@ -1432,18 +1555,30 @@ defmodule Muro.Emit.Core.Scope do
         other -> other
       end
 
-    %{fun | params: params, ret: ret, body: strip_letp_lay(fun.body)}
+    %{fun | params: params, ret: ret, body: normalize_ir_term(fun.body)}
   end
 
-  defp strip_letp_lay({:letp, a, b, _lay, e, body}),
-    do: {:letp, a, b, strip_letp_lay(e), strip_letp_lay(body)}
+  defp normalize_ir_term({:letp, a, b, _lay, e, body}),
+    do: {:letp, a, b, normalize_ir_term(e), normalize_ir_term(body)}
 
-  defp strip_letp_lay(t) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.map(&strip_letp_lay/1) |> List.to_tuple()
+  defp normalize_ir_term({:match, scrut, _kind, arms}) when is_list(arms),
+    do: {:match, normalize_ir_term(scrut), normalize_ir_term(arms)}
+
+  defp normalize_ir_term({:call, fname, args}) when is_list(args) do
+    live_args =
+      args
+      |> Enum.reject(&match?({:targ, _}, &1))
+      |> Enum.map(&normalize_ir_term/1)
+
+    {:call, fname, live_args}
   end
 
-  defp strip_letp_lay(l) when is_list(l), do: Enum.map(l, &strip_letp_lay/1)
-  defp strip_letp_lay(other), do: other
+  defp normalize_ir_term(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&normalize_ir_term/1) |> List.to_tuple()
+  end
+
+  defp normalize_ir_term(l) when is_list(l), do: Enum.map(l, &normalize_ir_term/1)
+  defp normalize_ir_term(other), do: other
 
   defp ir_calls({:call, name, args}) do
     [name | Enum.flat_map(args, &ir_calls/1)]

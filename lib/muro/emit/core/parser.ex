@@ -13,12 +13,14 @@ defmodule Muro.Emit.Core.Parser do
   """
 
   @doc """
-  Parse Core Erlang source text into `{:ok, cmod_term}` or `{:error, message}`.
+  Parse Core Erlang source text into `{:ok, %{cmod: cmod_term, exports: exports}}`
+  or `{:error, message}`.
 
   `cmod_term` is an Elixir term mirroring `core-erlang/kernel.muro` constructors:
   `{:c_mod, mod_name, [{:c_fun, name, arity, cexpr}, ...]}`.
+  `exports` is a list of `{name, arity}` pairs from the module header.
   """
-  def parse_string(core_source) when is_binary(core_source) do
+  def parse_module(core_source) when is_binary(core_source) do
     case :core_scan.string(String.to_charlist(core_source)) do
       {:ok, tokens, _end_line} ->
         case :core_parse.parse(tokens) do
@@ -31,6 +33,18 @@ defmodule Muro.Emit.Core.Parser do
 
       {:error, {line, mod, err}, _loc} ->
         {:error, "core:scan:#{line}: #{IO.iodata_to_binary(mod.format_error(err))}"}
+    end
+  end
+
+  @doc """
+  Parse Core Erlang source text into `{:ok, cmod_term}` or `{:error, message}`.
+
+  `cmod_term` is an Elixir term mirroring `core-erlang/kernel.muro` constructors:
+  `{:c_mod, mod_name, [{:c_fun, name, arity, cexpr}, ...]}`.
+  """
+  def parse_string(core_source) when is_binary(core_source) do
+    with {:ok, %{cmod: cmod}} <- parse_module(core_source) do
+      {:ok, cmod}
     end
   end
 
@@ -52,27 +66,90 @@ defmodule Muro.Emit.Core.Parser do
 
       mod_name = atom_str!(:cerl.module_name(cerl_mod))
 
-      funs =
+      {funs, defined_set} =
         cerl_mod
         |> :cerl.module_defs()
-        |> Enum.map(fn {fname_node, fun_node} ->
+        |> Enum.map_reduce(MapSet.new(), fn {fname_node, fun_node}, seen ->
           fname = Atom.to_string(:cerl.fname_id(fname_node))
           arity = :cerl.fname_arity(fname_node)
+          sig = {fname, arity}
+
+          if MapSet.member?(seen, sig) do
+            throw(
+              {:core_translate, "duplicate Core Erlang function definition #{fname}/#{arity}"}
+            )
+          end
+
           vars = Enum.map(:cerl.fun_vars(fun_node), &:cerl.var_name/1)
 
           if length(vars) != arity do
             throw({:core_translate, "arity mismatch on #{fname}/#{arity}"})
           end
 
+          check_distinct_binders!(vars, "Core Erlang function #{fname}/#{arity} parameter list")
+
           # Push left-to-right onto empty stack so the last parameter is index 0.
           env = Enum.reduce(vars, [], fn v, acc -> [v | acc] end)
           body = translate_expr(:cerl.fun_body(fun_node), env)
-          {:c_fun, fname, arity, body}
+          {{:c_fun, fname, arity, body}, MapSet.put(seen, sig)}
         end)
 
-      {:ok, {:c_mod, mod_name, funs}}
+      exports = translate_exports!(cerl_mod, defined_set)
+      check_core_lint!(cerl_mod)
+
+      {:ok, %{cmod: {:c_mod, mod_name, funs}, exports: exports}}
     catch
       {:core_translate, msg} -> {:error, msg}
+    end
+  end
+
+  defp translate_exports!(cerl_mod, defined_set) do
+    {exports, _seen} =
+      cerl_mod
+      |> :cerl.module_exports()
+      |> Enum.map_reduce(MapSet.new(), fn exp_node, seen ->
+        ename = Atom.to_string(:cerl.fname_id(exp_node))
+        earity = :cerl.fname_arity(exp_node)
+        sig = {ename, earity}
+
+        if MapSet.member?(seen, sig) do
+          throw({:core_translate, "duplicate Core Erlang export #{ename}/#{earity}"})
+        end
+
+        unless MapSet.member?(defined_set, sig) do
+          throw(
+            {:core_translate, "exported Core Erlang function #{ename}/#{earity} is not defined"}
+          )
+        end
+
+        {sig, MapSet.put(seen, sig)}
+      end)
+
+    exports
+  end
+
+  defp check_core_lint!(cerl_mod) do
+    case :core_lint.module(cerl_mod) do
+      {:ok, _warns} ->
+        :ok
+
+      {:error, errs, _warns} ->
+        detail =
+          case errs do
+            [{_mod, [{_loc, lint_mod, err} | _]} | _] ->
+              IO.iodata_to_binary(lint_mod.format_error(err))
+
+            other ->
+              inspect(other)
+          end
+
+        throw({:core_translate, "core_lint: #{detail}"})
+    end
+  end
+
+  defp check_distinct_binders!(vars, where) do
+    if length(vars) != length(Enum.uniq(vars)) do
+      throw({:core_translate, "duplicate binder variable in #{where}"})
     end
   end
 
@@ -108,6 +185,7 @@ defmodule Muro.Emit.Core.Parser do
 
       :let ->
         vars = Enum.map(:cerl.let_vars(node), &:cerl.var_name/1)
+        check_distinct_binders!(vars, "Core Erlang let binding")
         rhs = translate_expr(:cerl.let_arg(node), env)
 
         case vars do
@@ -197,10 +275,17 @@ defmodule Muro.Emit.Core.Parser do
           {:ce_map, base, entries}
         end
 
-      # Non-kernel Core Erlang nodes (e.g. `:fun` closures or `:binary` in
-      # tested_only runs) translate deterministically to an unhandled external
-      # call tag that `recon_ce` never produces, so any occurrence in an
-      # in-scope function fails certificate checking immediately.
+      :fun ->
+        fvars = Enum.map(:cerl.fun_vars(node), &:cerl.var_name/1)
+        check_distinct_binders!(fvars, "Core Erlang fun parameter list")
+        env1 = Enum.reduce(fvars, env, fn v, acc -> [v | acc] end)
+        _ = translate_expr(:cerl.fun_body(node), env1)
+        {:ce_call, "muro__unsupported_cerl", "fun", []}
+
+      # Non-kernel Core Erlang nodes (e.g. `:binary` in tested_only runs)
+      # translate deterministically to an unhandled external call tag that
+      # `recon_ce` never produces, so any occurrence in an in-scope function
+      # fails certificate checking immediately.
       other ->
         {:ce_call, "muro__unsupported_cerl", Atom.to_string(other), []}
     end
@@ -226,13 +311,11 @@ defmodule Muro.Emit.Core.Parser do
   defp collect_pat_vars(node, acc) do
     case :cerl.type(node) do
       :var ->
-        vname = :cerl.var_name(node)
-        if vname == :_, do: acc, else: [vname | acc]
+        [:cerl.var_name(node) | acc]
 
       :alias ->
         vname = :cerl.var_name(:cerl.alias_var(node))
-        acc1 = if vname == :_, do: acc, else: [vname | acc]
-        collect_pat_vars(:cerl.alias_pat(node), acc1)
+        collect_pat_vars(:cerl.alias_pat(node), [vname | acc])
 
       :cons ->
         acc1 = collect_pat_vars(:cerl.cons_hd(node), acc)
@@ -253,13 +336,10 @@ defmodule Muro.Emit.Core.Parser do
   defp translate_pat(node, env) do
     case :cerl.type(node) do
       :var ->
+        # In Core Erlang, `_` is an ordinary bindable variable that shadows any
+        # outer `_` and cannot appear twice in the same pattern list.
         vname = :cerl.var_name(node)
-
-        if vname == :_ do
-          {:cp_wild, env}
-        else
-          {:cp_var, [vname | env]}
-        end
+        {:cp_var, [vname | env]}
 
       :alias ->
         vname = :cerl.var_name(:cerl.alias_var(node))
