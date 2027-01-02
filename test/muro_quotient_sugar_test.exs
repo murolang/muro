@@ -796,7 +796,7 @@ defmodule Muro.QuotientSugarTest do
 
       assert {:ok, iso_survey} = Load.survey(iso_path)
       assert iso_survey.checked == true
-      iso_report = Report.document([iso_survey], "0.29.64")
+      iso_report = Report.document([iso_survey], "0.29.65")
       [iso_file_doc] = iso_report["files"]
       iso_defs = Map.new(iso_file_doc["definitions"], &{&1["name"], &1})
       assert iso_defs["healthyRun"]["status"] == "proved"
@@ -2845,10 +2845,14 @@ defmodule Muro.QuotientSugarTest do
         {:ok, book} = Load.file(path)
         erased = book |> Prelude.for_emit() |> Muro.Grade.erase_book()
         assert {:ok, {header, source}} = Muro.Emit.C.render(erased, "c_opt_hyphenated_data")
-        assert header =~ "struct muro__opt_d_Twozdraw"
-        assert header =~ "MURO__OPT_D_TWOZDRAW"
-        assert header =~ "struct muro__opt_d_Wrapzdraw"
-        assert header =~ "MURO__OPT_D_WRAPZDRAW"
+        assert header =~ "typedef struct muro__opt_d_Twozdraw muro__opt_d_Twozdraw;"
+        assert header =~ "struct muro__opt_d_Twozdraw { uint8_t tag; Twozdraw val; };"
+        refute header =~ "MURO__OPT_D_TWO"
+        refute header =~ "muro__opt_d_Two-raw"
+        assert header =~ "typedef struct muro__opt_d_Wrapzdraw muro__opt_d_Wrapzdraw;"
+        assert header =~ "struct muro__opt_d_Wrapzdraw { uint8_t tag; Wrapzdraw *val; };"
+        refute header =~ "MURO__OPT_D_WRAP"
+        refute header =~ "muro__opt_d_Wrap-raw"
         assert source =~ "muro__opt_d_Twozdraw mkOptEnum("
         assert source =~ "muro__opt_d_Wrapzdraw mkOptBox("
       end

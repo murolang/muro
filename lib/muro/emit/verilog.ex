@@ -104,12 +104,22 @@ defmodule Muro.Emit.Verilog do
     explain? = Keyword.get(opts, :explain, false) == true
     entry = Keyword.get(opts, :entry)
 
-    case Emit.refuse_may_fail(book) do
-      {:error, _} = err ->
-        err
+    with :ok <- Emit.refuse_may_fail(book),
+         :ok <- if(explain?, do: :ok, else: Muro.Emit.BufRefuse.prepare(book, :verilog)) do
+      case compile(book, stem, entry, explain?) do
+        {:ok, _} = ok ->
+          if explain? do
+            case Muro.Emit.BufRefuse.prepare(book, :verilog) do
+              :ok -> ok
+              {:error, _} = err -> err
+            end
+          else
+            ok
+          end
 
-      :ok ->
-        compile(book, stem, entry, explain?)
+        {:error, _} = err ->
+          err
+      end
     end
   end
 
@@ -671,6 +681,9 @@ defmodule Muro.Emit.Verilog do
 
       :slice ->
         {:error, "uses Slice, which is outside the Verilog fragment"}
+
+      {:bufty, _} ->
+        {:error, "uses Buf, which is outside the Verilog fragment"}
 
       :nat ->
         {:error, "has layout Nat, which is outside the Verilog fragment"}
@@ -2096,6 +2109,21 @@ defmodule Muro.Emit.Verilog do
 
       {tag, _, _, _, _} when tag in [:bfold, :afold] ->
         scope!("sliceFold/bytesFold (Bytes/Slice) is outside the Verilog fragment")
+
+      {:bufty, _} ->
+        scope!("Buf is outside the Verilog fragment")
+
+      {:withbuf, _, _, _, _, _} ->
+        scope!("withBuf (Buf) is outside the Verilog fragment")
+
+      {:buflen, _} ->
+        scope!("bufLen (Buf) is outside the Verilog fragment")
+
+      {:bufget, _, _} ->
+        scope!("bufGet (Buf) is outside the Verilog fragment")
+
+      {tag, _, _, _} when tag in [:bufset, :bufswap] ->
+        scope!("bufSet/bufSwap (Buf) is outside the Verilog fragment")
 
       {:stream, _} ->
         scope!("streams are outside the Verilog fragment")

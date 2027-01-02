@@ -407,7 +407,7 @@ muro lower --from beam stock_ok.beam --spec stock_ok.exs --fuel 50000 --max-stat
 Passing run (default `--reduction auto`):
 
 ```
-Muro v0.29.64
+Muro v0.29.65
 beam stock_ok: holds in 5 reachable states, 4 transitions (symmetry and partial-order reduced)
 ```
 

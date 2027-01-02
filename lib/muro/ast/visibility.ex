@@ -262,6 +262,8 @@ defmodule Muro.Ast.Visibility do
               :xlen,
               :bunc,
               :sbytes,
+              :bufty,
+              :buflen,
               :toi64
             ] do
     check_term(a, env, hidden)
@@ -286,6 +288,7 @@ defmodule Muro.Ast.Visibility do
               :aget,
               :btil,
               :baft,
+              :bufget,
               :tensor,
               :addi,
               :muli,
@@ -297,7 +300,7 @@ defmodule Muro.Ast.Visibility do
   end
 
   defp check_term({tag, a, b, c}, env, hidden)
-       when tag in [:idt, :tsquash, :qsquash, :always, :bsub] do
+       when tag in [:idt, :tsquash, :qsquash, :always, :bsub, :bufset, :bufswap] do
     with :ok <- check_term(a, env, hidden),
          :ok <- check_term(b, env, hidden),
          do: check_term(c, env, hidden)
@@ -308,6 +311,10 @@ defmodule Muro.Ast.Visibility do
          :ok <- check_term(b, env, hidden),
          :ok <- check_term(c, env, hidden),
          do: check_term(d, env, hidden)
+  end
+
+  defp check_term({:withbuf, e, n, init, r, f}, env, hidden) do
+    check_all([e, n, init, r, f], &check_term(&1, env, hidden))
   end
 
   defp check_term({:trec, a, b, h, f, e}, env, hidden) do

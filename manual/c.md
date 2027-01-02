@@ -21,7 +21,7 @@ muro emit path.muro --backend c --prefix admit_
 To manage generated C files in a C or C++ project, add `muro.toml` at the project root and run `muro gen`:
 
 ```toml
-muro = "0.29.64"
+muro = "0.29.65"
 backend = "c"
 
 [[modules]]
@@ -47,6 +47,30 @@ typedef struct { const uint8_t *p; size_t n; } muro__slice;
 
 The header declares that typedef only when a run uses octets, under `#ifndef MURO__SLICE`, and with it a one-byte static empty buffer. Two headers that use octets define the typedef once. The empty buffer is marked unused, so a translation unit that includes the header and does not mention the buffer still compiles with `-Wall -Wextra -Werror`. `n == 0` and `p` points at that byte. `p` is never null. A literal is a `static const uint8_t` array in the function, and the value is `{p, n}` of that array. An empty literal uses the static empty buffer. `slice` is pointer arithmetic: an in-range span, including a length of zero, is `{s.p + off, len}` and shares the buffer. A span that starts past the end, or that does not fit, is the static empty value. `bytesCat` allocates once, `muro__ALLOC` of the combined length, and copies both sides. A combined length that would wrap `size_t` is `abort`, the same as an allocation failure. An empty concatenation does not allocate. The image never frees the buffer. A host buffer stays the host's: `muro__slice_of(p, n)` wraps it without copying, and a null pointer or a length of zero is the static empty value. The slice is a view into that buffer, or into a buffer `muro__ALLOC` returned. Its lifetime is the host's: the view dangles if the buffer is freed, or if the arena is reset, while the slice is still held. Read or copy what a call returns, then reset the arena cursor. Evidence that only mentions octets is omitted, and the rest of the book is unchanged. Elixir emits a binary: length is `byte_size`, a view is `:binary.part`, and an octet is `:binary.at`. JavaScript emits a `Uint8Array`. A view is a `subarray` of the same buffer. Cortex-M lowers slices and byte concatenation into a caller-provided buffer in the zero-heap protocol image (see [Cortex-M](cortex-m.md)).
 
+A `Buf` of `U8`, `U32`, `U64`, or `I64` is a two-word value, passed and returned by value. `p` is not const. `U32` is:
+
+```
+typedef struct { uint32_t *p; size_t n; } muro__buf_u32;
+```
+
+`muro__buf_u8`, `muro__buf_u64`, and `muro__buf_i64` are the same shape. The header declares a kind only when the book uses it, under `MURO__BUF_U32` and the matching guards, after `#include <stddef.h>` under `MURO__BUF`. Each kind has a one-element static empty buffer, marked unused. `n == 0` points at that element and nothing indexes it. `withBuf` allocates with `muro__ALLOC` when the length is greater than zero, fills every element with the initial word, and calls `muro__FREE` on that pointer after the callback's result is computed. The freed pointer is the one `withBuf` allocated, kept apart from the header the callback moves. A length that does not fit in `size_t`, or a null allocation, calls `abort`. When Muro defines the default `muro__ALLOC`, it also marks `muro__ALLOC_DEFAULT`, and a buffer header defines `muro__FREE` as `free(p)` when `muro__ALLOC_DEFAULT` is set or as a no-op otherwise:
+
+```
+#ifndef muro__ALLOC
+#define muro__ALLOC(n) malloc(n)
+#define muro__ALLOC_DEFAULT 1
+#endif
+#ifndef muro__FREE
+#ifdef muro__ALLOC_DEFAULT
+#define muro__FREE(p) free(p)
+#else
+#define muro__FREE(p) ((void)(p))
+#endif
+#endif
+```
+
+A host that defines `muro__ALLOC` and does not define `muro__FREE` gets a no-op free, so a bump arena is not passed to `free`, while including a non-buffer header before a buffer header in the same translation unit still pairs `malloc` with `free`. A book with no buffer defines `muro__ALLOC` and `muro__ALLOC_DEFAULT` and does not declare `muro__FREE`. `let (a, b) = bufGet ...`, `bufLen`, and `bufSwap` are fused: the `Opt` (or the `U64` length) and the copied header are locals, and no pair is allocated. `bufSet` writes when the index is in range and the result is that header. An index past the end does not write. `bufGet` of an index past the end is `wnone`. A buffer pair that is not that fused `let`, an `Opt` of a buffer, and a buffer in a stream are `c:unboxed: run <name>: buffer in a pair`, `Opt of buffer`, or `buffer in a stream`. A `Buf` stored in a polymorphic slot, or loaded from a match on that slot (including through nested polymorphic wrappers), is `c:unboxed: run <name>: buffer in a polymorphic slot`. An unboxed struct stored in or read out of that slot is the same refusal when one of its fields holds a buffer, and `c:unboxed: run <name>: unboxed value in a polymorphic slot` when it does not. A monomorphic `Buf` field stays the struct, passed by value. A boxed struct that holds a buffer still passes the pointer. Rust, Rattle, Zig, and JavaScript refuse with `c:unsupported: run <name>: Buf`. Go, Python, Lean, V, Haskell, COBOL, Verilog, Elixir, and Bend refuse with `<backend>: unsupported Buf in <name>`. `mix muro.run` refuses with `elixir: unsupported Buf in <name>`. Assembly refuses with `asm:scope: run <name>: Buf`. The MBI image refuses with `mbi:buf in <name>`. WGSL prints `Buf is outside the U32 fragment`. Equation backends, OTP, the node call, family JSON, and Mermaid still accept a book whose buffer stays inside a run. The C text is trusted generated code, covered by differential tests against the checker and `Muro.IR.Eval`. There is no verified compilation.
+
 A string is a different C type, also passed and returned by value:
 
 ```
@@ -63,6 +87,7 @@ The header is shaped like this:
 #include <stdint.h>
 #ifndef muro__ALLOC
 #define muro__ALLOC(n) malloc(n)
+#define muro__ALLOC_DEFAULT 1
 #endif
 #ifndef MURO__PRELUDE
 #define MURO__PRELUDE
@@ -75,7 +100,7 @@ muro__nat half(muro__nat n);
 #endif
 ```
 
-`MURO__PRELUDE` is the same guard in every book, so `muro__nat`, `muro__slot`, and `struct muro__unit` are defined once when two headers share a translation unit. A session header also names `muro__sess_status`, `muro__sess_dir`, and `muro__sess_tag`, and it guards `muro__sess_st` by the number of nat slots. Two session headers with that same count share the struct. A different count is a compile error. The unprefixed `muro__sess_init` and `muro__sess_step` prototypes are guarded the same way. A prefixed book emits those names with the prefix and does not use that guard, so they can sit beside an unprefixed book. Each data type has a tag enum (`muro__tag_Reply_replyzdok` is 0 when `reply-ok` is the first `Reply` constructor). The book has one flat word enum (`muro__word_<stem>_Reply_replyzdok`). A prefix is prepended to that word enum, to the tag enum, and to the data struct (`admit_Piece`, `admit_muro__tag_Piece`). These stay unprefixed: `muro__nat`, `muro__slot`, `struct muro__unit`, and the `MURO__PRELUDE` guard; the session status, direction, and payload enums and the `MURO_SESS_*` constants; `muro__sess_val`, `muro__sess_st`, and `muro__sess_res`; the `MURO__SESS_SLOTS` guard; `muro__slice` under `MURO__SLICE` and `muro__str` under `MURO__STR`; an `Opt` typedef name (`muro__opt_*`); the atom enum `muro__atom`; generated helpers (`muro__zero`, `muro__ALLOC`, `muro__field_tag`); a constructor function and a union member, which keep the source spelling; and the static session helpers (`muro__sess_word_step`, `muro__sess_word_bad`, `muro__sess_src_*`, `muro__sess_build_*`, `muro__sess_free_*`). The Elixir function name stays the source name. An `Opt` of a word, `Nat`, `Unit`, a string, or a slice sits under `MURO__OPT_<PAYLOAD>`, and the field type is that shared payload. An `Opt` of data keeps `muro__opt_*` with no guard, because the field type is that book's struct spelling, prefixed when the book is. Two books that both emit an `Opt` of the same data type still share that name. Two books that both declare `Piece` can share a translation unit when each is emitted with its own prefix. Without a prefix they still cannot. Two session books with no prefix both define `muro__sess_init`.
+`MURO__PRELUDE` is the same guard in every book, so `muro__nat`, `muro__slot`, and `struct muro__unit` are defined once when two headers share a translation unit. A session header also names `muro__sess_status`, `muro__sess_dir`, and `muro__sess_tag`, and it guards `muro__sess_st` by the number of nat slots. Two session headers with that same count share the struct. A different count is a compile error. The unprefixed `muro__sess_init` and `muro__sess_step` prototypes are guarded the same way. A prefixed book emits those names with the prefix and does not use that guard, so they can sit beside an unprefixed book. Each data type has a tag enum (`muro__tag_Reply_replyzdok` is 0 when `reply-ok` is the first `Reply` constructor). The book has one flat word enum (`muro__word_<stem>_Reply_replyzdok`). A prefix is prepended to that word enum, to the tag enum, and to the data struct (`admit_Piece`, `admit_muro__tag_Piece`). These stay unprefixed: `muro__nat`, `muro__slot`, `struct muro__unit`, and the `MURO__PRELUDE` guard; the session status, direction, and payload enums and the `MURO_SESS_*` constants; `muro__sess_val`, `muro__sess_st`, and `muro__sess_res`; the `MURO__SESS_SLOTS` guard; `muro__slice` under `MURO__SLICE`, `muro__str` under `MURO__STR`, and `muro__buf_u8`, `muro__buf_u32`, `muro__buf_u64`, and `muro__buf_i64` under `MURO__BUF`; an `Opt` typedef name (`muro__opt_*`); the atom enum `muro__atom`; generated helpers (`muro__zero`, `muro__ALLOC`, `muro__ALLOC_DEFAULT`, `muro__FREE`, `muro__field_tag`); a constructor function and a union member, which keep the source spelling; and the static session helpers (`muro__sess_word_step`, `muro__sess_word_bad`, `muro__sess_src_*`, `muro__sess_build_*`, `muro__sess_free_*`). The Elixir function name stays the source name. An `Opt` of a word, `Nat`, `Unit`, a string, or a slice sits under `MURO__OPT_<PAYLOAD>`, and the field type is that shared payload. An `Opt` of data keeps `muro__opt_*` with no guard, because the field type is that book's struct spelling, prefixed when the book is. Two books that both emit an `Opt` of the same data type still share that name. Two books that both declare `Piece` can share a translation unit when each is emitted with its own prefix. Without a prefix they still cannot. Two session books with no prefix both define `muro__sess_init`.
 
 `muro__ALLOC` is `malloc` unless you define it before the generated file is compiled. Every allocating constructor calls it, and so do `muro__mk_pair` and a stream's environment. A `Nat` is the integer and does not allocate. A constructor of an all-nullary type is the enumerator and does not. A fieldless constructor of a type that also has fields is a static object and does not. The pointer a fieldful constructor returns points into that storage. Read or copy it, then set the cursor back to the start. The next call reuses the block. The static objects stay where they are.
 
