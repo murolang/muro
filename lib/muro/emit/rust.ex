@@ -94,6 +94,83 @@ defmodule Muro.Emit.Rust do
   @prelude ~w(Clone Copy PartialEq Eq Fn) |> MapSet.new()
 
   @forbidden @rust_keywords |> MapSet.union(@primitives) |> MapSet.union(@prelude)
+  @book_cache_key {__MODULE__, :book_cache}
+
+  defp with_book_cache(book, fun) when is_list(book) and is_function(fun, 0) do
+    prev = Process.get(@book_cache_key)
+
+    cache =
+      case prev do
+        %{book: ^book} = existing -> existing
+        _ -> build_book_cache(book)
+      end
+
+    Process.put(@book_cache_key, cache)
+
+    try do
+      fun.()
+    after
+      if prev == nil,
+        do: Process.delete(@book_cache_key),
+        else: Process.put(@book_cache_key, prev)
+    end
+  end
+
+  defp cached_book(book) do
+    case Process.get(@book_cache_key) do
+      %{book: ^book} = cache -> cache
+      _ -> nil
+    end
+  end
+
+  defp build_book_cache(book) do
+    decls = data_decls(book)
+    data_by_name = Map.new(decls, &{&1.name, &1})
+    reps = Muro.IR.Rep.of_book(book)
+
+    ctor_fields =
+      Enum.reduce(reps, %{}, fn {_dname, rep}, acc ->
+        case rep do
+          {:enum, cnames} ->
+            Enum.reduce(cnames, acc, &Map.put(&2, &1, []))
+
+          {_tag, ctors} ->
+            Enum.reduce(ctors, acc, fn {cname, fields}, a ->
+              Map.put(a, cname, for({_x, lay, :live} <- fields, do: lay))
+            end)
+        end
+      end)
+
+    boxed_decls = Enum.reject(decls, &by_value_decl?/1)
+    boxed_names = MapSet.new(Enum.map(boxed_decls, & &1.name))
+
+    graph =
+      Map.new(boxed_decls, fn d ->
+        edges =
+          d.ctors
+          |> Enum.flat_map(fn c -> Map.get(ctor_fields, c.name, []) end)
+          |> Enum.flat_map(&direct_boxed_refs(&1, boxed_names))
+          |> Enum.uniq()
+
+        {d.name, edges}
+      end)
+
+    order = decls |> Enum.with_index() |> Map.new(fn {d, i} -> {d.name, i} end)
+
+    cyclic_sccs =
+      graph
+      |> sccs()
+      |> Enum.filter(&nontrivial_scc?(&1, graph))
+      |> Enum.map(fn names -> Enum.sort_by(names, &Map.fetch!(order, &1)) end)
+
+    %{
+      book: book,
+      data_by_name: data_by_name,
+      ctor_fields: ctor_fields,
+      cyclic_sccs: cyclic_sccs,
+      scc_map: scc_map_of(cyclic_sccs)
+    }
+  end
 
   @doc false
   def source_id(name) when is_binary(name), do: spell(name)
@@ -147,7 +224,6 @@ defmodule Muro.Emit.Rust do
 
         Muro.Emit.QuotientRaw.prune_for_ir(kept,
           refuse_f32: false,
-          scalar_aliases: :f32,
           gfold2: gfold2_plans
         )
       else
@@ -189,6 +265,16 @@ defmodule Muro.Emit.Rust do
   self-contained.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :rust) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        render_f32(book, stem, opts)
+    end
+  end
+
+  defp render_f32(book, stem, opts) do
     gfold2_plans = Muro.Emit.Gfold2.plans(book)
     render_book(book, stem, opts, gfold2_plans)
   end
@@ -199,16 +285,17 @@ defmodule Muro.Emit.Rust do
 
     case IR.elaborate(book,
            refuse_f32: false,
-           scalar_aliases: :f32,
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
         book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
 
-        with :ok <- Emit.refuse_may_fail(book),
-             {:ok, runtime} <- runtime_opt(opts) do
-          compile(book, Muro.IR.Share.funs(funs, Muro.IR.Share.opts(opts)), stem, runtime)
-        end
+        with_book_cache(book, fn ->
+          with :ok <- Emit.refuse_may_fail(book),
+               {:ok, runtime} <- runtime_opt(opts) do
+            compile(book, Muro.IR.Share.funs(funs, Muro.IR.Share.opts(opts)), stem, runtime)
+          end
+        end)
 
       {:error, reason} ->
         {:error, reason}
@@ -221,8 +308,14 @@ defmodule Muro.Emit.Rust do
   of that run's body. No source is written.
   """
   def outline(book, stem) when is_list(book) do
-    gfold2_plans = Muro.Emit.Gfold2.plans(book)
-    outline_kept(book, stem, gfold2_plans)
+    case Muro.Emit.BufRefuse.prepare(book, :rust) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        gfold2_plans = Muro.Emit.Gfold2.plans(book)
+        outline_kept(book, stem, gfold2_plans)
+    end
   end
 
   defp outline_kept(book, _stem, gfold2_plans) do
@@ -230,47 +323,48 @@ defmodule Muro.Emit.Rust do
 
     case IR.elaborate(book,
            refuse_f32: false,
-           scalar_aliases: :f32,
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
         book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
 
-        with :ok <- Emit.refuse_may_fail(book),
-             {:ok, st0, groups} <- image(book, funs) do
-          user = Enum.map(groups, fn {fun, _} -> fun end)
+        with_book_cache(book, fn ->
+          with :ok <- Emit.refuse_may_fail(book),
+               {:ok, st0, groups} <- image(book, funs) do
+            user = Enum.map(groups, fn {fun, _} -> fun end)
 
-          signatures =
-            Enum.map(user, fn fun ->
-              {head, _env, st, params} = fun_open(fun, st0)
+            signatures =
+              Enum.map(user, fn fun ->
+                {head, _env, st, params} = fun_open(fun, st0)
 
-              %{
-                source: fun.name,
-                name: emitted_name(fun, st),
-                layout: fun.ret,
-                param_layouts: Enum.map(fun.params, &Muro.IR.param_lay/1),
-                params: Enum.map(params, fn {_src, rn, _lay} -> rn end),
-                ret: rty(fun.ret, st),
-                export: fun.export,
-                head: head
-              }
-            end)
+                %{
+                  source: fun.name,
+                  name: emitted_name(fun, st),
+                  layout: fun.ret,
+                  param_layouts: Enum.map(fun.params, &Muro.IR.param_lay/1),
+                  params: Enum.map(params, fn {_src, rn, _lay} -> rn end),
+                  ret: rty(fun.ret, st),
+                  export: fun.export,
+                  head: head
+                }
+              end)
 
-          {:ok,
-           %{
-             names:
-               signatures |> Enum.flat_map(fn sig -> [sig.name | sig.params] end) |> Enum.uniq(),
-             elixir: Emit.elixir_names(book),
-             signatures: Enum.map(signatures, &Map.delete(&1, :head)),
-             layouts:
-               Enum.map(
-                 signatures,
-                 &%{name: &1.source, layout: &1.layout, params: &1.param_layouts}
-               ) ++ data_layouts(book),
-             clauses: Enum.map(signatures, & &1.head)
-           }}
-        end
+            {:ok,
+             %{
+               names:
+                 signatures |> Enum.flat_map(fn sig -> [sig.name | sig.params] end) |> Enum.uniq(),
+               elixir: Emit.elixir_names(book),
+               signatures: Enum.map(signatures, &Map.delete(&1, :head)),
+               layouts:
+                 Enum.map(
+                   signatures,
+                   &%{name: &1.source, layout: &1.layout, params: &1.param_layouts}
+                 ) ++ data_layouts(book),
+               clauses: Enum.map(signatures, & &1.head)
+             }}
+          end
+        end)
 
       {:error, reason} ->
         {:error, reason}
@@ -1033,7 +1127,8 @@ defmodule Muro.Emit.Rust do
   defp emit_tm({:wrd, k, op, args}, env, st) do
     case const_word_shift(k, op, args) do
       {:ok, x, n} ->
-        with {:ok, {lines, ex, _lay, st}} <- emit_tm(x, env, st) do
+        with {:ok, {lines, ex, lay, st}} <- emit_tm(x, env, st) do
+          ex = coerce(ex, lay, k, st)
           {:ok, {lines, r_shift_const(op, ex, n), k, st}}
         end
 
@@ -2017,12 +2112,29 @@ defmodule Muro.Emit.Rust do
   end
 
   defp join_lay(lays) do
-    case Enum.uniq(Enum.reject(lays, &(&1 == :never))) do
+    case Enum.reject(lays, &(&1 == :never)) do
       [] -> :never
-      [one] -> one
-      _many -> :opaque
+      [first | rest] -> Enum.reduce(rest, first, &join_two_lays/2)
     end
   end
+
+  defp join_two_lays(a, a), do: a
+  defp join_two_lays({:opt, :opaque}, {:opt, _} = b), do: b
+  defp join_two_lays({:opt, _} = a, {:opt, :opaque}), do: a
+
+  defp join_two_lays({:opt, a}, {:opt, b}) do
+    if opt_none_placeholder?(a) or opt_none_placeholder?(b) do
+      {:opt, join_two_lays(a, b)}
+    else
+      :opaque
+    end
+  end
+
+  defp join_two_lays(_a, _b), do: :opaque
+
+  defp opt_none_placeholder?(:opaque), do: true
+  defp opt_none_placeholder?({:opt, p}), do: opt_none_placeholder?(p)
+  defp opt_none_placeholder?(_), do: false
 
   defp reduce_arms(arms, st, fun) do
     Enum.reduce_while(arms, {:ok, [], st}, fn arm, {:ok, acc, st} ->
@@ -2070,6 +2182,15 @@ defmodule Muro.Emit.Rust do
   defp coerce("None", {:opt, _}, {:opt, pay}, st),
     do: "::std::option::Option::<#{rty(pay, st)}>::None"
 
+  defp coerce(ex, {:opt, from_p}, {:opt, pay}, st) when from_p != pay do
+    if opt_none_placeholder?(from_p) and not opt_none_placeholder?(pay) do
+      v = g("opt_none")
+      "{ let #{v}: ::std::option::Option<#{rty(pay, st)}> = #{ex}; #{v} }"
+    else
+      "#{g("reveal")}::<#{rty({:opt, pay}, st)}>(#{erase_expr(ex, {:opt, from_p}, st)})"
+    end
+  end
+
   defp coerce(ex, from, :opaque, st), do: erase_expr(ex, from, st)
   defp coerce(ex, :opaque, to, st), do: "#{g("reveal")}::<#{rty(to, st)}>(#{ex})"
 
@@ -2108,7 +2229,8 @@ defmodule Muro.Emit.Rust do
   defp word_rust(_k, false, [], _lays, st), do: {:ok, {[], "false", :wbool, st}}
   defp word_rust(_k, :none, [], _lays, st), do: {:ok, {[], "None", {:opt, :opaque}, st}}
 
-  defp word_rust(k, {:of, k}, [nat], _lays, st) do
+  defp word_rust(k, {:of, k}, [nat], [lay | _], st) do
+    nat = coerce(nat, lay, :nat, st)
     acc = "#{g("to_u64")}(&#{nat})"
 
     expr =
@@ -2122,41 +2244,59 @@ defmodule Muro.Emit.Rust do
     {:ok, {[], expr, k, st}}
   end
 
-  defp word_rust(_k, :ton, [x], _lays, st) do
+  defp word_rust(k, :ton, [x], [lay | _], st) do
+    x = coerce(x, lay, k, st)
     {:ok, {[], "#{g("from_u64")}(#{x} as u64)", :nat, st}}
   end
 
-  defp word_rust(k, op, [x, y], _lays, st) when op in [:add, :sub, :mul] do
+  defp word_rust(k, op, [x, y], [lx, ly], st) when op in [:add, :sub, :mul] do
+    x = coerce(x, lx, k, st)
+    y = coerce(y, ly, k, st)
     name = %{add: "wrapping_add", sub: "wrapping_sub", mul: "wrapping_mul"}
     {:ok, {[], "#{x}.#{name[op]}(#{y})", k, st}}
   end
 
-  defp word_rust(k, op, [x, y], _lays, st) when op in [:and, :or, :xor] do
+  defp word_rust(k, op, [x, y], [lx, ly], st) when op in [:and, :or, :xor] do
+    x = coerce(x, lx, k, st)
+    y = coerce(y, ly, k, st)
     sym = %{and: "&", or: "|", xor: "^"}
     {:ok, {[], "(#{x} #{sym[op]} #{y})", k, st}}
   end
 
-  defp word_rust(k, :not, [x], _lays, st), do: {:ok, {[], "(!#{x})", k, st}}
+  defp word_rust(k, :not, [x], [lx | _], st) do
+    x = coerce(x, lx, k, st)
+    {:ok, {[], "(!#{x})", k, st}}
+  end
 
-  defp word_rust(_k, op, [x, y], _lays, st) when op in [:eq, :lt, :le] do
+  defp word_rust(k, op, [x, y], [lx, ly], st) when op in [:eq, :lt, :le] do
+    x = coerce(x, lx, k, st)
+    y = coerce(y, ly, k, st)
     sym = %{eq: "==", lt: "<", le: "<="}
     {:ok, {[], "(#{x} #{sym[op]} #{y})", :wbool, st}}
   end
 
-  defp word_rust(k, op, [x, y], _lays, st) when op in [:cadd, :csub, :cmul] do
+  defp word_rust(k, op, [x, y], [lx, ly], st) when op in [:cadd, :csub, :cmul] do
+    x = coerce(x, lx, k, st)
+    y = coerce(y, ly, k, st)
     name = %{cadd: "checked_add", csub: "checked_sub", cmul: "checked_mul"}
     {:ok, {[], "#{x}.#{name[op]}(#{y})", {:opt, k}, st}}
   end
 
-  defp word_rust(k, :div, [x, y], _lays, st) do
+  defp word_rust(k, :div, [x, y], [lx, ly], st) do
+    x = coerce(x, lx, k, st)
+    y = coerce(y, ly, k, st)
     {:ok, {[], "#{x}.checked_div(#{y})", {:opt, k}, st}}
   end
 
-  defp word_rust(k, :rem, [x, y], _lays, st) do
+  defp word_rust(k, :rem, [x, y], [lx, ly], st) do
+    x = coerce(x, lx, k, st)
+    y = coerce(y, ly, k, st)
     {:ok, {[], "#{x}.checked_rem(#{y})", {:opt, k}, st}}
   end
 
-  defp word_rust(k, op, [x, amt], _lays, st) when op in [:shl, :shr] do
+  defp word_rust(k, op, [x, amt], [lx, la], st) when op in [:shl, :shr] do
+    x = coerce(x, lx, k, st)
+    amt = coerce(amt, la, :nat, st)
     r_shift(k, op, x, amt, st)
   end
 
@@ -2236,6 +2376,18 @@ defmodule Muro.Emit.Rust do
 
   defp r_cast(k, src, x), do: r_from_u64(k, r_as_u64(src, x))
   defp r_as_u64(:u64, x), do: "(#{x})"
+
+  defp r_as_u64(:opaque, x) do
+    tr = g("try_reveal")
+
+    "{ let muro__e = #{x}; " <>
+      "if let ::std::option::Option::Some(muro__v) = #{tr}::<u8>(&muro__e) { (muro__v as u64) } " <>
+      "else if let ::std::option::Option::Some(muro__v) = #{tr}::<u32>(&muro__e) { (muro__v as u64) } " <>
+      "else if let ::std::option::Option::Some(muro__v) = #{tr}::<u64>(&muro__e) { muro__v } " <>
+      "else if let ::std::option::Option::Some(muro__v) = #{tr}::<i64>(&muro__e) { (muro__v as u64) } " <>
+      "else { ::std::process::abort() } }"
+  end
+
   defp r_as_u64(_src, x), do: "(#{x} as u64)"
   defp r_from_u64(:u64, bits), do: "(#{bits})"
   defp r_from_u64(k, bits), do: "(#{bits} as #{k})"
@@ -2274,9 +2426,15 @@ defmodule Muro.Emit.Rust do
   end
 
   defp ctor_fields(book, cname) do
-    case find_ctor(book, cname) do
-      nil -> []
-      ctor -> Muro.IR.Rep.live_layouts(book, ctor)
+    case cached_book(book) do
+      %{ctor_fields: map} ->
+        Map.get(map, cname, [])
+
+      nil ->
+        case find_ctor(book, cname) do
+          nil -> []
+          ctor -> Muro.IR.Rep.live_layouts(book, ctor)
+        end
     end
   end
 
@@ -2288,7 +2446,7 @@ defmodule Muro.Emit.Rust do
   end
 
   defp unboxed_name?(book, name) when is_binary(name) do
-    case Enum.find(book, &(Map.get(&1, :kind) == :data and &1.name == name)) do
+    case data_by(book, name) do
       nil -> false
       d -> by_value_decl?(d)
     end
@@ -2302,7 +2460,7 @@ defmodule Muro.Emit.Rust do
   defp by_value_decl?(d), do: Map.get(d, :unboxed) == true or Muro.IR.Rep.enum_data?(d)
 
   defp enum_name?(book, name) when is_binary(name) do
-    case Enum.find(book, &(Map.get(&1, :kind) == :data and &1.name == name)) do
+    case data_by(book, name) do
       nil -> false
       d -> Muro.IR.Rep.enum_data?(d)
     end
@@ -2607,12 +2765,18 @@ defmodule Muro.Emit.Rust do
   end
 
   defp all_cyclic_sccs(book) do
-    graph = boxed_graph(book)
+    case cached_book(book) do
+      %{cyclic_sccs: sccs} ->
+        sccs
 
-    graph
-    |> sccs()
-    |> Enum.filter(&nontrivial_scc?(&1, graph))
-    |> Enum.map(&in_book_order(book, &1))
+      nil ->
+        graph = boxed_graph(book)
+
+        graph
+        |> sccs()
+        |> Enum.filter(&nontrivial_scc?(&1, graph))
+        |> Enum.map(&in_book_order(book, &1))
+    end
   end
 
   defp scc_map_of(cyclic_sccs) do
@@ -4235,15 +4399,21 @@ defmodule Muro.Emit.Rust do
   end
 
   defp scc_of(book, name) do
-    graph = boxed_graph(book)
+    case cached_book(book) do
+      %{scc_map: map} ->
+        Map.get(map, name)
 
-    graph
-    |> sccs()
-    |> Enum.filter(&nontrivial_scc?(&1, graph))
-    |> Enum.find(fn scc -> name in scc end)
-    |> case do
-      nil -> nil
-      scc -> in_book_order(book, scc)
+      nil ->
+        graph = boxed_graph(book)
+
+        graph
+        |> sccs()
+        |> Enum.filter(&nontrivial_scc?(&1, graph))
+        |> Enum.find(fn scc -> name in scc end)
+        |> case do
+          nil -> nil
+          scc -> in_book_order(book, scc)
+        end
     end
   end
 
@@ -4353,7 +4523,12 @@ defmodule Muro.Emit.Rust do
     Enum.sort_by(names, &Map.fetch!(order, &1))
   end
 
-  defp data_by(book, name), do: Enum.find(data_decls(book), &(&1.name == name))
+  defp data_by(book, name) do
+    case cached_book(book) do
+      %{data_by_name: map} -> Map.get(map, name)
+      nil -> Enum.find(data_decls(book), &(&1.name == name))
+    end
+  end
 
   defp fieldless_ctor(book, name) do
     name

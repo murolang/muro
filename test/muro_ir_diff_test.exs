@@ -87,6 +87,9 @@ defmodule Muro.IRDiffTest do
   # value on the first `@cases` inputs and a value on later ones,
   # as `ggatherf` and `identf` do in `gpu_f32_kernels.muro` and
   # `lookup` does in `vec.muro`.
+  # The helpers in `examples/levenshtein_buf.muro` take a `Buf`. The
+  # generator has no buffer value, so every input is skipped.
+  # `levenshtein` takes two slices and is compared.
   # `rl_cartpole.muro`, `rl_cartpole_numeric.muro`, `rl_cartpole_policy.muro`,
   # `rl_cartpole_reals.muro`, `rl_cartpole_synth_policy.muro`,
   # `rl_inverted_pendulum.muro`, `rl_inverted_pendulum_policy.muro`,
@@ -149,7 +152,21 @@ defmodule Muro.IRDiffTest do
   # `examples/real_hybrid.muro` import `real-comp.muro` and carry those same
   # `Real` runs; `bracketRootTwo` in `examples/real_hybrid.muro` evaluates
   # `sqrt` and `compare` at precision `1/32` and exceeds `@eval_fuel`.
+  # With structural spec normalization, `Trace := List Reward` in
+  # `examples/cshrl/lib/finder.muro` resolves to `List Nat`, so `trace-le`,
+  # `best-trace`, `find-policy`, `find-successor-policy`, `episode`, and
+  # `successor-episode` now elaborate on `closures: true` and agree across the
+  # CSHRL environments; in the four 4-action / 8-action books with `horizon` 4
+  # or 8 (`class_probe.muro`, `queens4.muro`, `queens8.muro`, and
+  # `synth_fresh_class.muro`), taking `@heads` stream steps of `episode` and
+  # `successor-episode` searches full horizon trees and exceeds `@eval_fuel`.
   @untied [
+    {"examples/cshrl/envs/class_probe.muro", "episode"},
+    {"examples/cshrl/envs/class_probe.muro", "successor-episode"},
+    {"examples/cshrl/envs/queens4.muro", "episode"},
+    {"examples/cshrl/envs/queens4.muro", "successor-episode"},
+    {"examples/cshrl/envs/queens8.muro", "episode"},
+    {"examples/cshrl/envs/queens8.muro", "successor-episode"},
     {"examples/clifford.muro", "certifiedCl3Mul"},
     {"examples/clifford.muro", "cl3Product"},
     {"examples/clifford.muro", "mvMul"},
@@ -240,6 +257,13 @@ defmodule Muro.IRDiffTest do
     {"examples/gpu_kernel_logic.muro", "rmsScale"},
     {"examples/gpu_kernel_logic.muro", "xor32"},
     {"examples/gpu_kernel_logic.muro", "xor8"},
+    {"examples/levenshtein_buf.muro", "cell-up"},
+    {"examples/levenshtein_buf.muro", "cell-write"},
+    {"examples/levenshtein_buf.muro", "init-row"},
+    {"examples/levenshtein_buf.muro", "put-init"},
+    {"examples/levenshtein_buf.muro", "step-cell"},
+    {"examples/levenshtein_buf.muro", "step-row"},
+    {"examples/levenshtein_buf.muro", "step-row-go"},
     {"examples/exact_reals.muro", "hold"},
     {"examples/exact_reals.muro", "piAt"},
     {"examples/ramanujan.muro", "hold"},
@@ -818,6 +842,8 @@ defmodule Muro.IRDiffTest do
     {"test/fixtures/f32_greduce.muro", "sumf"},
     {"test/fixtures/f32_greduce.muro", "xor32"},
     {"test/fixtures/f32_greduce.muro", "xor8"},
+    {"test/fixtures/synth_fresh_class.muro", "episode"},
+    {"test/fixtures/synth_fresh_class.muro", "successor-episode"},
     {"test/fixtures/verilog/gpu_fold.muro", "add32"},
     {"test/fixtures/verilog/gpu_fold.muro", "add8"},
     {"test/fixtures/verilog/gpu_fold.muro", "and32"},

@@ -156,7 +156,7 @@ defmodule Muro.Emit.Asm do
         err
 
       :ok ->
-        case IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32) do
+        case IR.elaborate(book, refuse_f32: false) do
           {:ok, funs} ->
             book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
             # A generated fold is `stepN` in the run image. A source run
@@ -168,6 +168,11 @@ defmodule Muro.Emit.Asm do
             sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
 
             cond do
+              # Name `Buf` before a string refusal or another scope
+              # failure. `--asm-skip-unsupported` does not take this path.
+              buf_fun = Enum.find(funs, &buf_image?(&1, book)) ->
+                {:error, AsmScope.line(buf_fun.name, "Buf")}
+
               string_image?(funs) ->
                 {:error, string_refusal(funs)}
 
@@ -308,7 +313,7 @@ defmodule Muro.Emit.Asm do
   end
 
   defp session_layout_strict(book, stem) do
-    with {:ok, funs} <- IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32) do
+    with {:ok, funs} <- IR.elaborate(book, refuse_f32: false) do
       book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
       names = names_of(book, funs)
       sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
@@ -529,6 +534,25 @@ defmodule Muro.Emit.Asm do
   defp string_tm?(tm) when is_tuple(tm), do: Enum.any?(Tuple.to_list(tm), &string_tm?/1)
   defp string_tm?(tm) when is_list(tm), do: Enum.any?(tm, &string_tm?/1)
   defp string_tm?(_), do: false
+
+  defp buf_image?(fun, book) do
+    ctx = %{book: book}
+
+    Muro.IR.Check.contains_buf_lay?(fun.ret, ctx) or
+      Enum.any?(fun.params, fn p ->
+        Muro.IR.Check.contains_buf_lay?(Muro.IR.param_lay(p), ctx)
+      end) or
+      buf_tm?(fun.body)
+  end
+
+  defp buf_tm?({:with_buf, _, _, _, _, _, _}), do: true
+  defp buf_tm?({:buf_len, _}), do: true
+  defp buf_tm?({:buf_get, _, _}), do: true
+  defp buf_tm?({:buf_set, _, _, _}), do: true
+  defp buf_tm?({:buf_swap, _, _, _}), do: true
+  defp buf_tm?(tm) when is_tuple(tm), do: Enum.any?(Tuple.to_list(tm), &buf_tm?/1)
+  defp buf_tm?(tm) when is_list(tm), do: Enum.any?(tm, &buf_tm?/1)
+  defp buf_tm?(_), do: false
 
   defp scope_ok?(funs) do
     Enum.all?(funs, fn fun ->
@@ -887,7 +911,7 @@ defmodule Muro.Emit.Asm do
 
       :ok ->
         {:ok, funs, elab_skipped} =
-          IR.elaborate_partial(book, refuse_f32: false, scalar_aliases: :f32)
+          IR.elaborate_partial(book, refuse_f32: false)
 
         book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
         funs = disambiguate_steps(funs, Enum.map(elab_skipped, &elem(&1, 0)))
@@ -898,7 +922,7 @@ defmodule Muro.Emit.Asm do
 
         {kept, more, proto?, heap?} =
           funs
-          |> Enum.map(&{&1, fun_class(&1, mode, names, ctx_zero, ctx_heap)})
+          |> Enum.map(&{&1, fun_class(&1, book, mode, names, ctx_zero, ctx_heap)})
           |> choose_image()
 
         skipped =
@@ -1031,8 +1055,11 @@ defmodule Muro.Emit.Asm do
     walk_generated(rest, by_name, img, seen, kept, skipped)
   end
 
-  defp fun_class(fun, mode, names, ctx_zero, ctx_heap) do
+  defp fun_class(fun, book, mode, names, ctx_zero, ctx_heap) do
     cond do
+      buf_image?(fun, book) ->
+        {:skip, AsmScope.line(fun.name, "Buf")}
+
       string_image?([fun]) ->
         {:skip, string_refusal([fun])}
 

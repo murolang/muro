@@ -3421,6 +3421,28 @@ defmodule Muro.EmitGfold2CpuTest do
       assert Enum.find(no_funs, &(&1.name == "takePoly")).params == [{"f", :opaque, :affine}]
       assert Enum.find(no_funs, &(&1.name == "mkWrapOpt")).params == [{"x", :opaque, :affine}]
       assert Enum.find(no_funs, &(&1.name == "mkWrapW")).params == [{"x", :opaque, :affine}]
+
+      assert {:ok, norm_no_funs} =
+               Muro.IR.elaborate(no_book, closures: closures?, refuse_f32: false)
+
+      assert :ok == Muro.IR.Check.check(norm_no_funs, book: no_book, closures: closures?)
+      want_poly = if closures?, do: {:fn, :opaque, :opaque}, else: :opaque
+
+      assert Enum.find(norm_no_funs, &(&1.name == "takePoly")).params == [
+               {"f", want_poly, :affine}
+             ]
+
+      assert Enum.find(norm_no_funs, &(&1.name == "mkWrapOpt")).params == [
+               {"x", {:opt, :u32}, :affine}
+             ]
+
+      assert Enum.find(norm_no_funs, &(&1.name == "mkWrapW")).params == [{"x", :u32, :affine}]
+
+      want_vec = if closures?, do: {:data, "Vec", [:f32, :opaque]}, else: {:data, "Vec"}
+
+      assert Enum.find(norm_no_funs, &(&1.name == "mkWrapV3")).params == [
+               {"x", want_vec, :affine}
+             ]
     end
 
     xs = bits_list([1.0, -2.5, 0.25])
@@ -3489,7 +3511,7 @@ defmodule Muro.EmitGfold2CpuTest do
           muro__opt_u32 ow = { 1, 99u };
           if (!unWrapOptW(mkWrapOptW(ow)).tag || unWrapOptW(mkWrapOptW(ow)).val != 99u) return 4;
           int sentinel = 7;
-          if (unWrapOpt(mkWrapOpt(&sentinel)) != &sentinel) return 5;
+          if (!unWrapOpt(mkWrapOpt(ow)).tag || unWrapOpt(mkWrapOpt(ow)).val != 99u) return 5;
           if (unShadowW(mkShadowW(123ull)) != 123ull) return 6;
           if (unShadowPi(mkShadowPi(5ull)) != 5ull) return 7;
           if (unChainPi(mkChainPi(66u)) != 66u) return 8;
@@ -3507,11 +3529,15 @@ defmodule Muro.EmitGfold2CpuTest do
         Path.join(c_dir, "main_no.c"),
         """
         #include "wrap_no_gf.h"
+        #include <stdlib.h>
         int main(void) {
           int s = 5;
-          if (unWrapW(mkWrapW(&s)) != &s) return 1;
-          if (unWrapOpt(mkWrapOpt(&s)) != &s) return 2;
-          if (unWrapV3(mkWrapV3(&s)) != &s) return 3;
+          if (unWrapW(mkWrapW(42u)) != 42u) return 1;
+          muro__opt_u32 ow = { 1, 99u };
+          if (!unWrapOpt(mkWrapOpt(ow)).tag || unWrapOpt(mkWrapOpt(ow)).val != 99u) return 2;
+          Vec *v0 = (Vec *)malloc(sizeof(Vec));
+          v0->muro__field_tag = muro__tag_Vec_vnil;
+          if (unWrapV3(mkWrapV3(v0)) != v0) return 3;
           if (takePoly(&s) != 0ull) return 4;
           return 0;
         }
@@ -3576,7 +3602,7 @@ defmodule Muro.EmitGfold2CpuTest do
               assert_eq!(unWrapId(mkWrapId(77)), 77);
               assert_eq!(unWrapConst(mkWrapConst(88)), 88);
               assert_eq!(unWrapOptW(mkWrapOptW(Some(99))), Some(99));
-              let _ = unWrapOpt(mkWrapOpt(muro__erase(Some(1u32))));
+              assert_eq!(unWrapOpt(mkWrapOpt(Some(99))), Some(99));
               assert_eq!(unShadowW(mkShadowW(123)), 123);
               assert_eq!(unShadowPi(mkShadowPi(5)), 5);
               assert_eq!(unChainPi(mkChainPi(66)), 66);
@@ -3596,9 +3622,9 @@ defmodule Muro.EmitGfold2CpuTest do
           """
 
           fn main() {
-              let _ = unWrapW(mkWrapW(muro__erase(42u32)));
-              let _ = unWrapOpt(mkWrapOpt(muro__erase(Some(1u32))));
-              let _ = unWrapV3(mkWrapV3(muro__erase_opaque(vnil())));
+              assert_eq!(unWrapW(mkWrapW(42u32)), 42u32);
+              assert_eq!(unWrapOpt(mkWrapOpt(Some(1u32))), Some(1u32));
+              let _ = unWrapV3(mkWrapV3(vnil()));
               assert_eq!(takePoly(muro__erase(0u64)), 0);
           }
           """
@@ -4268,8 +4294,8 @@ defmodule Muro.EmitGfold2CpuTest do
           Vec *xs = mk(bs, 3);
           int s = 0;
           if (bumpAlias(41u) != 42u) return 1;
-          if (okIdShadow(&s) != 0ull) return 2;
-          if (okNestCapture(&s) != 0ull) return 3;
+          if (okIdShadow((muro__slot)(uintptr_t)&s) != 0ull) return 2;
+          if (okNestCapture((muro__slot)(uintptr_t)&s) != 0ull) return 3;
           show("v3s", callShadowV3S(xs));
           show("u32", callAliasU32(0u, xs));
           show("vid", callVecIdF32(xs));

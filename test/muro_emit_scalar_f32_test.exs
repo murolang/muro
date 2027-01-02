@@ -852,7 +852,7 @@ defmodule Muro.EmitScalarF32Test do
     {:ok, parsed} = Muro.Parser.parse(src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(parsed))
     book = parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false)
 
     a = 0x3F800000
     b = 0x40000000
@@ -1066,7 +1066,7 @@ defmodule Muro.EmitScalarF32Test do
     {:ok, parsed} = Muro.Parser.parse(src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(parsed))
     book = parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false)
 
     fns = ["stereoEmptyL", "stereoEmptyR", "stereoRunL", "stereoRunR", "quadSum", "taggedFoldSum"]
 
@@ -1192,7 +1192,7 @@ defmodule Muro.EmitScalarF32Test do
     {:ok, parsed} = Muro.Parser.parse(src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(parsed))
     book = parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false)
 
     one = 0x3F800000
     two = 0x40000000
@@ -1432,7 +1432,7 @@ defmodule Muro.EmitScalarF32Test do
     {:ok, parsed} = Muro.Parser.parse(src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(parsed))
     book = parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false)
 
     x_bits = 0x3FC00000
     assert {:ok, {:f32, exp_some}} = Muro.IR.Eval.call(ir, "roundHolderS", [{:f32, x_bits}])
@@ -1762,12 +1762,12 @@ defmodule Muro.EmitScalarF32Test do
     {:ok, p1} = Muro.Parser.parse(with_f32_src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p1))
     book1 = p1 |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    {:ok, ir1} = Muro.IR.elaborate(book1, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir1} = Muro.IR.elaborate(book1, refuse_f32: false)
 
     {:ok, p2} = Muro.Parser.parse(no_f32_src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p2))
     book2 = p2 |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    {:ok, ir2} = Muro.IR.elaborate(book2, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir2} = Muro.IR.elaborate(book2, refuse_f32: false)
 
     x_bits = 0x3FC00000
     wide_in = 0x123456789ABCDEF0
@@ -2126,7 +2126,7 @@ defmodule Muro.EmitScalarF32Test do
     assert Muro.Emit.AsmProto.shape({:data, "WrapLamNested"}, asm_ctx) == {1, 4, :s1}
     assert Muro.Emit.AsmProto.hfa_words({:data, "PairLam"}, asm_ctx) == 2
 
-    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false)
     x_bits = 0x3FC00000
     assert {:ok, {:f32, exp_lam}} = Muro.IR.Eval.call(ir, "testLam", [{:f32, x_bits}])
     assert {:ok, {:f32, exp_none}} = Muro.IR.Eval.call(ir, "testLamNone", [{:f32, x_bits}])
@@ -2374,6 +2374,10 @@ defmodule Muro.EmitScalarF32Test do
       fOn : Flag
       fOff : Flag
 
+    unboxed data UFlag : Type where
+      uOn : UFlag
+      uOff : UFlag
+
     unboxed data UVal : Type where
       mkUVal : U32 → UVal
 
@@ -2383,7 +2387,7 @@ defmodule Muro.EmitScalarF32Test do
     def BoxFAlias : spec Type := BoxF
     def BoxFAlias2 : spec Type := BoxFAlias
     def OptBoxF : spec Type := Opt BoxF
-    def PairUValF : spec Type := PairOf UVal F32
+    def PairUFlagF : spec Type := PairOf UFlag F32
     def PairOptBoxF : spec Type := PairOf (Opt BoxF) F32
     def PairOptU32F : spec Type := PairOf (Opt U32) F32
 
@@ -2444,17 +2448,11 @@ defmodule Muro.EmitScalarF32Test do
     data D_param_const_top (A : Type) : Type where
       c_param_const_top : ConstA A → D_param_const_top A
 
-    data D_param_opt_beta (A : Type) : Type where
-      c_param_opt_beta : Opt ((λ (X : Type) → X) A) → D_param_opt_beta A
-
     data D_param_opt_top (A : Type) : Type where
       c_param_opt_top : Opt (ConstA A) → D_param_opt_top A
 
     data D_param_opt_const (A : Type) : Type where
       c_param_opt_const : ConstOptA A → D_param_opt_const A
-
-    data D_param_opt_shadow (A : Type) : Type where
-      c_param_opt_shadow : OptOf A → D_param_opt_shadow A
 
     data D_param_pair_f32 (A : Type) : Type where
       c_param_pair_f32 : PairOf A F32 → D_param_pair_f32 A
@@ -2534,8 +2532,8 @@ defmodule Muro.EmitScalarF32Test do
     data D_opt_boxf : Type where
       c_opt_boxf : OptBoxF → D_opt_boxf
 
-    data D_pair_uval_f32 : Type where
-      c_pair_uval_f32 : PairUValF → D_pair_uval_f32
+    data D_pair_uflag_f32 : Type where
+      c_pair_uflag_f32 : PairUFlagF → D_pair_uflag_f32
 
     data D_pair_opt_boxf : Type where
       c_pair_opt_boxf : PairOptBoxF → D_pair_opt_boxf
@@ -2589,10 +2587,8 @@ defmodule Muro.EmitScalarF32Test do
     def p_param_ho : run Π (- A : Type) → Π (d : D_param_ho A) → Apply (λ (Z : Type) → Z) A := λ (- A : Type) → λ (d : D_param_ho A) → match d motive (λ _ → Apply (λ (Z : Type) → Z) A) | c_param_ho v => v
     def p_param_ho_cap : run Π (- A : Type) → Π (d : D_param_ho_cap A) → Apply (λ (_ : Type) → A) F32 := λ (- A : Type) → λ (d : D_param_ho_cap A) → match d motive (λ _ → Apply (λ (_ : Type) → A) F32) | c_param_ho_cap v => v
     def p_param_const_top : run Π (- A : Type) → Π (d : D_param_const_top A) → ConstA A := λ (- A : Type) → λ (d : D_param_const_top A) → match d motive (λ _ → ConstA A) | c_param_const_top v => v
-    def p_param_opt_beta : run Π (- A : Type) → Π (d : D_param_opt_beta A) → Opt ((λ (X : Type) → X) A) := λ (- A : Type) → λ (d : D_param_opt_beta A) → match d motive (λ _ → Opt ((λ (X : Type) → X) A)) | c_param_opt_beta v => v
     def p_param_opt_top : run Π (- A : Type) → Π (d : D_param_opt_top A) → Opt (ConstA A) := λ (- A : Type) → λ (d : D_param_opt_top A) → match d motive (λ _ → Opt (ConstA A)) | c_param_opt_top v => v
     def p_param_opt_const : run Π (- A : Type) → Π (d : D_param_opt_const A) → ConstOptA A := λ (- A : Type) → λ (d : D_param_opt_const A) → match d motive (λ _ → ConstOptA A) | c_param_opt_const v => v
-    def p_param_opt_shadow : run Π (- A : Type) → Π (d : D_param_opt_shadow A) → OptOf A := λ (- A : Type) → λ (d : D_param_opt_shadow A) → match d motive (λ _ → OptOf A) | c_param_opt_shadow v => v
     def p_param_pair_f32 : run Π (- A : Type) → Π (d : D_param_pair_f32 A) → PairOf A F32 := λ (- A : Type) → λ (d : D_param_pair_f32 A) → match d motive (λ _ → PairOf A F32) | c_param_pair_f32 v => v
     def p_param_data_shadow : run Π (- Plain : Type) → Π (d : D_param_data_shadow Plain) → (λ (X : Type) → X) Plain := λ (- Plain : Type) → λ (d : D_param_data_shadow Plain) → match d motive (λ _ → (λ (X : Type) → X) Plain) | c_param_data_shadow v => v
     def p_ctor_binder_beta : run Π (d : D_ctor_binder_beta) → F32 := λ (d : D_ctor_binder_beta) → match d motive (λ _ → F32) | c_ctor_binder_beta _ v => v
@@ -2619,7 +2615,7 @@ defmodule Muro.EmitScalarF32Test do
     def p_boxf_id : run Π (d : D_boxf_id) → Id BoxF := λ (d : D_boxf_id) → match d motive (λ _ → Id BoxF) | c_boxf_id v => v
     def p_boxf_beta : run Π (d : D_boxf_beta) → (λ (X : Type) → X) BoxF := λ (d : D_boxf_beta) → match d motive (λ _ → (λ (X : Type) → X) BoxF) | c_boxf_beta v => v
     def p_opt_boxf : run Π (d : D_opt_boxf) → OptBoxF := λ (d : D_opt_boxf) → match d motive (λ _ → OptBoxF) | c_opt_boxf v => v
-    def p_pair_uval_f32 : run Π (d : D_pair_uval_f32) → PairUValF := λ (d : D_pair_uval_f32) → match d motive (λ _ → PairUValF) | c_pair_uval_f32 v => v
+    def p_pair_uflag_f32 : run Π (d : D_pair_uflag_f32) → PairUFlagF := λ (d : D_pair_uflag_f32) → match d motive (λ _ → PairUFlagF) | c_pair_uflag_f32 v => v
     def p_pair_opt_boxf : run Π (d : D_pair_opt_boxf) → PairOptBoxF := λ (d : D_pair_opt_boxf) → match d motive (λ _ → PairOptBoxF) | c_pair_opt_boxf v => v
     def p_pair_opt_u32 : run Π (d : D_pair_opt_u32) → PairOptU32F := λ (d : D_pair_opt_u32) → match d motive (λ _ → PairOptU32F) | c_pair_opt_u32 v => v
     def p_opaque_u32 : run Π (d : D_opaque_u32) → MyU32 := λ (d : D_opaque_u32) → match d motive (λ _ → MyU32) | c_opaque_u32 v => v
@@ -2710,23 +2706,21 @@ defmodule Muro.EmitScalarF32Test do
       "D_id" => :f32,
       "D_id_chain" => :f32,
       "D_k_f32" => :f32,
-      "D_k_nat" => :opaque,
+      "D_k_nat" => :nat,
       "D_ho_f32" => :f32,
       "D_beta_f32" => :f32,
       "D_beta_alias" => :f32,
       "D_beta_nested" => :f32,
       "D_lam_shadow_f32" => :f32,
-      "D_lam_shadow_nat" => :opaque,
+      "D_lam_shadow_nat" => :nat,
       "D_param_bare" => :opaque,
       "D_param_beta" => :opaque,
       "D_param_id" => :opaque,
       "D_param_ho" => :opaque,
       "D_param_ho_cap" => :opaque,
       "D_param_const_top" => :f32,
-      "D_param_opt_beta" => {:opt, :opaque},
       "D_param_opt_top" => {:opt, :f32},
       "D_param_opt_const" => {:opt, :f32},
-      "D_param_opt_shadow" => :opaque,
       "D_param_pair_f32" => {:pair, :opaque, :f32},
       "D_param_data_shadow" => :opaque,
       "D_ctor_binder_beta" => :f32,
@@ -2734,7 +2728,7 @@ defmodule Muro.EmitScalarF32Test do
       "D_opt_alias" => {:opt, :f32},
       "D_opt_id" => {:opt, :f32},
       "D_opt_beta" => {:opt, :f32},
-      "D_opt_k_nat" => {:opt, :opaque},
+      "D_opt_k_nat" => {:opt, :nat},
       "D_opt_alias_head" => {:opt, :f32},
       "D_opt_alias_chain" => {:opt, :f32},
       "D_opt_fn" => {:opt, :f32},
@@ -2753,12 +2747,12 @@ defmodule Muro.EmitScalarF32Test do
       "D_boxf_id" => {:data, "BoxF"},
       "D_boxf_beta" => {:data, "BoxF"},
       "D_opt_boxf" => {:opt, {:data, "BoxF"}},
-      "D_pair_uval_f32" => {:pair, {:data, "UVal"}, :f32},
+      "D_pair_uflag_f32" => {:pair, {:data, "UFlag"}, :f32},
       "D_pair_opt_boxf" => {:pair, {:opt, {:data, "BoxF"}}, :f32},
       "D_pair_opt_u32" => {:pair, {:opt, :u32}, :f32},
-      "D_opaque_u32" => :opaque,
-      "D_opaque_opt_u32" => :opaque,
-      "D_opaque_plain" => :opaque,
+      "D_opaque_u32" => :u32,
+      "D_opaque_opt_u32" => {:opt, :u32},
+      "D_opaque_plain" => {:data, "Plain"},
       "D_erased_pi" => :f32,
       "D_erased_pi_alias" => :f32,
       "D_erased_pi_opt" => {:opt, :f32},
@@ -2807,7 +2801,7 @@ defmodule Muro.EmitScalarF32Test do
         assert Muro.IR.spec_defs(book) == %{}
       end
 
-      assert {:ok, funs} = Muro.IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32)
+      assert {:ok, funs} = Muro.IR.elaborate(book, refuse_f32: false)
       funs_by_name = Map.new(funs, &{&1.name, &1})
 
       reps = Muro.IR.Rep.of_book(book)
@@ -2852,14 +2846,19 @@ defmodule Muro.EmitScalarF32Test do
         want_cty =
           case want do
             :f32 -> "float"
+            :u32 -> "uint32_t"
+            :nat -> "muro__nat"
             :opaque -> "muro__slot"
             {:opt, :f32} -> "muro__opt_f32"
+            {:opt, :u32} -> "muro__opt_u32"
+            {:opt, :nat} -> "muro__opt_nat"
             {:opt, :opaque} -> "muro__opt_opaque"
             {:opt, {:data, dn}} -> "muro__opt_d_#{dn}"
             {:pair, _, _} -> "void *"
             {:stream, _} -> "muro__stream *"
             {:data, "Plain"} -> "Plain *"
             {:data, "Flag"} -> "Flag"
+            {:data, "UFlag"} -> "UFlag"
             {:data, "UVal"} -> "UVal"
             {:data, "BoxF"} -> "BoxF *"
             {:data, "NBoxF"} -> "NBoxF *"
@@ -2901,6 +2900,94 @@ defmodule Muro.EmitScalarF32Test do
         end
       end
     end
+
+    # Fieldful unboxed data inside a pair behind an applied spec function resolves to
+    # {:pair, {:data, "UVal"}, :f32} across IR, Rep, and Rust, and is refused as c:unboxed in C.
+    uval_pair_src = """
+    def PairOf : spec Π (X : Type) → Π (Y : Type) → Type := λ (X : Type) → λ (Y : Type) → X × Y
+    unboxed data UVal : Type where
+      mkUVal : U32 → UVal
+    def PairUValF : spec Type := PairOf UVal F32
+    data D_pair_uval_f32 : Type where
+      c_pair_uval_f32 : PairUValF → D_pair_uval_f32
+    def p_pair_uval_f32 : run Π (d : D_pair_uval_f32) → PairUValF :=
+      λ (d : D_pair_uval_f32) → match d motive (λ _ → PairUValF) | c_pair_uval_f32 v => v
+    """
+
+    {:ok, uvp_parsed} = Muro.Parser.parse(uval_pair_src)
+    :ok = Muro.Check.check_sig(Muro.Prelude.for_check(uvp_parsed))
+    uvp_book = uvp_parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert {:ok, [uvp_fun]} = Muro.IR.elaborate(uvp_book, refuse_f32: false)
+    assert uvp_fun.ret == {:pair, {:data, "UVal"}, :f32}
+
+    assert {:boxed, [{"c_pair_uval_f32", [{"_", {:pair, {:data, "UVal"}, :f32}, :live}]}]} =
+             Muro.IR.Rep.of_book(uvp_book)["D_pair_uval_f32"]
+
+    assert {:ok, rs_uvp} = Muro.Emit.Rust.outline(uvp_book, "uvp")
+
+    assert Enum.find(rs_uvp.layouts, &(&1.name == "D_pair_uval_f32")).constructors == [
+             %{name: "c_pair_uval_f32", tag: 0, fields: [{:pair, {:data, "UVal"}, :f32}]}
+           ]
+
+    assert {:error, "c:unboxed: run p_pair_uval_f32: unboxed value in a pair"} =
+             Muro.IR.Rep.check([uvp_fun], uvp_book)
+
+    assert {:error, "c:unboxed: run p_pair_uval_f32: unboxed value in a pair"} =
+             Muro.Emit.C.outline(uvp_book, "uvp")
+
+    # Polymorphic Opt under shadowed parameter (both beta and applied OptOf) resolves identically
+    # to {:opt, :opaque} across IR, Rep, C.outline, and Rust, and C.prepare refuses polymorphic Opt.
+    poly_opt_src = """
+    def A : spec Type := F32
+    def OptOf : spec Π (X : Type) → Type := λ (X : Type) → Opt X
+
+    data D_param_opt_beta (A : Type) : Type where
+      c_param_opt_beta : Opt ((λ (X : Type) → X) A) → D_param_opt_beta A
+
+    data D_param_opt_shadow (A : Type) : Type where
+      c_param_opt_shadow : OptOf A → D_param_opt_shadow A
+
+    def p_param_opt_beta : run Π (- A : Type) → Π (d : D_param_opt_beta A) → Opt ((λ (X : Type) → X) A) :=
+      λ (- A : Type) → λ (d : D_param_opt_beta A) →
+        match d motive (λ _ → Opt ((λ (X : Type) → X) A)) | c_param_opt_beta v => v
+
+    def p_param_opt_shadow : run Π (- A : Type) → Π (d : D_param_opt_shadow A) → OptOf A :=
+      λ (- A : Type) → λ (d : D_param_opt_shadow A) →
+        match d motive (λ _ → OptOf A) | c_param_opt_shadow v => v
+    """
+
+    {:ok, po_parsed} = Muro.Parser.parse(poly_opt_src)
+    :ok = Muro.Check.check_sig(Muro.Prelude.for_check(po_parsed))
+    po_book = po_parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert {:ok, po_funs} = Muro.IR.elaborate(po_book, refuse_f32: false)
+    po_reps = Muro.IR.Rep.of_book(po_book)
+    assert {:ok, po_cout} = Muro.Emit.C.outline(po_book, "po")
+    assert {:ok, po_rsout} = Muro.Emit.Rust.outline(po_book, "po")
+    assert {:ok, _} = Muro.Emit.Rust.render(po_book, "po")
+
+    for {dname, fname} <- [
+          {"D_param_opt_beta", "p_param_opt_beta"},
+          {"D_param_opt_shadow", "p_param_opt_shadow"}
+        ] do
+      assert {:boxed, [{_, [{"_", {:opt, :opaque}, :live}]}]} = po_reps[dname]
+      assert Enum.find(po_funs, &(&1.name == fname)).ret == {:opt, :opaque}
+      d_decl = Enum.find(po_book, &(Map.get(&1, :kind) == :data and &1.name == dname))
+      [ctor] = d_decl.ctors
+
+      assert Enum.map(Muro.Emit.C.ctor_field_ctypes(d_decl, ctor, po_book, ""), &String.trim/1) ==
+               ["muro__opt_opaque"]
+
+      assert hd(Enum.find(po_cout.layouts, &(&1.name == dname)).constructors).fields == [
+               {:opt, :opaque}
+             ]
+
+      assert hd(Enum.find(po_rsout.layouts, &(&1.name == dname)).constructors).fields == [
+               {:opt, :opaque}
+             ]
+    end
+
+    assert {:error, "c:unsupported: run p_param_opt_beta: Opt of polymorphic payload"} =
+             Muro.Emit.C.prepare(po_book, "po")
   end
 
   test "constructed values stored through normalized spec-alias, spec-function, and beta field heads round-trip on C, Rust, and Cortex-M4F" do
@@ -3298,7 +3385,7 @@ defmodule Muro.EmitScalarF32Test do
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(parsed))
     book = parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
-    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false)
     x_bits = 0x3FC00000
 
     f32_calls = [
@@ -3561,7 +3648,7 @@ defmodule Muro.EmitScalarF32Test do
     {:ok, p_obs} = Muro.Parser.parse(opt_box_and_stream_src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p_obs))
     b_obs = p_obs |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    {:ok, ir_obs} = Muro.IR.elaborate(b_obs, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir_obs} = Muro.IR.elaborate(b_obs, refuse_f32: false)
 
     obs_calls = [
       "useOptBoxSome",
@@ -3811,7 +3898,7 @@ defmodule Muro.EmitScalarF32Test do
     asm_ctx = %{reps: reps, fpu?: true, cpu: :cortex_m4f, heap?: false}
     assert Muro.Emit.AsmProto.shape({:data, "BB"}, asm_ctx) == {1, 4, :s1}
 
-    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir} = Muro.IR.elaborate(book, refuse_f32: false)
     x_bits = 0x3FC00000
 
     f32_calls = [
@@ -4089,7 +4176,7 @@ defmodule Muro.EmitScalarF32Test do
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p_nobs))
     b_nobs = p_nobs |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
     assert Muro.IR.spec_defs(b_nobs) == %{}
-    {:ok, ir_nobs} = Muro.IR.elaborate(b_nobs, refuse_f32: false, scalar_aliases: :f32)
+    {:ok, ir_nobs} = Muro.IR.elaborate(b_nobs, refuse_f32: false)
 
     nobs_calls = ["useBOBSome", "useBOBNone", "useBStream"]
 
@@ -4249,21 +4336,21 @@ defmodule Muro.EmitScalarF32Test do
     ]
 
     {us_term, {:ok, [f_term]}} =
-      :timer.tc(fn -> Muro.IR.elaborate(term_book, refuse_f32: false, scalar_aliases: :f32) end)
+      :timer.tc(fn -> Muro.IR.elaborate(term_book, refuse_f32: false) end)
 
     assert us_term < 500_000
 
     assert f_term.params == [
              {"a", :opaque, :affine},
-             {"b", :opaque, :affine},
+             {"b", {:opt, :opaque}, :affine},
              {"c", {:pair, :opaque, :f32}, :affine},
              {"d", :opaque, :affine},
-             {"e", :opaque, :affine}
+             {"e", {:data, "MutA"}, :affine}
            ]
 
     {us_rep, reps_term} = :timer.tc(fn -> Muro.IR.Rep.of_book(term_book) end)
     assert us_rep < 500_000
-    assert {:boxed, [{"mkA", [{"_", :opaque, :live}]}]} = reps_term["MutA"]
+    assert {:boxed, [{"mkA", [{"_", {:data, "MutB"}, :live}]}]} = reps_term["MutA"]
 
     # Exponential branching Dup4^25 F32 hits shared budget fast and returns :opaque cleanly.
     dup4_f32 = Enum.reduce(1..25, "F32", fn _, acc -> "Dup4 (#{acc})" end)
@@ -4281,7 +4368,7 @@ defmodule Muro.EmitScalarF32Test do
     dup4_book = dup4_parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
     {us_d4, {:ok, [f_d4]}} =
-      :timer.tc(fn -> Muro.IR.elaborate(dup4_book, refuse_f32: false, scalar_aliases: :f32) end)
+      :timer.tc(fn -> Muro.IR.elaborate(dup4_book, refuse_f32: false) end)
 
     assert us_d4 < 500_000
     assert f_d4.params == [{"x", :opaque, :affine}]
@@ -4321,7 +4408,7 @@ defmodule Muro.EmitScalarF32Test do
       :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p))
       b = p |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
-      assert {:error, err} = Muro.IR.elaborate(b, refuse_f32: false, scalar_aliases: :f32),
+      assert {:error, err} = Muro.IR.elaborate(b, refuse_f32: false),
              "#{label}: expected c:unsupported refusal"
 
       assert err =~ "c:unsupported:", "#{label}: unexpected error #{inspect(err)}"
@@ -4393,7 +4480,7 @@ defmodule Muro.EmitScalarF32Test do
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p_ou))
     b_ou = p_ou |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
-    assert {:ok, funs_ou} = Muro.IR.elaborate(b_ou, refuse_f32: false, scalar_aliases: :f32)
+    assert {:ok, funs_ou} = Muro.IR.elaborate(b_ou, refuse_f32: false)
     assert {:error, "c:unboxed:" <> _} = Muro.IR.Rep.check(funs_ou, b_ou)
     assert {:error, "c:unboxed:" <> _} = Muro.Emit.C.prepare(b_ou, "opt_uval")
     assert {:ok, rs_ou} = Muro.Emit.Rust.render(b_ou, "opt_uval")
@@ -4450,7 +4537,7 @@ defmodule Muro.EmitScalarF32Test do
     {:ok, p_pou} = Muro.Parser.parse(opt_uval_pair_src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p_pou))
     b_pou = p_pou |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    assert {:ok, funs_pou} = Muro.IR.elaborate(b_pou, refuse_f32: false, scalar_aliases: :f32)
+    assert {:ok, funs_pou} = Muro.IR.elaborate(b_pou, refuse_f32: false)
     assert {:error, "c:unboxed:" <> _} = Muro.IR.Rep.check(funs_pou, b_pou)
     assert {:error, "c:unboxed:" <> _} = Muro.Emit.C.prepare(b_pou, "opt_uval_pair")
 
@@ -4475,7 +4562,7 @@ defmodule Muro.EmitScalarF32Test do
     {:ok, p_puv} = Muro.Parser.parse(pair_uval_src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p_puv))
     b_puv = p_puv |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    assert {:ok, funs_puv} = Muro.IR.elaborate(b_puv, refuse_f32: false, scalar_aliases: :f32)
+    assert {:ok, funs_puv} = Muro.IR.elaborate(b_puv, refuse_f32: false)
     assert {:error, "c:unboxed:" <> _} = Muro.IR.Rep.check(funs_puv, b_puv)
     assert {:error, "c:unboxed:" <> _} = Muro.Emit.C.prepare(b_puv, "pair_uval")
     assert {:ok, rs_puv} = Muro.Emit.Rust.render(b_puv, "pair_uval")
@@ -4545,7 +4632,7 @@ defmodule Muro.EmitScalarF32Test do
     ]
 
     assert {:ok, [f_nu]} =
-             Muro.IR.elaborate(nu_stream_book, refuse_f32: false, scalar_aliases: :f32)
+             Muro.IR.elaborate(nu_stream_book, refuse_f32: false)
 
     assert f_nu.params == [{"s", {:stream, :f32}, :affine}]
 
@@ -4564,7 +4651,7 @@ defmodule Muro.EmitScalarF32Test do
     b_ten = p_ten |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
     assert {:error, "c:machine: run badTen"} =
-             Muro.IR.elaborate(b_ten, refuse_f32: false, scalar_aliases: :f32)
+             Muro.IR.elaborate(b_ten, refuse_f32: false)
 
     assert Muro.IR.type_layout(b_ten, {:var, "TenF"}) == :opaque
 
@@ -4581,7 +4668,7 @@ defmodule Muro.EmitScalarF32Test do
     ]
 
     assert {:error, "c:stream: run badNu"} =
-             Muro.IR.elaborate(raw_nu_book, refuse_f32: false, scalar_aliases: :f32)
+             Muro.IR.elaborate(raw_nu_book, refuse_f32: false)
 
     assert Muro.IR.type_layout(raw_nu_book, {:var, "RawNu"}) == :opaque
 
@@ -4598,7 +4685,7 @@ defmodule Muro.EmitScalarF32Test do
     {:ok, p_st} = Muro.Parser.parse(stuck_src)
     :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p_st))
     b_st = p_st |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    assert {:ok, [f_st]} = Muro.IR.elaborate(b_st, refuse_f32: false, scalar_aliases: :f32)
+    assert {:ok, [f_st]} = Muro.IR.elaborate(b_st, refuse_f32: false)
     assert f_st.params == [{"n", :nat, :affine}, {"x", :opaque, :affine}]
   end
 
@@ -5416,6 +5503,1500 @@ defmodule Muro.EmitScalarF32Test do
     hex_buf:
       .space 16
     """
+  end
+
+  test "review reproducers for Defects 1 to 4 compile and agree bit-for-bit across IR.Eval, C (-O0 and -O2), Rust, and QEMU Cortex-M4F" do
+    dir = tmp_dir!("review-defects-1-4")
+    x_bits = 0x3FC00000
+
+    # Part 1: Cortex-M4F (:alloc and :slots) + C (-O0 and -O2) + Rust + IR.Eval
+    # Covers Defect 1 (all-nullary unboxed data UColor across aliases, slots, and void *),
+    # Defect 2 (Maybe F32 from std:maybe.muro), Defect 3 (polyId F32 in WBool/Opt/Nat/enum/data
+    # match arms and let-bound Opt F32 from polyId), and Defect 4 (PairOptU32F vs OptU32 x F32
+    # and (MyWrap U32) x F32).
+    m4_src = """
+    import "std:maybe.muro"
+
+    def Id : spec Π (X : Type) → Type := λ (X : Type) → X
+
+    data Color : Type where
+      cred : Color
+      cblue : Color
+
+    unboxed data UColor : Type where
+      ured : UColor
+      ublue : UColor
+
+    def UColorAlias : spec Type := UColor
+    def UColorChain : spec Type := Id UColorAlias
+
+    data OpaqueU : Type where
+      mkOU : UColorChain → OpaqueU
+
+    data PolyBox (A : Type) : Type where
+      pbox : A → PolyBox A
+
+    data BoxF : Type where
+      boxF : F32 → BoxF
+
+    def MF : spec Type := Maybe F32
+    def MF2 : spec Type := Id MF
+
+    data HoldMF : Type where
+      hmf : MF2 → HoldMF
+
+    def OptU32 : spec Type := Opt U32
+    def PairOptU32F : spec Type := OptU32 × F32
+    def MyWrap : spec Π (A : Type) → Type := λ (A : Type) → PolyBox A
+
+    data HoldPairAlias : Type where
+      hpa : PairOptU32F → HoldPairAlias
+
+    data HoldPairDirect : Type where
+      hpd : (OptU32 × F32) → HoldPairDirect
+
+    def polyId : run Π (-A : Type) → Π (x : A) → A :=
+      λ (-A : Type) → λ (x : A) → x
+
+    def mkPBox : run Π (-A : Type) → Π (x : A) → PolyBox A :=
+      λ (-A : Type) → λ (x : A) → pbox x
+
+    def noneU32 : run Opt U32 := wnone
+    def wrapOU : run Π (c : UColorChain) → OpaqueU := λ (c : UColorChain) → mkOU c
+    def wrapMF : run Π (m : MF2) → HoldMF := λ (m : MF2) → hmf m
+    def wrapBoxF : run Π (x : F32) → BoxF := λ (x : F32) → boxF x
+    def litCBlue : run Color := cblue
+    def litURed : run UColor := ured
+    def wrapHPD : run Π (p : OptU32 × F32) → HoldPairDirect := λ (p : OptU32 × F32) → hpd p
+    def wrapHPA : run Π (p : PairOptU32F) → HoldPairAlias := λ (p : PairOptU32F) → hpa p
+    def mkMyWrapPair : run Π (x : F32) → (MyWrap U32) × F32 := λ (x : F32) → (pbox (toU32 9), x)
+
+    -- Defect 1: UColor (both tag 0 ured and tag 1 ublue) across aliases, slots, and void *.
+    def idOpaqueU : run Π (o : OpaqueU) → OpaqueU :=
+      λ (o : OpaqueU) → match o motive (λ _ → OpaqueU) | mkOU c => mkOU c
+
+    def idUColor : run Π (c : UColorChain) → UColor :=
+      λ (c : UColorChain) → match wrapOU c motive (λ _ → UColor) | mkOU x => x
+
+    def colorCode : run Π (c : UColor) → U32 :=
+      λ (c : UColor) → match c motive (λ _ → U32) | ured => toU32 10 | ublue => toU32 20
+
+    def d1AliasRed : run U32 :=
+      match idOpaqueU (mkOU ured) motive (λ _ → U32) | mkOU c => colorCode c
+
+    def d1AliasBlue : run U32 :=
+      colorCode (idUColor ublue)
+
+    def d1PolyRed : run U32 :=
+      colorCode (polyId UColor ured)
+
+    def d1PolyBlue : run U32 :=
+      match mkPBox UColor ublue motive (λ _ → U32)
+        | pbox c => colorCode (polyId UColorAlias c)
+
+    def d1MatchArms : run Π (b : WBool) → U32 :=
+      λ (b : WBool) →
+        colorCode (match b motive (λ _ → UColor)
+          | wtrue => polyId UColor ured
+          | wfalse => polyId UColor ublue)
+
+    def mkURedPair : run Π (x : F32) → UColor × F32 := λ (x : F32) → (ured, x)
+
+    def d1PairRed : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        let (c, y) = mkURedPair x in
+        match c motive (λ _ → F32) | ured => fadd y (f32 1.0) | ublue => f32 0.0
+
+    -- Defect 2 (Maybe F32): std:maybe.muro instantiated at F32 directly, via spec alias, and via polyId.
+    def d2MaybeJust : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapMF (just x) motive (λ _ → F32)
+          | hmf m =>
+            (match polyId MF m motive (λ _ → F32)
+              | nothing => f32 0.0
+              | just y => fadd (fromMaybe F32 (f32 0.0) (just y)) (f32 2.0))
+
+    def d2MaybeNothing : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapMF nothing motive (λ _ → F32)
+          | hmf m =>
+            (match m motive (λ _ → F32)
+              | nothing => fneg (fromMaybe F32 x nothing)
+              | just y => y)
+
+    -- Defect 3: polyId F32 returned from WBool, Opt, Nat, Color, UColor, and BoxF match arms,
+    -- plus let-bound Opt F32 from polyId.
+    def d3ViaWBool : run Π (b : WBool) → Π (x : F32) → F32 :=
+      λ (b : WBool) → λ (x : F32) →
+        match b motive (λ _ → F32)
+          | wtrue => polyId F32 x
+          | wfalse => f32 0.0
+
+    def d3ViaOptSome : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match (wsome (toU32 1)) motive (λ _ → F32)
+          | wsome _ => polyId F32 x
+          | wnone => f32 0.0
+
+    def d3ViaOptNone : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match noneU32 motive (λ _ → F32)
+          | wsome _ => f32 0.0
+          | wnone => polyId F32 x
+
+    def d3ViaNat : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match 1 motive (λ _ → F32)
+          | 0 => f32 0.0
+          | suc _ => polyId F32 x
+
+    def d3ViaEnum : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match litCBlue motive (λ _ → F32)
+          | cred => f32 0.0
+          | cblue => polyId F32 x
+
+    def d3ViaUEnum : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match litURed motive (λ _ → F32)
+          | ured => polyId F32 x
+          | ublue => f32 0.0
+
+    def d3ViaData : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapBoxF x motive (λ _ → F32)
+          | boxF y => polyId F32 y
+
+    def useOptFSome : run Π (o : Opt F32) → F32 :=
+      λ (o : Opt F32) → match o motive (λ _ → F32) | wsome y => fadd y (f32 0.5) | wnone => f32 0.0
+
+    def d3LetOptFSome : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        (λ (o : Opt F32) → useOptFSome o) (polyId (Opt F32) (wsome x))
+
+    def d3LetOptFNone : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        (λ (o : Opt F32) →
+          match o motive (λ _ → F32) | wsome y => y | wnone => fadd x (f32 3.0))
+          (polyId (Opt F32) wnone)
+
+    -- Defect 4: PairOptU32F and OptU32 x F32 share the exact same layout {:pair, {:opt, :u32}, :f32}.
+    def crossPair : run Π (p : PairOptU32F) → (OptU32 × F32) :=
+      λ (p : PairOptU32F) → p
+
+    def d4PairSome : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapHPD (crossPair (wsome (toU32 7), x)) motive (λ _ → F32)
+          | hpd p =>
+            let (o, y) = p in
+            (match o motive (λ _ → F32)
+              | wsome k => (match eqi k (toU32 7) motive (λ _ → F32) | wtrue => fadd y (f32 4.0) | wfalse => f32 0.0)
+              | wnone => f32 0.0)
+
+    def d4PairNone : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapHPA (wnone, x) motive (λ _ → F32)
+          | hpa p =>
+            let (o, y) = crossPair p in
+            (match o motive (λ _ → F32)
+              | wsome _ => f32 0.0
+              | wnone => fmul y (f32 2.0))
+
+    def d4MyWrapPair : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        let (w, y) = mkMyWrapPair x in
+        match w motive (λ _ → F32)
+          | pbox k => (match eqi k (toU32 9) motive (λ _ → F32) | wtrue => fadd y (f32 5.0) | wfalse => f32 0.0)
+    """
+
+    m4_path = Path.join(dir, "defects_m4.muro")
+    File.write!(m4_path, m4_src)
+    assert :ok == Muro.check_file(m4_path)
+    {:ok, m4_loaded} = Muro.Load.file(m4_path)
+    m4_book = m4_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    m4_reps = Muro.IR.Rep.of_book(m4_book)
+    assert m4_reps["UColor"] == {:enum, ["ured", "ublue"]}
+    assert {:boxed, [{"hmf", [{"_", {:data, "Maybe"}, :live}]}]} = m4_reps["HoldMF"]
+
+    assert {:boxed, [{"hpa", [{"_", {:pair, {:opt, :u32}, :f32}, :live}]}]} =
+             m4_reps["HoldPairAlias"]
+
+    assert {:boxed, [{"hpd", [{"_", {:pair, {:opt, :u32}, :f32}, :live}]}]} =
+             m4_reps["HoldPairDirect"]
+
+    assert {:ok, m4_ir} = Muro.IR.elaborate(m4_book, refuse_f32: false)
+    cross_fun = Enum.find(m4_ir, &(&1.name == "crossPair"))
+    assert cross_fun.params == [{"p", {:pair, {:opt, :u32}, :f32}, :affine}]
+    assert cross_fun.ret == {:pair, {:opt, :u32}, :f32}
+
+    u32_zero_calls = ["d1AliasRed", "d1AliasBlue", "d1PolyRed", "d1PolyBlue"]
+
+    f32_one_calls = [
+      "d1PairRed",
+      "d2MaybeJust",
+      "d2MaybeNothing",
+      "d3ViaOptSome",
+      "d3ViaOptNone",
+      "d3ViaNat",
+      "d3ViaEnum",
+      "d3ViaUEnum",
+      "d3ViaData",
+      "d3LetOptFSome",
+      "d3LetOptFNone",
+      "d4PairSome",
+      "d4PairNone",
+      "d4MyWrapPair"
+    ]
+
+    exp_u32 =
+      Enum.map(u32_zero_calls, fn name ->
+        assert {:ok, {:word, :u32, v}} = Muro.IR.Eval.call(m4_ir, name, [])
+        v
+      end)
+
+    assert exp_u32 == [10, 20, 10, 20]
+
+    assert {:ok, {:word, :u32, 10}} =
+             Muro.IR.Eval.call(m4_ir, "d1MatchArms", [true])
+
+    assert {:ok, {:word, :u32, 20}} =
+             Muro.IR.Eval.call(m4_ir, "d1MatchArms", [false])
+
+    assert {:ok, {:f32, ^x_bits}} =
+             Muro.IR.Eval.call(m4_ir, "d3ViaWBool", [true, {:f32, x_bits}])
+
+    assert {:ok, {:f32, 0}} =
+             Muro.IR.Eval.call(m4_ir, "d3ViaWBool", [false, {:f32, x_bits}])
+
+    exp_f32 =
+      Enum.map(f32_one_calls, fn name ->
+        assert {:ok, {:f32, bits}} = Muro.IR.Eval.call(m4_ir, name, [{:f32, x_bits}])
+        bits
+      end)
+
+    # Verify Defect 3 specifically returns 0x3FC00000 (not 0x4E7F0000) across all match kinds.
+    for name <- [
+          "d3ViaOptSome",
+          "d3ViaOptNone",
+          "d3ViaNat",
+          "d3ViaEnum",
+          "d3ViaUEnum",
+          "d3ViaData"
+        ] do
+      assert {:ok, {:f32, ^x_bits}} = Muro.IR.Eval.call(m4_ir, name, [{:f32, x_bits}])
+    end
+
+    exp_m4_all = exp_u32 ++ [10, 20, x_bits, 0] ++ exp_f32
+
+    # 1a) C at BOTH -O0 and -O2 with -std=c11 -Wall -Wextra -Werror (plus prefixed C).
+    assert {:ok, h_m4, c_m4, _} = Muro.Emit.C.prepare(m4_book, "defects_m4", path: m4_path)
+    refute h_m4 =~ "muro__opt_opaque"
+    refute c_m4 =~ "*(UColor *)"
+
+    assert {:ok, _, _, _} =
+             Muro.Emit.C.prepare(m4_book, "defects_m4", path: m4_path, c_prefix: "p_")
+
+    File.write!(Path.join(dir, "defects_m4.h"), h_m4)
+    File.write!(Path.join(dir, "defects_m4.c"), c_m4)
+
+    c_u32_lines =
+      Enum.map_join(u32_zero_calls, "\n", fn n -> "  printf(\"%08x\\n\", (unsigned)#{n}());" end)
+
+    c_f32_lines =
+      Enum.map_join(f32_one_calls, "\n", fn n -> "  printf(\"%08x\\n\", f2u(#{n}(x)));" end)
+
+    File.write!(Path.join(dir, "main_m4.c"), """
+    #include <stdio.h>
+    #include <stdint.h>
+    #include <string.h>
+    #include "defects_m4.h"
+    static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+    static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+    int main(void) {
+      float x = u2f(0x#{hex8(x_bits)}u);
+    #{c_u32_lines}
+      printf("%08x\\n", (unsigned)d1MatchArms(1));
+      printf("%08x\\n", (unsigned)d1MatchArms(0));
+      printf("%08x\\n", f2u(d3ViaWBool(1, x)));
+      printf("%08x\\n", f2u(d3ViaWBool(0, x)));
+    #{c_f32_lines}
+      return 0;
+    }
+    """)
+
+    for opt_flag <- ["-O0", "-O2"] do
+      bin = "c_m4_#{String.trim_leading(opt_flag, "-")}"
+
+      {cout, cst} =
+        System.cmd(
+          cc_bin!(),
+          [
+            opt_flag,
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "defects_m4.c",
+            "main_m4.c",
+            "-o",
+            bin
+          ],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      assert cst == 0, "C (#{opt_flag}) compile failed:\n#{cout}"
+      {ro, rs} = System.cmd(Path.join(dir, bin), [], cd: dir, stderr_to_stdout: true)
+      assert rs == 0, "C (#{opt_flag}) crashed:\n#{ro}"
+      assert parse_hex_lines(ro) == exp_m4_all
+    end
+
+    # 1b) Rust
+    assert {:ok, rs_m4} = Muro.Emit.Rust.render(m4_book, "defects_m4")
+    refute rs_m4 =~ "Option<muro__Erased>"
+    assert_rustfmt_clean!(rs_m4, "2021", "defects_m4")
+    File.write!(Path.join(dir, "defects_m4.rs"), rs_m4)
+
+    rs_u32_lines =
+      Enum.map_join(u32_zero_calls, "\n", fn n ->
+        "    println!(\"{:08x}\", defects_m4::#{n}());"
+      end)
+
+    rs_f32_lines =
+      Enum.map_join(f32_one_calls, "\n", fn n ->
+        "    println!(\"{:08x}\", defects_m4::#{n}(x).to_bits());"
+      end)
+
+    File.write!(Path.join(dir, "main_m4.rs"), """
+    mod defects_m4;
+    fn main() {
+        let x = f32::from_bits(0x#{hex8(x_bits)}u32);
+    #{rs_u32_lines}
+        println!("{:08x}", defects_m4::d1MatchArms(true));
+        println!("{:08x}", defects_m4::d1MatchArms(false));
+        println!("{:08x}", defects_m4::d3ViaWBool(true, x).to_bits());
+        println!("{:08x}", defects_m4::d3ViaWBool(false, x).to_bits());
+    #{rs_f32_lines}
+    }
+    """)
+
+    {rout, rst} =
+      System.cmd(
+        rustc_bin!(),
+        [
+          "--edition",
+          "2021",
+          "-O",
+          "-F",
+          "unsafe_code",
+          "-D",
+          "warnings",
+          "main_m4.rs",
+          "-o",
+          "rs_m4"
+        ],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert rst == 0, "Rust compile failed:\n#{rout}"
+    {rs_out, rs_st} = System.cmd(Path.join(dir, "rs_m4"), [], cd: dir, stderr_to_stdout: true)
+    assert rs_st == 0, "Rust binary failed (status #{rs_st}):\n#{rs_out}"
+    assert parse_hex_lines(rs_out) == exp_m4_all
+
+    # 1c) QEMU Cortex-M4F (:alloc and :slots)
+    for lowering <- [:alloc, :slots] do
+      qdir = tmp_dir!("qemu-defects-m4-#{lowering}")
+
+      assert {:ok, asm} =
+               Muro.Emit.Asm.render(m4_book, "defects_m4", cpu: :cortex_m4f, lowering: lowering)
+
+      File.write!(Path.join(qdir, "defects_m4.s"), asm)
+      File.write!(Path.join(qdir, "link.ld"), qemu_linker_script())
+
+      asm_u32 =
+        Enum.map_join(u32_zero_calls, "\n", fn n ->
+          """
+            bl #{n}
+            bl print_hex
+          """
+        end)
+
+      asm_f32 =
+        Enum.map_join(f32_one_calls, "\n", fn n ->
+          """
+            ldr r0, =0x#{hex8(x_bits)}
+            vmov s0, r0
+            bl #{n}
+            vmov r0, s0
+            bl print_hex
+          """
+        end)
+
+      harness = """
+      .syntax unified
+      .arch armv7e-m
+      .fpu fpv4-sp-d16
+      .thumb
+
+      .section .isr_vector, "a", %progbits
+      .word _stack_top
+      .word Reset_Handler + 1
+
+      .text
+      .align 1
+      .global Reset_Handler
+      .type Reset_Handler, %function
+      .thumb_func
+      Reset_Handler:
+        ldr r0, =0xE000ED88
+        ldr r1, [r0]
+        orr r1, r1, #(0xF << 20)
+        str r1, [r0]
+        dsb
+        isb
+
+      #{asm_u32}
+        movs r0, #1
+        bl d1MatchArms
+        bl print_hex
+        movs r0, #0
+        bl d1MatchArms
+        bl print_hex
+
+        movs r0, #1
+        ldr r1, =0x#{hex8(x_bits)}
+        vmov s0, r1
+        bl d3ViaWBool
+        vmov r0, s0
+        bl print_hex
+
+        movs r0, #0
+        ldr r1, =0x#{hex8(x_bits)}
+        vmov s0, r1
+        bl d3ViaWBool
+        vmov r0, s0
+        bl print_hex
+
+      #{asm_f32}
+        movs r0, #0x18
+        ldr r1, =0x20026
+        bkpt #0xAB
+      .Lhalt:
+        b .Lhalt
+
+      #{qemu_print_hex_asm()}
+      """
+
+      File.write!(Path.join(qdir, "harness.s"), harness)
+      assemble_vfp!(qdir, "cortex-m4", "defects_m4.s")
+      assemble_vfp!(qdir, "harness.s" |> then(fn _ -> "cortex-m4" end), "harness.s")
+
+      {ld_out, ld_st} =
+        System.cmd(
+          tool!("arm-none-eabi-ld"),
+          ["-T", "link.ld", "--nmagic", "-o", "prog.elf", "harness.o", "defects_m4.o"],
+          cd: qdir,
+          stderr_to_stdout: true
+        )
+
+      assert ld_st == 0, ld_out
+      {qout, qst} = qemu_run!(qdir, "mps2-an386")
+      assert qst == 0, qout
+      assert parse_hex_lines(qout) == exp_m4_all
+    end
+
+    # Part 2: Defect 2 (Opt (PolyBox F32), Opt WrapPB, both spec-alias and zero-spec beta books)
+    # and Defect 3 (:atom match arm returning polyId F32, Atom across slots, and let-bound
+    # Opt BoxF / Opt (PolyBox F32) from polyId) on C (-O0 and -O2), Rust, and IR.Eval.
+    ext_spec_src = """
+    def Id : spec Π (X : Type) → Type := λ (X : Type) → X
+
+    data BoxF : Type where
+      boxF : F32 → BoxF
+
+    data PolyBox (A : Type) : Type where
+      pbox : A → PolyBox A
+
+    data WrapPB : Type where
+      mkWPB : PolyBox F32 → WrapPB
+
+    def OptPB : spec Type := Opt (PolyBox F32)
+    def OptPB2 : spec Type := Id OptPB
+    def OptWPB : spec Type := Opt WrapPB
+    def OptBoxF : spec Type := Opt BoxF
+
+    data HoldOptPB : Type where
+      hopb : OptPB2 → HoldOptPB
+
+    data HoldOptWPB : Type where
+      howpb : OptWPB → HoldOptWPB
+
+    def polyId : run Π (-A : Type) → Π (x : A) → A :=
+      λ (-A : Type) → λ (x : A) → x
+
+    def mkPBox : run Π (-A : Type) → Π (x : A) → PolyBox A :=
+      λ (-A : Type) → λ (x : A) → pbox x
+
+    def atomUse : run Atom := :use
+    def atomSkip : run Atom := :skip
+    def wrapHOPB : run Π (o : OptPB2) → HoldOptPB := λ (o : OptPB2) → hopb o
+    def wrapHOWPB : run Π (o : OptWPB) → HoldOptWPB := λ (o : OptWPB) → howpb o
+
+    def d2OptPBSome : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapHOPB (wsome (pbox x)) motive (λ _ → F32)
+          | hopb o =>
+            (match o motive (λ _ → F32)
+              | wsome b => (match b motive (λ _ → F32) | pbox y => fadd y (f32 1.0))
+              | wnone => f32 0.0)
+
+    def d2OptPBNone : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapHOPB wnone motive (λ _ → F32)
+          | hopb o =>
+            (match o motive (λ _ → F32)
+              | wsome b => (match b motive (λ _ → F32) | pbox y => y)
+              | wnone => fneg x)
+
+    def d2OptWPBSome : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapHOWPB (wsome (mkWPB (pbox x))) motive (λ _ → F32)
+          | howpb o =>
+            (match o motive (λ _ → F32)
+              | wsome w =>
+                (match w motive (λ _ → F32)
+                  | mkWPB b => (match b motive (λ _ → F32) | pbox y => fadd y (f32 2.0)))
+              | wnone => f32 0.0)
+
+    def d2OptWPBNone : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapHOWPB wnone motive (λ _ → F32)
+          | howpb o =>
+            (match o motive (λ _ → F32)
+              | wsome _ => f32 0.0
+              | wnone => fadd x (f32 3.0))
+
+    def d3ViaAtomUse : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match polyId Atom atomUse motive (λ _ → F32)
+          | :use => polyId F32 x
+          | :skip => f32 0.0
+
+    def d3ViaAtomSkip : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match (match mkPBox Atom atomSkip motive (λ _ → Atom) | pbox a => a) motive (λ _ → F32)
+          | :use => f32 0.0
+          | :skip => polyId F32 (fadd x (f32 4.0))
+
+    def d3LetOptBoxFSome : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        (λ (o : OptBoxF) →
+          match o motive (λ _ → F32)
+            | wsome b => (match b motive (λ _ → F32) | boxF y => fadd y (f32 5.0))
+            | wnone => f32 0.0)
+          (polyId (Opt BoxF) (wsome (boxF x)))
+
+    def d3LetOptBoxFNone : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        (λ (o : Opt BoxF) →
+          match o motive (λ _ → F32)
+            | wsome b => (match b motive (λ _ → F32) | boxF y => y)
+            | wnone => fadd x (f32 6.0))
+          (polyId OptBoxF wnone)
+
+    def d3LetOptPBSome : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        (λ (o : Opt (PolyBox F32)) →
+          match o motive (λ _ → F32)
+            | wsome b => (match b motive (λ _ → F32) | pbox y => fadd y (f32 7.0))
+            | wnone => f32 0.0)
+          (polyId OptPB (wsome (pbox x)))
+    """
+
+    ext_nospec_src = """
+    data PolyBox (A : Type) : Type where
+      pbox : A → PolyBox A
+
+    data HoldBetaOptPB : Type where
+      hbopb : (λ (X : Type) → X) (Opt (PolyBox ((λ (Y : Type) → Y) F32))) → HoldBetaOptPB
+
+    def wrapHBOPBSome : run Π (x : F32) → HoldBetaOptPB := λ (x : F32) → hbopb (wsome (pbox x))
+    def wrapHBOPBNone : run HoldBetaOptPB := hbopb wnone
+
+    def d2BetaOptPBSome : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapHBOPBSome x motive (λ _ → F32)
+          | hbopb o =>
+            (match o motive (λ _ → F32)
+              | wsome b => (match b motive (λ _ → F32) | pbox y => fadd y (f32 8.0))
+              | wnone => f32 0.0)
+
+    def d2BetaOptPBNone : run Π (x : F32) → F32 :=
+      λ (x : F32) →
+        match wrapHBOPBNone motive (λ _ → F32)
+          | hbopb o =>
+            (match o motive (λ _ → F32)
+              | wsome b => (match b motive (λ _ → F32) | pbox y => y)
+              | wnone => fsub x (f32 0.25))
+    """
+
+    for {label, src, calls, zero_specs?} <- [
+          {"ext_spec", ext_spec_src,
+           [
+             "d2OptPBSome",
+             "d2OptPBNone",
+             "d2OptWPBSome",
+             "d2OptWPBNone",
+             "d3ViaAtomUse",
+             "d3ViaAtomSkip",
+             "d3LetOptBoxFSome",
+             "d3LetOptBoxFNone",
+             "d3LetOptPBSome"
+           ], false},
+          {"ext_nospec", ext_nospec_src, ["d2BetaOptPBSome", "d2BetaOptPBNone"], true}
+        ] do
+      {:ok, p_ext} = Muro.Parser.parse(src)
+      :ok = Muro.Check.check_sig(Muro.Prelude.for_check(p_ext))
+      b_ext = p_ext |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+      if zero_specs?, do: assert(Muro.IR.spec_defs(b_ext) == %{})
+
+      assert {:ok, ir_ext} = Muro.IR.elaborate(b_ext, refuse_f32: false)
+
+      exp_ext =
+        Enum.map(calls, fn n ->
+          assert {:ok, {:f32, bits}} = Muro.IR.Eval.call(ir_ext, n, [{:f32, x_bits}])
+          bits
+        end)
+
+      sdir = Path.join(dir, label)
+      File.mkdir_p!(sdir)
+      assert {:ok, h_e, c_e, _} = Muro.Emit.C.prepare(b_ext, label)
+      assert h_e =~ "muro__opt_d_PolyBox"
+      refute h_e =~ "muro__opt_opaque"
+      File.write!(Path.join(sdir, "#{label}.h"), h_e)
+      File.write!(Path.join(sdir, "#{label}.c"), c_e)
+
+      c_prints =
+        Enum.map_join(calls, "\n", fn n -> "  printf(\"%08x\\n\", f2u(#{n}(x)));" end)
+
+      File.write!(Path.join(sdir, "main.c"), """
+      #include <stdio.h>
+      #include <stdint.h>
+      #include <string.h>
+      #include "#{label}.h"
+      static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+      static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+      int main(void) {
+        float x = u2f(0x#{hex8(x_bits)}u);
+      #{c_prints}
+        return 0;
+      }
+      """)
+
+      for opt_flag <- ["-O0", "-O2"] do
+        bin = "c_#{String.trim_leading(opt_flag, "-")}"
+
+        {co, cs} =
+          System.cmd(
+            cc_bin!(),
+            [
+              opt_flag,
+              "-std=c11",
+              "-Wall",
+              "-Wextra",
+              "-Werror",
+              "#{label}.c",
+              "main.c",
+              "-o",
+              bin
+            ],
+            cd: sdir,
+            stderr_to_stdout: true
+          )
+
+        assert cs == 0, "#{label} C (#{opt_flag}) failed:\n#{co}"
+        {ro, rs} = System.cmd(Path.join(sdir, bin), [], cd: sdir, stderr_to_stdout: true)
+        assert rs == 0, ro
+        assert parse_hex_lines(ro) == exp_ext
+      end
+
+      assert {:ok, rs_e} = Muro.Emit.Rust.render(b_ext, label)
+      refute rs_e =~ "Option<muro__Erased>"
+      assert_rustfmt_clean!(rs_e, "2021", label)
+      File.write!(Path.join(sdir, "#{label}.rs"), rs_e)
+
+      rs_prints =
+        Enum.map_join(calls, "\n", fn n ->
+          "    println!(\"{:08x}\", #{label}::#{n}(x).to_bits());"
+        end)
+
+      File.write!(Path.join(sdir, "main.rs"), """
+      mod #{label};
+      fn main() {
+          let x = f32::from_bits(0x#{hex8(x_bits)}u32);
+      #{rs_prints}
+      }
+      """)
+
+      {ro2, rs2} =
+        System.cmd(
+          rustc_bin!(),
+          [
+            "--edition",
+            "2021",
+            "-O",
+            "-F",
+            "unsafe_code",
+            "-D",
+            "warnings",
+            "main.rs",
+            "-o",
+            "rs_bin"
+          ],
+          cd: sdir,
+          stderr_to_stdout: true
+        )
+
+      assert rs2 == 0, "#{label} Rust failed:\n#{ro2}"
+      {r_out, r_st} = System.cmd(Path.join(sdir, "rs_bin"), [], cd: sdir, stderr_to_stdout: true)
+      assert r_st == 0, r_out
+      assert parse_hex_lines(r_out) == exp_ext
+    end
+  end
+
+  test "property: generated definitional-equality type spellings get identical layouts and runtime values across IR.Rep, IR.Eval, C (-O0 and -O2), Rust, and Cortex-M4F" do
+    x_bits = 0x3FC00000
+
+    # Type descriptors: each generates 10 definitional-equality spellings in a spec-enabled book
+    # (direct, spec alias, 2-hop alias chain, applied IdTy with inner aliases, applied ConstTy,
+    # higher-order ApplyTy, outer+inner beta redex, higher-order beta redex, closed type-level
+    # WBool match, and closed type-level pair let) plus 4 spellings in a zero-spec book, and
+    # builds/reads real values across wsome/wnone, matches, let-bound polyId, and PolyBox slots.
+    m4_types = [
+      %{
+        id: "F32",
+        canon: "F32",
+        inner_spec: "AliasF32",
+        inner_beta: "((λ (Z : Type) → Z) F32)",
+        lay: :f32,
+        cty: "float",
+        hfa?: true,
+        cases: [
+          {"A", "x", fn v -> "f2uMuro (#{v})" end}
+        ]
+      },
+      %{
+        id: "U32",
+        canon: "U32",
+        inner_spec: "AliasU32",
+        inner_beta: "((λ (Z : Type) → Z) U32)",
+        lay: :u32,
+        cty: "uint32_t",
+        hfa?: false,
+        cases: [
+          {"A", "toU32 42", fn v -> "addi #{v} (toU32 1)" end}
+        ]
+      },
+      %{
+        id: "U8",
+        canon: "U8",
+        inner_spec: "AliasU8",
+        inner_beta: "((λ (Z : Type) → Z) U8)",
+        lay: :u8,
+        cty: "uint8_t",
+        hfa?: false,
+        cases: [
+          {"A", "toU8 19", fn v -> "asU32 #{v}" end}
+        ]
+      },
+      %{
+        id: "WBool",
+        canon: "WBool",
+        inner_spec: "AliasWBool",
+        inner_beta: "((λ (Z : Type) → Z) WBool)",
+        lay: :wbool,
+        cty: "uint8_t",
+        hfa?: false,
+        cases: [
+          {"T", "wtrue",
+           fn v -> "(match #{v} motive (λ _ → U32) | wtrue => toU32 11 | wfalse => toU32 22)" end},
+          {"F", "wfalse",
+           fn v -> "(match #{v} motive (λ _ → U32) | wtrue => toU32 11 | wfalse => toU32 22)" end}
+        ]
+      },
+      %{
+        id: "OptF32",
+        canon: "Opt F32",
+        inner_spec: "Opt (IdTy AliasF32)",
+        inner_beta: "Opt ((λ (Z : Type) → Z) F32)",
+        lay: {:opt, :f32},
+        cty: "muro__opt_f32",
+        hfa?: false,
+        cases: [
+          {"Some", "wsome x",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome y => f2uMuro (fadd y (f32 1.0)) | wnone => toU32 0)"
+           end},
+          {"None", "wnone",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome _ => toU32 0 | wnone => toU32 77)"
+           end}
+        ]
+      },
+      %{
+        id: "OptU32",
+        canon: "Opt U32",
+        inner_spec: "Opt (ChainU32)",
+        inner_beta: "Opt ((λ (Z : Type) → Z) U32)",
+        lay: {:opt, :u32},
+        cty: "muro__opt_u32",
+        hfa?: false,
+        cases: [
+          {"Some", "wsome (toU32 55)",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome y => addi y (toU32 2) | wnone => toU32 0)"
+           end},
+          {"None", "wnone",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome _ => toU32 0 | wnone => toU32 88)"
+           end}
+        ]
+      },
+      %{
+        id: "BoxF",
+        canon: "BoxF",
+        inner_spec: "AliasBoxF",
+        inner_beta: "((λ (Z : Type) → Z) BoxF)",
+        lay: {:data, "BoxF"},
+        cty: "BoxF *",
+        hfa?: true,
+        cases: [
+          {"A", "boxF x",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | boxF y => f2uMuro (fadd y (f32 2.5)))"
+           end}
+        ]
+      },
+      %{
+        id: "PolyBoxF32",
+        canon: "PolyBox F32",
+        inner_spec: "PolyBox (ChainF32)",
+        inner_beta: "PolyBox ((λ (Z : Type) → Z) F32)",
+        lay: {:data, "PolyBox"},
+        cty: "PolyBox *",
+        hfa?: false,
+        cases: [
+          {"A", "pbox x",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | pbox y => f2uMuro (fmul y (f32 2.0)))"
+           end}
+        ]
+      },
+      %{
+        id: "MaybePF32",
+        canon: "MaybeP F32",
+        inner_spec: "MaybeP (IdTy AliasF32)",
+        inner_beta: "MaybeP ((λ (Z : Type) → Z) F32)",
+        lay: {:data, "MaybeP"},
+        cty: "MaybeP *",
+        hfa?: false,
+        cases: [
+          {"Just", "pjust x",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | pnothing => toU32 0 | pjust y => f2uMuro (fadd y (f32 3.0)))"
+           end},
+          {"Nothing", "pnothing",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | pnothing => toU32 91 | pjust _ => toU32 0)"
+           end}
+        ]
+      },
+      %{
+        id: "Color",
+        canon: "Color",
+        inner_spec: "AliasColor",
+        inner_beta: "((λ (Z : Type) → Z) Color)",
+        lay: {:data, "Color"},
+        cty: "Color",
+        hfa?: false,
+        cases: [
+          {"R", "cred",
+           fn v -> "(match #{v} motive (λ _ → U32) | cred => toU32 31 | cblue => toU32 32)" end},
+          {"B", "cblue",
+           fn v -> "(match #{v} motive (λ _ → U32) | cred => toU32 31 | cblue => toU32 32)" end}
+        ]
+      },
+      %{
+        id: "UColor",
+        canon: "UColor",
+        inner_spec: "AliasUColor",
+        inner_beta: "((λ (Z : Type) → Z) UColor)",
+        lay: {:data, "UColor"},
+        cty: "UColor",
+        hfa?: false,
+        cases: [
+          {"R0", "ured",
+           fn v -> "(match #{v} motive (λ _ → U32) | ured => toU32 41 | ublue => toU32 42)" end},
+          {"B1", "ublue",
+           fn v -> "(match #{v} motive (λ _ → U32) | ured => toU32 41 | ublue => toU32 42)" end}
+        ]
+      },
+      %{
+        id: "PairOptU32F32",
+        canon: "(Opt U32) × F32",
+        inner_spec: "(AliasOptU32) × (ChainF32)",
+        inner_beta: "(Opt ((λ (Z : Type) → Z) U32)) × ((λ (Z : Type) → Z) F32)",
+        lay: {:pair, {:opt, :u32}, :f32},
+        cty: "void *",
+        hfa?: false,
+        cases: [
+          {"Some", "(wsome (toU32 7), x)",
+           fn v ->
+             "(let (o, y) = #{v} in match o motive (λ _ → U32) | wsome k => addi k (f2uMuro y) | wnone => toU32 0)"
+           end},
+          {"None", "(wnone, x)",
+           fn v ->
+             "(let (o, y) = #{v} in match o motive (λ _ → U32) | wsome _ => toU32 0 | wnone => f2uMuro (fneg y))"
+           end}
+        ]
+      },
+      %{
+        id: "PairOptF32PBF32",
+        canon: "(Opt F32) × (PolyBox F32)",
+        inner_spec: "(AliasOptF32) × (PolyBox ChainF32)",
+        inner_beta: "(Opt ((λ (Z : Type) → Z) F32)) × (PolyBox ((λ (Z : Type) → Z) F32))",
+        lay: {:pair, {:opt, :f32}, {:data, "PolyBox"}},
+        cty: "void *",
+        hfa?: false,
+        cases: [
+          {"Some", "(wsome x, pbox (f32 2.0))",
+           fn v ->
+             "(let (o, b) = #{v} in match b motive (λ _ → U32) | pbox z => (match o motive (λ _ → U32) | wsome y => f2uMuro (fadd y z) | wnone => toU32 0))"
+           end},
+          {"None", "(wnone, pbox x)",
+           fn v ->
+             "(let (o, b) = #{v} in match b motive (λ _ → U32) | pbox z => (match o motive (λ _ → U32) | wsome _ => toU32 0 | wnone => f2uMuro z))"
+           end}
+        ]
+      }
+    ]
+
+    ext_types = [
+      %{
+        id: "OptBoxF",
+        canon: "Opt BoxF",
+        inner_spec: "Opt (IdTy AliasBoxF)",
+        inner_beta: "Opt ((λ (Z : Type) → Z) BoxF)",
+        lay: {:opt, {:data, "BoxF"}},
+        cty: "muro__opt_d_BoxF",
+        hfa?: false,
+        cases: [
+          {"Some", "wsome (boxF x)",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome b => (match b motive (λ _ → U32) | boxF y => f2uMuro (fadd y (f32 1.0))) | wnone => toU32 0)"
+           end},
+          {"None", "wnone",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome _ => toU32 0 | wnone => toU32 61)"
+           end}
+        ]
+      },
+      %{
+        id: "OptPolyBoxF32",
+        canon: "Opt (PolyBox F32)",
+        inner_spec: "Opt (PolyBox (IdTy AliasF32))",
+        inner_beta: "Opt (PolyBox ((λ (Z : Type) → Z) F32))",
+        lay: {:opt, {:data, "PolyBox"}},
+        cty: "muro__opt_d_PolyBox",
+        hfa?: false,
+        cases: [
+          {"Some", "wsome (pbox x)",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome b => (match b motive (λ _ → U32) | pbox y => f2uMuro (fadd y (f32 2.0))) | wnone => toU32 0)"
+           end},
+          {"None", "wnone",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome _ => toU32 0 | wnone => toU32 62)"
+           end}
+        ]
+      },
+      %{
+        id: "OptWrapPB",
+        canon: "Opt WrapPB",
+        inner_spec: "Opt (AliasWrapPB)",
+        inner_beta: "Opt ((λ (Z : Type) → Z) WrapPB)",
+        lay: {:opt, {:data, "WrapPB"}},
+        cty: "muro__opt_d_WrapPB",
+        hfa?: false,
+        cases: [
+          {"Some", "wsome (mkWPB (pbox x))",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome w => (match w motive (λ _ → U32) | mkWPB b => (match b motive (λ _ → U32) | pbox y => f2uMuro (fadd y (f32 3.0)))) | wnone => toU32 0)"
+           end},
+          {"None", "wnone",
+           fn v ->
+             "(match #{v} motive (λ _ → U32) | wsome _ => toU32 0 | wnone => toU32 63)"
+           end}
+        ]
+      },
+      %{
+        id: "StreamF32",
+        canon: "Stream F32",
+        inner_spec: "Stream (ChainF32)",
+        inner_beta: "Stream ((λ (Z : Type) → Z) F32)",
+        lay: {:stream, :f32},
+        cty: "muro__stream *",
+        hfa?: false,
+        cases: [
+          {"S", "unfold x (λ (+ s : F32) → (s, fadd s (f32 1.5)))",
+           fn v ->
+             "(let (h0, t0) = uncons #{v} in let (h1, _t1) = uncons t0 in f2uMuro (fadd h0 h1))"
+           end}
+        ]
+      }
+    ]
+
+    spec_spellings_for = fn t ->
+      id = t.id
+
+      [
+        {"S0Direct", t.canon},
+        {"S1Alias", "Alias#{id}"},
+        {"S2Chain", "Chain#{id}"},
+        {"S3Id", "IdTy (#{t.inner_spec})"},
+        {"S4Const", "ConstTy (Chain#{id}) Nat"},
+        {"S5Apply", "ApplyTy IdTy (Alias#{id})"},
+        {"S6Beta", "(λ (X : Type) → X) (#{t.inner_beta})"},
+        {"S7HOBeta", "(λ (F : Π (Y : Type) → Type) → F (Alias#{id})) (λ (Y : Type) → Y)"},
+        {"S8Match", "(match wtrue motive (λ _ → Type) | wtrue => Alias#{id} | wfalse => Nat)"},
+        {"S9Letp",
+         "(let (k, _m) = ((λ (p : Nat × Nat) → p) (0, 1)) in match k motive (λ _ → Type) | 0 => Alias#{id} | suc _ => Nat)"}
+      ]
+    end
+
+    nospec_spellings_for = fn t ->
+      [
+        {"NS0Direct", t.canon},
+        {"NS1Beta", "(λ (X : Type) → X) (#{t.inner_beta})"},
+        {"NS2HOBeta", "(λ (F : Π (Y : Type) → Type) → F (#{t.inner_beta})) (λ (Y : Type) → Y)"},
+        {"NS3Match",
+         "(match wfalse motive (λ _ → Type) | wtrue => Nat | wfalse => #{t.inner_beta})"}
+      ]
+    end
+
+    build_book_src = fn types, spellings_fn, with_specs?, with_stream? ->
+      stream_decl =
+        if with_stream? do
+          """
+          ν Stream (A : Type) : Type where
+            uncons : Stream A → A × Stream A
+          """
+        else
+          ""
+        end
+
+      base_decls = """
+      #{stream_decl}
+      data Color : Type where
+        cred : Color
+        cblue : Color
+
+      unboxed data UColor : Type where
+        ured : UColor
+        ublue : UColor
+
+      data BoxF : Type where
+        boxF : F32 → BoxF
+
+      data PolyBox (A : Type) : Type where
+        pbox : A → PolyBox A
+
+      data MaybeP (A : Type) : Type where
+        pnothing : MaybeP A
+        pjust : A → MaybeP A
+
+      data WrapPB : Type where
+        mkWPB : PolyBox F32 → WrapPB
+
+      def polyId : run Π (-A : Type) → Π (x : A) → A :=
+        λ (-A : Type) → λ (x : A) → x
+
+      def mkPBox : run Π (-A : Type) → Π (x : A) → PolyBox A :=
+        λ (-A : Type) → λ (x : A) → pbox x
+
+      def f2uPos : run Π (+y : F32) → U32 :=
+        λ (+y : F32) →
+          match flt y (f32 2.0) motive (λ _ → U32)
+            | wtrue => toU32 100
+            | wfalse =>
+              (match flt y (f32 3.25) motive (λ _ → U32)
+                | wtrue => toU32 250
+                | wfalse =>
+                  (match flt y (f32 4.25) motive (λ _ → U32)
+                    | wtrue => toU32 375
+                    | wfalse => toU32 500))
+
+      def f2uMuro : run Π (+y : F32) → U32 :=
+        λ (+y : F32) →
+          match fle y y motive (λ _ → U32)
+            | wtrue =>
+              (match flt y (f32 0.0) motive (λ _ → U32)
+                | wtrue => addi (toU32 1000) (f2uPos (fneg y))
+                | wfalse => f2uPos y)
+            | wfalse => toU32 9999
+      """
+
+      spec_decls =
+        if with_specs? do
+          helper_aliases = """
+          def IdTy : spec Π (X : Type) → Type := λ (X : Type) → X
+          def ConstTy : spec Π (X : Type) → Π (Y : Type) → Type := λ (X : Type) → λ (_Y : Type) → X
+          def ApplyTy : spec Π (F : Π (X : Type) → Type) → Π (T : Type) → Type :=
+            λ (F : Π (X : Type) → Type) → λ (T : Type) → F T
+          def AliasWrapPB : spec Type := WrapPB
+          def AliasBoxF : spec Type := BoxF
+          def ChainBoxF : spec Type := AliasBoxF
+          def AliasF32 : spec Type := F32
+          def ChainF32 : spec Type := AliasF32
+          """
+
+          per_type_aliases =
+            types
+            |> Enum.reject(&(&1.id in ["F32", "BoxF"]))
+            |> Enum.map_join("\n", fn t ->
+              """
+              def Alias#{t.id} : spec Type := #{t.canon}
+              def Chain#{t.id} : spec Type := Alias#{t.id}
+              """
+            end)
+
+          shadow_decls = """
+          data ShadowDataA (AliasF32 : Type) : Type where
+            mkSDA : (λ (X : Type) → X) AliasF32 → ShadowDataA AliasF32
+
+          data ShadowDataUC (UColor : Type) : Type where
+            mkSDUC : IdTy UColor → ShadowDataUC UColor
+
+          def shadowRunA : run Π (-AliasF32 : Type) → Π (v : AliasF32) → AliasF32 :=
+            λ (-AliasF32 : Type) → λ (v : AliasF32) → v
+          """
+
+          helper_aliases <> "\n" <> per_type_aliases <> "\n" <> shadow_decls
+        else
+          ""
+        end
+
+      items =
+        for t <- types, {stag, sp} <- spellings_fn.(t) do
+          key = "#{t.id}#{stag}"
+          dname = "H#{key}"
+          cname = "mk#{key}"
+          pdname = "HP#{key}"
+          pcname = "mkp#{key}"
+
+          runs =
+            Enum.map_join(t.cases, "\n", fn {ctag, expr, read_fn} ->
+              rname = "run#{key}#{ctag}"
+              mk_val = "val#{key}#{ctag}"
+
+              # Exercises: constructor store into Hold<key>, cross from canonical type into <sp>,
+              # let-binding from polyId (<sp>), and PolyBox (<sp>) void-pointer/slot round-trip.
+              """
+              def #{mk_val} : run Π (+x : F32) → #{t.canon} := λ (+x : F32) → #{expr}
+
+              def #{rname} : run Π (+x : F32) → U32 :=
+                λ (+x : F32) →
+                  match wrap#{key} ((λ (z : #{sp}) → z) (polyId (#{sp}) (#{mk_val} x))) motive (λ _ → U32)
+                    | #{cname} v1 =>
+                      (match mkPBox (#{sp}) v1 motive (λ _ → U32)
+                        | pbox v2 => #{read_fn.("(id#{key} v2)")})
+              """
+            end)
+
+          decls = """
+          data #{dname} : Type where
+            #{cname} : #{sp} → #{dname}
+
+          data #{pdname} : Type where
+            #{pcname} : (#{sp}) × F32 → #{pdname}
+
+          def wrap#{key} : run Π (v : #{sp}) → #{dname} := λ (v : #{sp}) → #{cname} v
+          def id#{key} : run Π (v : #{sp}) → #{sp} := λ (v : #{sp}) → v
+          #{runs}
+          """
+
+          {t, stag, key, dname, cname, pdname, decls}
+        end
+
+      src = base_decls <> "\n" <> spec_decls <> "\n" <> Enum.map_join(items, "\n", &elem(&1, 6))
+      {src, items}
+    end
+
+    run_property_suite = fn label, types, spellings_fn, with_specs?, with_stream?, run_qemu? ->
+      {src, items} = build_book_src.(types, spellings_fn, with_specs?, with_stream?)
+      {:ok, parsed} = Muro.Parser.parse(src)
+      assert :ok == Muro.Check.check_sig(Muro.Prelude.for_check(parsed))
+      book = parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+      if not with_specs?, do: assert(Muro.IR.spec_defs(book) == %{})
+
+      assert {:ok, funs} = Muro.IR.elaborate(book, refuse_f32: false)
+      funs_by_name = Map.new(funs, &{&1.name, &1})
+      reps = Muro.IR.Rep.of_book(book)
+      assert {:ok, c_out} = Muro.Emit.C.outline(book, label)
+      assert {:ok, c_h, c_src, _sigs} = Muro.Emit.C.prepare(book, label)
+      assert {:ok, rs_out} = Muro.Emit.Rust.outline(book, label)
+      assert {:ok, rs_src} = Muro.Emit.Rust.render(book, label)
+      refute c_h =~ "muro__opt_opaque"
+      refute c_src =~ "*(UColor *)"
+      refute rs_src =~ "Option<muro__Erased>"
+
+      if with_specs? do
+        assert {:boxed, [{"mkSDA", [{"_", :opaque, :live}]}]} = reps["ShadowDataA"]
+        assert {:boxed, [{"mkSDUC", [{"_", :opaque, :live}]}]} = reps["ShadowDataUC"]
+        assert funs_by_name["shadowRunA"].params == [{"v", :opaque, :affine}]
+        assert funs_by_name["shadowRunA"].ret == :opaque
+      end
+
+      c_data =
+        Map.new(for %{name: n, constructors: [%{fields: fs}]} <- c_out.layouts, do: {n, fs})
+
+      rs_data =
+        Map.new(for %{name: n, constructors: [%{fields: fs}]} <- rs_out.layouts, do: {n, fs})
+
+      asm_ctx = %{reps: reps, fpu?: true, cpu: :cortex_m4f, heap?: false}
+
+      # 1) Static layout identity across all spellings of every type on Rep, IR, C, Rust, and AsmProto.
+      for {t, _stag, key, dname, _cname, pdname, _decls} <- items do
+        want = t.lay
+        want_pair = {:pair, want, :f32}
+
+        assert {:boxed, [{_, [{"_", ^want, :live}]}]} = reps[dname],
+               "#{label} #{dname}: Rep disagreed"
+
+        assert {:boxed, [{_, [{"_", ^want_pair, :live}]}]} = reps[pdname],
+               "#{label} #{pdname}: nested Pair Rep disagreed"
+
+        id_fun = Map.fetch!(funs_by_name, "id#{key}")
+        assert id_fun.params == [{"v", want, :affine}], "#{label} id#{key} param layout disagreed"
+        assert id_fun.ret == want, "#{label} id#{key} ret layout disagreed"
+
+        assert Map.fetch!(c_data, dname) == [want]
+        assert Map.fetch!(c_data, pdname) == [want_pair]
+        assert Map.fetch!(rs_data, dname) == [want]
+        assert Map.fetch!(rs_data, pdname) == [want_pair]
+
+        d_decl = Enum.find(book, &(Map.get(&1, :kind) == :data and &1.name == dname))
+        [ctor] = d_decl.ctors
+        [got_cty] = Muro.Emit.C.ctor_field_ctypes(d_decl, ctor, book, "")
+        assert String.trim(got_cty) == t.cty, "#{label} #{dname} C field type disagreed"
+
+        if run_qemu? do
+          if t.hfa? do
+            assert Muro.Emit.AsmProto.shape({:data, dname}, asm_ctx) == {1, 4, :s1}
+          else
+            assert Muro.Emit.AsmProto.hfa_words({:data, dname}, asm_ctx) == nil
+          end
+        end
+      end
+
+      # 2) IR.Eval ground truth + verify all spellings of each type & case produce identical results!
+      all_calls =
+        for {t, _stag, key, _dname, _cname, _pdname, _} <- items,
+            {ctag, _expr, _read} <- t.cases do
+          {t.id, ctag, "run#{key}#{ctag}"}
+        end
+
+      eval_by_call =
+        Map.new(all_calls, fn {_tid, _ctag, rname} ->
+          assert {:ok, {:word, :u32, v}} = Muro.IR.Eval.call(funs, rname, [{:f32, x_bits}])
+          {rname, v}
+        end)
+
+      for t <- types, {ctag, _, _} <- t.cases do
+        vals =
+          for {^t, _stag, key, _, _, _, _} <- items do
+            Map.fetch!(eval_by_call, "run#{key}#{ctag}")
+          end
+
+        assert length(Enum.uniq(vals)) == 1,
+               "#{label} #{t.id}/#{ctag} disagreed across spellings: #{inspect(vals)}"
+      end
+
+      call_names = Enum.map(all_calls, &elem(&1, 2))
+      expected_vals = Enum.map(call_names, &Map.fetch!(eval_by_call, &1))
+
+      # 3) Compile and execute on C (-O0 and -O2 with -std=c11 -Wall -Wextra -Werror)
+      pdir = tmp_dir!("prop-#{label}")
+      File.write!(Path.join(pdir, "#{label}.h"), c_h)
+      File.write!(Path.join(pdir, "#{label}.c"), c_src)
+
+      c_prints =
+        Enum.map_join(call_names, "\n", fn r ->
+          "  printf(\"%08x\\n\", (unsigned)#{r}(x));"
+        end)
+
+      File.write!(Path.join(pdir, "main.c"), """
+      #include <stdio.h>
+      #include <stdint.h>
+      #include <string.h>
+      #include "#{label}.h"
+      static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+      int main(void) {
+        float x = u2f(0x#{hex8(x_bits)}u);
+      #{c_prints}
+        return 0;
+      }
+      """)
+
+      for opt_flag <- ["-O0", "-O2"] do
+        bin = "c_#{String.trim_leading(opt_flag, "-")}"
+
+        {co, cs} =
+          System.cmd(
+            cc_bin!(),
+            [
+              opt_flag,
+              "-std=c11",
+              "-Wall",
+              "-Wextra",
+              "-Werror",
+              "#{label}.c",
+              "main.c",
+              "-o",
+              bin
+            ],
+            cd: pdir,
+            stderr_to_stdout: true
+          )
+
+        assert cs == 0, "#{label} C (#{opt_flag}) failed:\n#{co}"
+        {ro, rs} = System.cmd(Path.join(pdir, bin), [], cd: pdir, stderr_to_stdout: true)
+        assert rs == 0, ro
+        assert parse_hex_lines(ro) == expected_vals
+      end
+
+      # 4) Compile and execute on Rust (-O -F unsafe_code -D warnings)
+      File.write!(Path.join(pdir, "#{label}.rs"), rs_src)
+
+      rs_prints =
+        Enum.map_join(call_names, "\n", fn r ->
+          "    println!(\"{:08x}\", #{label}::#{r}(x));"
+        end)
+
+      File.write!(Path.join(pdir, "main.rs"), """
+      mod #{label};
+      fn main() {
+          let x = f32::from_bits(0x#{hex8(x_bits)}u32);
+      #{rs_prints}
+      }
+      """)
+
+      {ro2, rs2} =
+        System.cmd(
+          rustc_bin!(),
+          [
+            "--edition",
+            "2021",
+            "-O",
+            "-F",
+            "unsafe_code",
+            "-D",
+            "warnings",
+            "main.rs",
+            "-o",
+            "rs_bin"
+          ],
+          cd: pdir,
+          stderr_to_stdout: true
+        )
+
+      assert rs2 == 0, "#{label} Rust failed:\n#{ro2}"
+      {r_out, r_st} = System.cmd(Path.join(pdir, "rs_bin"), [], cd: pdir, stderr_to_stdout: true)
+      assert r_st == 0, r_out
+      assert parse_hex_lines(r_out) == expected_vals
+
+      # 5) Compile and execute on QEMU Cortex-M4F (:alloc and :slots)
+      if run_qemu? do
+        for lowering <- [:alloc, :slots] do
+          qdir = tmp_dir!("qemu-prop-#{label}-#{lowering}")
+
+          assert {:ok, asm} =
+                   Muro.Emit.Asm.render(book, label, cpu: :cortex_m4f, lowering: lowering)
+
+          File.write!(Path.join(qdir, "#{label}.s"), asm)
+          File.write!(Path.join(qdir, "link.ld"), qemu_linker_script())
+
+          asm_calls =
+            Enum.map_join(call_names, "\n", fn r ->
+              """
+                ldr r0, =0x#{hex8(x_bits)}
+                vmov s0, r0
+                bl #{r}
+                bl print_hex
+              """
+            end)
+
+          harness = """
+          .syntax unified
+          .arch armv7e-m
+          .fpu fpv4-sp-d16
+          .thumb
+
+          .section .isr_vector, "a", %progbits
+          .word _stack_top
+          .word Reset_Handler + 1
+
+          .text
+          .align 1
+          .global Reset_Handler
+          .type Reset_Handler, %function
+          .thumb_func
+          Reset_Handler:
+            ldr r0, =0xE000ED88
+            ldr r1, [r0]
+            orr r1, r1, #(0xF << 20)
+            str r1, [r0]
+            dsb
+            isb
+
+          #{asm_calls}
+            movs r0, #0x18
+            ldr r1, =0x20026
+            bkpt #0xAB
+          .Lhalt:
+            b .Lhalt
+
+          #{qemu_print_hex_asm()}
+          """
+
+          File.write!(Path.join(qdir, "harness.s"), harness)
+          assemble_vfp!(qdir, "cortex-m4", "#{label}.s")
+          assemble_vfp!(qdir, "cortex-m4", "harness.s")
+
+          {ld_out, ld_st} =
+            System.cmd(
+              tool!("arm-none-eabi-ld"),
+              ["-T", "link.ld", "--nmagic", "-o", "prog.elf", "harness.o", "#{label}.o"],
+              cd: qdir,
+              stderr_to_stdout: true
+            )
+
+          assert ld_st == 0, ld_out
+          {qout, qst} = qemu_run!(qdir, "mps2-an386")
+          assert qst == 0, qout
+          assert parse_hex_lines(qout) == expected_vals
+        end
+      end
+    end
+
+    run_property_suite.("propM4Spec", m4_types, spec_spellings_for, true, false, true)
+    run_property_suite.("propM4Nospec", m4_types, nospec_spellings_for, false, false, true)
+    run_property_suite.("propExtSpec", ext_types, spec_spellings_for, true, true, false)
+    run_property_suite.("propExtNospec", ext_types, nospec_spellings_for, false, true, false)
   end
 
   # -- helpers ------------------------------------------------------------
