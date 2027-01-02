@@ -506,9 +506,9 @@ defmodule Muro.EmitHaskellTest do
   defp stream_l_src do
     stream_nu() <>
       """
-      def loop : run Π (s : Stream Nat) → Π (r : Stream Nat) → Stream (Stream Nat) :=
-        λ (s : Stream Nat) → λ (r : Stream Nat) →
-          unfold s (λ (t : Stream Nat) → (r, t))
+      def loop : run Π (+ mk : Nat → Stream Nat) → Π (n : Nat) → Stream (Stream Nat) :=
+        λ (+ mk : Nat → Stream Nat) → λ (n : Nat) →
+          unfold n (λ (+ k : Nat) → (mk k, suc k))
       """
   end
 
@@ -523,9 +523,9 @@ defmodule Muro.EmitHaskellTest do
   defp stream_el_src do
     stream_nu() <>
       """
-      def hold : run Π (s : Stream Nat) → Stream (Stream Nat) :=
-        λ (s : Stream Nat) →
-          unfold 0 (λ (- _ : Nat) → (s, 0))
+      def hold : run Π (+ mk : Nat → Stream Nat) → Stream (Stream Nat) :=
+        λ (+ mk : Nat → Stream Nat) →
+          unfold 0 (λ (- _ : Nat) → (mk 0, 0))
       """
   end
 

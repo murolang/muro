@@ -1,0 +1,91 @@
+-- Wagner-Fischer edit distance of two slices, one flat Buf U32 row.
+-- withBuf allocates the row, passes it to the callback, and frees it
+-- when the callback returns. C lowers this book. The other execution
+-- backends refuse a buffer term.
+
+unboxed data InitState : Type where
+  ist : Π (+ j : U64) → Π (row : Buf U32) → InitState
+
+unboxed data RowState : Type where
+  rs : Π (+ j : U64) → Π (+ diag : U32) → Π (+ left : U32) → Π (row : Buf U32) → RowState
+
+unboxed data OuterState : Type where
+  os : Π (+ i : U32) → Π (row : Buf U32) → OuterState
+
+def min2 : run internal Π (+ x : U32) → Π (+ y : U32) → U32 :=
+  λ (+ x : U32) → λ (+ y : U32) →
+    match (lti x y) motive (λ _ → U32)
+      | wtrue => x
+      | wfalse => y
+
+def min3 : run internal Π (+ a : U32) → Π (+ b : U32) → Π (+ c : U32) → U32 :=
+  λ (+ a : U32) → λ (+ b : U32) → λ (+ c : U32) → min2 a (min2 b c)
+
+def cost : run internal Π (+ a : U8) → Π (+ b : U8) → U32 :=
+  λ (+ a : U8) → λ (+ b : U8) →
+    match (eqi a b) motive (λ _ → U32)
+      | wtrue => toU32 0
+      | wfalse => toU32 1
+
+def put-init : run internal Π (+ j : U64) → Π (+ j1 : U64) → Π (r : Buf U32) → InitState :=
+  λ (+ j : U64) → λ (+ j1 : U64) → λ (r : Buf U32) →
+    ist j1 (bufSet r j (asU32 j1))
+
+def init-row : run internal Π (+ b : Slice) → Π (row : Buf U32) → Buf U32 :=
+  λ (+ b : Slice) → λ (row : Buf U32) →
+    match (sliceFold InitState (ist (toU64 0) row)
+            (λ (_c : U8) → λ (_rest : Slice) → λ (st : InitState) →
+              match st motive (λ _ → InitState)
+                | ist j r => put-init j (addi j (toU64 1)) r)
+            b)
+    motive (λ _ → Buf U32)
+      | ist _ r => r
+
+def cell-write : run internal Π (+ j : U64) → Π (+ up : U32) → Π (+ cur : U32) → Π (row : Buf U32) → RowState :=
+  λ (+ j : U64) → λ (+ up : U32) → λ (+ cur : U32) → λ (row : Buf U32) →
+    rs (addi j (toU64 1)) up cur (bufSet row j cur)
+
+def cell-up : run internal Π (+ c : U8) → Π (+ d : U8) → Π (+ j : U64) → Π (+ diag : U32) → Π (+ left : U32) → Π (+ up : U32) → Π (row : Buf U32) → RowState :=
+  λ (+ c : U8) → λ (+ d : U8) → λ (+ j : U64) → λ (+ diag : U32) → λ (+ left : U32) → λ (+ up : U32) → λ (row : Buf U32) →
+    cell-write j up (min3 (addi up (toU32 1)) (addi left (toU32 1)) (addi diag (cost c d))) row
+
+def step-cell : run internal Π (+ c : U8) → Π (+ d : U8) → Π (st : RowState) → RowState :=
+  λ (+ c : U8) → λ (+ d : U8) → λ (st : RowState) →
+    match st motive (λ _ → RowState)
+      | rs j diag left row =>
+          let (optUp, row1) = bufGet row j in
+          (match optUp motive (λ _ → RowState)
+            | wsome up => cell-up c d j diag left up row1
+            | wnone => rs (addi j (toU64 1)) diag left row1)
+
+def step-row-go : run internal Π (+ c : U8) → Π (+ b : Slice) → Π (+ i : U32) → Π (+ nextI : U32) → Π (row : Buf U32) → OuterState :=
+  λ (+ c : U8) → λ (+ b : Slice) → λ (+ i : U32) → λ (+ nextI : U32) → λ (row : Buf U32) →
+    match (sliceFold RowState (rs (toU64 0) i nextI row)
+            (λ (d : U8) → λ (_ : Slice) → λ (rst : RowState) → step-cell c d rst)
+            b)
+    motive (λ _ → OuterState)
+      | rs _ _ _ row2 => os nextI row2
+
+def step-row : run internal Π (+ c : U8) → Π (+ b : Slice) → Π (st : OuterState) → OuterState :=
+  λ (+ c : U8) → λ (+ b : Slice) → λ (st : OuterState) →
+    match st motive (λ _ → OuterState)
+      | os i row => step-row-go c b i (addi i (toU32 1)) row
+
+def levenshtein : run Π (+ a : Slice) → Π (+ b : Slice) → U32 :=
+  λ (+ a : Slice) → λ (+ b : Slice) →
+    match (eqi (sliceLen a) (toU64 0)) motive (λ _ → U32)
+      | wtrue => asU32 (sliceLen b)
+      | wfalse =>
+          (match (eqi (sliceLen b) (toU64 0)) motive (λ _ → U32)
+            | wtrue => asU32 (sliceLen a)
+            | wfalse =>
+                withBuf U32 (sliceLen b) (toU32 0) U32 (λ (row0 : Buf U32) →
+                  match (sliceFold OuterState (os (toU32 0) (init-row b row0))
+                          (λ (c : U8) → λ (_ : Slice) → λ (ost : OuterState) → step-row c b ost)
+                          a)
+                  motive (λ _ → U32)
+                    | os _ rowN =>
+                        let (optAns, _rowDone) = bufGet rowN (subi (sliceLen b) (toU64 1)) in
+                        (match optAns motive (λ _ → U32)
+                          | wsome ans => ans
+                          | wnone => toU32 0)))
