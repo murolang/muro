@@ -23,6 +23,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend python
       mix muro.emit path.muro --backend go
       mix muro.emit path.muro --backend asm
+      mix muro.emit dsp.muro --backend asm --asm-cpu cortex-m4f
       mix muro.emit http.muro --backend asm --asm-prefix http_
       mix muro.emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_
       mix muro.emit path.muro --backend otp
@@ -162,13 +163,19 @@ defmodule Mix.Tasks.Muro.Emit do
   backend. Absent, the suite is this file only.
 
   `--backend c` writes `<name>.h` and `<name>.c` next to the file and
-  prints those paths. A `run` stream is emitted. Tensors are refused.
-  An exported `Nat` run is also a NIF.
+  prints those paths. Scalar `F32` runs (`float`, literals, and all ten
+  operators) emit with `Muro.F32`-exact helpers and an IEEE-754 contract
+  header (rejecting `-ffast-math` and disabling FP contraction). A `run`
+  stream is emitted. Tensors are refused. An exported `Nat` run is also
+  a NIF.
 
   `--backend rust` writes `<name>.rs` next to the file and prints that
-  path. It emits `run` and `run internal`, and a session in the same
-  book is a typed step the host drives, in `pub mod muro__sessions`.
-  `rustc` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
+  path. It emits `run` and `run internal` (including scalar `F32` runs
+  as `f32` with `Muro.F32`-exact helpers and no heap allocation in
+  scalar hot loops), and a session in the same book is a typed step the
+  host drives, in `pub mod muro__sessions`. `rustc` translates it. There
+  is no verified compilation. After the proved fragment, tests and trust
+  take over.
 
   `--backend rattle` writes `<name>.rt` next to the file and prints that
   path. By default the file mirrors the Rust image (closed runs, typed
@@ -290,11 +297,15 @@ defmodule Mix.Tasks.Muro.Emit do
   There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend asm` writes `<name>.s` next to the file and prints that
-  path. The text is Thumb for Cortex-M0, for a closed `Nat` run, a
-  zero-heap protocol run, or an arena-backed protocol run using
-  multi-constructor or recursive boxed `data`, pairs, or polymorphic
-  64-bit slots (`muro_alloc`, `muro_reset`, `muro_arena_init`, trapping
-  via `muro_trap` on exhaustion; zero-heap books emit no arena). In
+  path. The text is Thumb for Cortex-M (default Cortex-M0; pass
+  `--asm-cpu cortex-m4f` or `--asm-cpu cortex-m7` for VFPv4-SP hard-float
+  scalar `F32` runs in `s0`-`s15`, or `--asm-cpu cortex-m4` for ARMv7E-M
+  without an FPU; targets without an FPU refuse scalar `F32` runs cleanly
+  with no soft-float helper library), for a closed `Nat` run, a zero-heap
+  protocol run, or an arena-backed protocol run using multi-constructor
+  or recursive boxed `data`, pairs, or polymorphic 64-bit slots
+  (`muro_alloc`, `muro_reset`, `muro_arena_init`, trapping via
+  `muro_trap` on exhaustion; zero-heap books emit no arena). In
   the protocol image, an exported `Bytes` or `Slice` run that reaches
   `bytesCat` takes a caller-provided output slice `(out_p, out_cap)` as
   a hidden leading argument in `r0`/`r1`, writes pieces left to right

@@ -2610,8 +2610,6 @@ defmodule Muro.QuotientSugarTest do
     """
 
     refusing_backends = [
-      {:c, "c:machine in badF (fadd)", fn b, p -> Muro.Emit.C.render(b, "f", path: p) end},
-      {:rust, "c:machine in badF (fadd)", fn b, _p -> Muro.Emit.Rust.render(b, "f") end},
       {:rattle, "c:machine in badF (fadd)", fn b, _p -> Muro.Emit.Rattle.render(b, "f") end},
       {:zig, "c:machine in badF (fadd)", fn b, _p -> Muro.Emit.Zig.render(b, "f") end},
       {:js, "c:machine in badF (fadd)", fn b, p -> Muro.Emit.JS.render(b, "f", path: p) end},
@@ -2649,15 +2647,30 @@ defmodule Muro.QuotientSugarTest do
                  "expected #{bk} on #{Path.basename(path)} to refuse with #{inspect(expected)}"
         end
 
-        assert {:ok, "@ asm: machine in badF (fadd)\n"} = Muro.Emit.Asm.render(erased, "f")
+        # C, Rust, and Cortex-M4F emit scalar badF while still pruning unused Two-raw;
+        # Cortex-M0 refuses scalar F32 cleanly (no FPU).
+        assert {:ok, {h, _c}} = Muro.Emit.C.render(erased, "f", path: path)
+        assert h =~ "float badF(float x);"
+        refute h =~ "Twozdraw"
+        assert {:ok, rs} = Muro.Emit.Rust.render(erased, "f")
+        assert rs =~ "pub fn badF(x: f32) -> f32"
+        refute rs =~ "Twozdraw"
+        assert {:ok, asm_m4f} = Muro.Emit.Asm.render(erased, "f", cpu: :cortex_m4f)
+        assert asm_m4f =~ ".global badF"
+        assert {:error, "asm:scope: run badF:" <> _} = Muro.Emit.Asm.render(erased, "f")
       end
 
-      # Genuine user `data` still carries `badF` even when a Form B quotient is also declared.
+      # Genuine user `data` still carries `badF` on refusing backends even when a Form B quotient
+      # is also declared, while C and Rust emit `badF` and still prune unused `Two-raw`.
       {:ok, carried_book} = Load.file(carried_p)
       carried_erased = carried_book |> Prelude.for_emit() |> Muro.Grade.erase_book()
       assert Muro.Emit.F32Refuse.carry?(carried_erased)
+      assert {:ok, rt} = Muro.Emit.Rattle.render(carried_erased, "carried")
+      assert rt =~ "// c:machine in badF (fadd)"
+      assert rt =~ "Box"
+      refute rt =~ "Twozdraw"
       assert {:ok, rs} = Muro.Emit.Rust.render(carried_erased, "carried")
-      assert rs =~ "// c:machine in badF (fadd)"
+      assert rs =~ "pub fn badF(x: f32) -> f32"
       assert rs =~ "Box"
       refute rs =~ "Twozdraw"
     end)
@@ -2710,8 +2723,9 @@ defmodule Muro.QuotientSugarTest do
   end
 
   test "regression tests for Rust/Rattle glossaries, C#/F# test glossaries, C Opt hyphenated data, Asm skip, and case scrutinee visibility" do
-    # 1. Rust.glossary/1 and Rattle.glossary/1 apply F32Refuse.prepare/2 so carried F32 runs
-    #    mentioning `Two-raw` do not leave `Two-raw` in glossary types or constructors.
+    # 1. Rattle.glossary/1 applies F32Refuse.prepare/2 so carried F32 runs mentioning `Two-raw`
+    #    do not leave `Two-raw` in glossary types or constructors, while Rust emits scalar F32 runs
+    #    so Rust.glossary/1 and Rust.render/2 stay aligned and both keep `Two-raw` for `f32UseRaw`.
     with_temp_muro(
       "glossary_carried_f32",
       """
@@ -2736,8 +2750,8 @@ defmodule Muro.QuotientSugarTest do
         rs_gloss = Muro.Emit.Rust.glossary(erased)
         rt_gloss = Muro.Emit.Rattle.glossary(erased)
 
-        refute Map.has_key?(rs_gloss.types, "Two-raw")
-        refute Map.has_key?(rs_gloss.ctor_fns, {"Two-raw", "aTwo-raw"})
+        assert Map.has_key?(rs_gloss.types, "Two-raw")
+        assert Map.has_key?(rs_gloss.ctor_fns, {"Two-raw", "aTwo-raw"})
         assert Map.has_key?(rs_gloss.types, "Box")
 
         refute Map.has_key?(rt_gloss.types, "Two-raw")
@@ -2746,7 +2760,8 @@ defmodule Muro.QuotientSugarTest do
 
         assert {:ok, rs} = Muro.Emit.Rust.render(erased, "glossary_carried_f32")
         assert {:ok, rt} = Muro.Emit.Rattle.render(erased, "glossary_carried_f32")
-        refute rs =~ "Twozdraw"
+        assert rs =~ "pub fn f32UseRaw("
+        assert rs =~ "Twozdraw"
         refute rt =~ "Twozdraw"
       end
     )

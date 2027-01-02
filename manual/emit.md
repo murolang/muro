@@ -17,7 +17,7 @@ In brief: `muro emit path.muro --backend <target>` (or `mix muro.emit`) checks a
 | `otp` | [Elixir](elixir.md#otp) | `GenServer` per conforming process | runs the `may fail` arm when the peer dies |
 | `rust` | [Rust](rust.md) | `<name>.rs` | closed runs, typed session steps, typed choreography role machines; no `repr` codecs |
 | `c` | [C](c.md) | `<name>.h` and `<name>.c` | closed runs and pure session steps; Mix also writes a NIF via `elixir_make`; no `repr` codecs |
-| `asm` | [Cortex-M](cortex-m.md) | `<name>.s` | Nat, zero-heap, or arena-backed protocol Thumb assembly (boxed data, pairs, opaque slots) and session steppers |
+| `asm` | [Cortex-M](cortex-m.md) | `<name>.s` | Nat, zero-heap, or arena-backed protocol Thumb assembly (boxed data, pairs, opaque slots, and hard-float scalar `F32` on `--asm-cpu cortex-m4f` / `cortex-m7`) and session steppers |
 | `zig` | [Zig](zig.md) | `<name>.zig` | closed runs and data types; no `repr` codecs, no sessions |
 | `js` | [JavaScript](javascript.md) | `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts` | closed runs, `repr` codecs, session steppers, and `create(host)` for crosses |
 | `go` | [Go](go.md) | `<stem>.go` | sessions, choreography monitors, keyed-family dispatchers, runs, streams, and `repr` codecs |
