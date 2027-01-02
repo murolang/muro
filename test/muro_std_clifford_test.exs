@@ -49,6 +49,20 @@ defmodule Muro.StdCliffordTest do
           clVec-sq-norm clVec-rev-mul-norm clVec-gradeInv-mul-norm
           mvVecNormSq-nonneg mvVecNormSq-zero-to-vecZero vecZero-to-mvVecNormSq-zero
           mvVecNormSq-scale Cl3VecNormSpec cl3VecNormSpec cl3-norm-sq-to-rev
+          CommRingOps CommRingLaws RQ RQCommRingSpec rqCommRingSpec
+          RVec3 RVec3Eq DiagForm diagEuclid diagCl21 diagCl12 diagCl03 diagDeg201
+          rvecBilin rvecQuadForm rbladeWeight rbladeWeight-cocycle
+          RMV RMVEq rmvMul rmvMul-assoc rmv-sq RMVQ
+          RClExpr RClStep RClRel RCl3 rcl3Rec RCl3HomSpec RCl3UniversalSpec rcl3Universal
+          rcl3-univ-scal-to-units rcl3-univ-pw-to-ext rcl3-univ-ext-to-pw
+          rclToBlade rbladeToCl RCl3EquivSpec rcl3Equiv rcl3-equiv-retr-to-inj
+          RCl3GradeInvSpec rcl3GradeInvSpec RCl3RevSpec rcl3RevSpec
+          RCl3VecNormSpec rcl3VecNormSpec rcl3-norm-sq-to-rev
+          RatQ ratqCommRingSpec RatDiag ratDiagCl30 ratDiagCl21 ratDiagCl12 ratDiagCl03 ratDiagDeg201
+          mvMulDiag mvVecNormSqDiag Cl3Diag cl3DiagEquiv cl3DiagGradeInvSpec
+          cl3DiagRevSpec cl3DiagVecNormSpec cl3DiagRunMulAgree
+          check-e1-e2 check-e2-e1 check-e12-sq check-e123-sq
+          check-cl21-e3-sq check-cl21-null-lightcone check-cl03-e1-sq check-deg201-e3-sq
         ) do
       assert required in names, "missing expected declaration #{required}"
     end
@@ -59,7 +73,10 @@ defmodule Muro.StdCliffordTest do
     assert {:ok, src} = Muro.emit_file("lib/muro/std/clifford.muro", mod)
 
     # All spec and evidence quotient/proof definitions erase cleanly.
-    for erased <- ~w(cl3Rec clToBlade bladeToCl clGradeInv clRev mvqMul mvqSq clPolarization) do
+    for erased <- ~w(
+          cl3Rec clToBlade bladeToCl clGradeInv clRev mvqMul mvqSq clPolarization
+          rcl3Rec rclToBlade rbladeToCl ratqAdd ratqMul cl3DiagEquiv
+        ) do
       refute src =~ "def #{erased}", "erased symbol #{erased} leaked into Elixir emit"
     end
 
@@ -124,6 +141,39 @@ defmodule Muro.StdCliffordTest do
     prod_gi = apply(mod, :mvMul, [apply(mod, :mvGradeInv, [m1]), apply(mod, :mvGradeInv, [m2])])
     assert apply(mod, :mvEqBool, [gi_prod, prod_gi]) == true
     assert apply(mod, :mvGradeInv, [apply(mod, :mvGradeInv, [m1])]) == m1
+
+    # General rational diagonal signatures: Minkowski Cl(2,1), quaternion Cl(0,3), degenerate Cl(2,0,1).
+    cl30 = apply(mod, :ratDiagCl30, [])
+    cl21 = apply(mod, :ratDiagCl21, [])
+    cl03 = apply(mod, :ratDiagCl03, [])
+    deg201 = apply(mod, :ratDiagDeg201, [])
+
+    e1 = apply(mod, :mvE1, [])
+    e2 = apply(mod, :mvE2, [])
+    e3 = apply(mod, :mvE3, [])
+    one_mv = apply(mod, :mvOne, [])
+    neg_one_mv = apply(mod, :mvNeg, [one_mv])
+    zero_mv = apply(mod, :mvZero, [])
+
+    assert apply(mod, :mvEqBool, [
+             apply(mod, :mvMulDiag, [cl30, m1, m2]),
+             apply(mod, :mvMul, [m1, m2])
+           ]) ==
+             true
+
+    assert apply(mod, :mvEqBool, [apply(mod, :mvMulDiag, [cl21, e3, e3]), neg_one_mv]) == true
+
+    null_vec = {:vec3, {:rat, 1, 0, 0}, {:rat, 0, 0, 0}, {:rat, 1, 0, 0}}
+
+    assert apply(mod, :ratEqBool, [
+             apply(mod, :mvVecNormSqDiag, [cl21, null_vec]),
+             {:rat, 0, 0, 0}
+           ]) == true
+
+    assert apply(mod, :mvEqBool, [apply(mod, :mvMulDiag, [cl03, e1, e1]), neg_one_mv]) == true
+    assert apply(mod, :mvEqBool, [apply(mod, :mvMulDiag, [cl03, e2, e2]), neg_one_mv]) == true
+    assert apply(mod, :mvEqBool, [apply(mod, :mvMulDiag, [cl03, e3, e3]), neg_one_mv]) == true
+    assert apply(mod, :mvEqBool, [apply(mod, :mvMulDiag, [deg201, e3, e3]), zero_mv]) == true
   end
 
   test "examples/clifford.muro checks with zero axioms and evaluates emitted Elixir" do
@@ -244,6 +294,135 @@ defmodule Muro.StdCliffordTest do
     assert msg =~ "bad"
   end
 
+  test "std:clifford-reals.muro checks on disk with zero axioms and exports setoid and quotient instances" do
+    assert {:ok, book} = Muro.Load.file("lib/muro/std/clifford-reals.muro")
+    assert Muro.Check.axiom_lines() == []
+    names = Enum.map(book, & &1.name)
+
+    for required <- ~w(
+          dyadCommRingOps dyadCommRingLaws DyadicCl3 dyadCl3Equiv
+          qdyadCommRingOps qdyadCommRingLaws QDyadCl3 qdyadCl3Equiv
+          realCommRingOps realCommRingLaws RealQ realqCommRingSpec
+          realQToQReal realQToQReal-cls realQToQReal-neg realQToQReal-add realQToQReal-mul-cauchy
+          RealCauchyRingBridgeSpec realCauchyBridge-cls-to-units realCauchyRingBridge
+          realqPathCommRingOps realqPathCommRingLaws RealQCl3 realqCl3Equiv
+          RealVec3 RealDiag RealMV realDiagCl30 realDiagCl21 realDiagCl12 realDiagCl03 realDiagDeg201
+          realMvMul realMvMulDiag realMvGradeInv realMvRev realMvVecNormSq realMvVecNormSqDiag
+          RealVec3Cauchy RealDiagCauchy RealMVCauchy realMvMul-cauchy realMvMul-assoc-eqReal
+          RealMVQ RealCl3 realCl3Rec RealCl3HomSpec RealCl3UniversalSpec realCl3Universal
+          realCl3-univ-scal-to-units realCl3-univ-pw-to-ext realCl3-univ-ext-to-pw
+          realClToBlade realBladeToCl RealCl3EquivSpec realCl3Equiv
+          realCl3RunAddAgree realCl3RunScaleAgree realCl3RunMulAgree
+          RealCl3GradeInvSpec realCl3GradeInvSpec RealCl3RevSpec realCl3RevSpec
+          realClPolarization realClBasis-anticomm realMvqPolarization realMvqBasis-anticomm
+          RealCl3VecNormSpec realCl3VecNormSpec realCl3-norm-sq-to-rev realCl3-norm-eqCauchy-to-eqReal
+          RealCl3Diag realCl3DiagEquiv realCl3DiagGradeInvSpec realCl3DiagRevSpec
+          realCl3DiagVecNormSpec realCl3DiagRunMulAgree
+        ) do
+      assert required in names, "missing expected std:clifford-reals.muro declaration #{required}"
+    end
+  end
+
+  test "examples/clifford_reals.muro checks with zero axioms and evaluates emitted Elixir over computable Cauchy reals" do
+    mod = Module.concat(Muro.CliffordRealsExampleEval, "N#{System.unique_integer([:positive])}")
+    assert {:ok, src} = Muro.emit_file("examples/clifford_reals.muro", mod)
+    assert Muro.Check.axiom_lines() == []
+
+    for erased <- ~w(
+          realCl3Rec realClToBlade realBladeToCl canonReal canonAdd canonMul
+          realQToQReal realCl3RunMulAgree realClPolarization
+        ) do
+      refute src =~ "def #{erased}", "erased symbol #{erased} leaked into Elixir emit"
+    end
+
+    [{^mod, _bin}] = Code.compile_string(src)
+
+    # Certified quotient-tower e1 * e2 = e12 at blade b3.
+    cert_e12 = apply(mod, :runCertifiedRealE12, [])
+    {:dyadic, {:mkInt, cp, cn}, ce} = apply(mod, :realMvApproxBlade, [:b3, cert_e12, 2])
+    assert cp - cn == Bitwise.bsl(1, ce)
+
+    # Exhaustively verify all 64 basis blade products over computable Cauchy reals.
+    blades = [:b0, :b1, :b2, :b3, :b4, :b5, :b6, :b7]
+
+    for a <- blades, b <- blades do
+      prod =
+        apply(mod, :realMvMul, [
+          apply(mod, :realMvBasis, [a]),
+          apply(mod, :realMvBasis, [b])
+        ])
+
+      expected_idx = apply(mod, :bladeXor, [a, b])
+      expected_neg = apply(mod, :bladeNeg, [a, b])
+
+      for k <- blades do
+        {:dyadic, {:mkInt, p, n}, e} = apply(mod, :realMvSeqBlade, [k, prod, 1])
+
+        expected_num =
+          cond do
+            k != expected_idx -> 0
+            expected_neg -> -Bitwise.bsl(1, e)
+            true -> Bitwise.bsl(1, e)
+          end
+
+        assert p - n == expected_num, "real basis mismatch on (#{a} * #{b})[#{k}]"
+      end
+    end
+
+    # Irrational sqrt(2) Euclidean Cl(3,0) vector squaring (sqrt(2) e1 + e2)^2 = 3
+    # and Minkowski Cl(2,1) null lightcone vector (e1 + e2 + sqrt(2) e3)^2 = 0.
+    assert apply(mod, :euclidRootTwoNearThree, []) == :close
+    assert apply(mod, :euclidRootTwoBracket, []) == {:lt, :gt}
+    assert apply(mod, :minkowskiNullNearZero, []) == :close
+    assert apply(mod, :minkowskiNullBracket, []) == {:lt, :gt}
+
+    # Quaternion signature Cl(0,3) over Real: e1^2 = e2^2 = e3^2 = -1.
+    cl03 = apply(mod, :realDiagCl03, [])
+
+    for axis_mv <- [:realMvE1, :realMvE2, :realMvE3] do
+      sq =
+        apply(mod, :realCl3DiagProduct, [cl03, apply(mod, axis_mv, []), apply(mod, axis_mv, [])])
+
+      {:dyadic, {:mkInt, sp, sn}, se} = apply(mod, :realMvSeqBlade, [:b0, sq, 1])
+      assert sp - sn == -Bitwise.bsl(1, se)
+    end
+  end
+
+  test "examples/clifford_reals.muro emits Python" do
+    copy = copy_clifford_reals_example()
+    assert {:ok, _} = Muro.emit_python(copy)
+  end
+
+  test "examples/clifford_reals.muro emits JavaScript" do
+    copy = copy_clifford_reals_example()
+    assert {:ok, _} = Muro.emit_js(copy)
+  end
+
+  test "examples/clifford_reals.muro emits Lean" do
+    copy = copy_clifford_reals_example()
+    assert {:ok, [lean]} = Muro.emit_lean(copy)
+    assert File.regular?(lean)
+  end
+
+  test "examples/clifford_reals.muro emits Haskell" do
+    copy = copy_clifford_reals_example()
+    assert {:ok, [hs]} = Muro.emit_haskell(copy)
+    assert File.regular?(hs)
+  end
+
+  test "wall refusal: RealCl3 cannot leak into run" do
+    dir = tmp()
+    wall = Path.join(dir, "clifford_reals_wall.muro")
+
+    File.write!(wall, """
+    import "std:clifford-reals.muro"
+    def leak : run RealCl3 := realClOne
+    """)
+
+    assert {:error, msg} = Muro.check_file(wall)
+    assert msg =~ "leak"
+  end
+
   defp swap_count(a, b) do
     a2 = Bitwise.band(Bitwise.bsr(a, 2), 1)
     a1 = Bitwise.band(Bitwise.bsr(a, 1), 1)
@@ -256,6 +435,13 @@ defmodule Muro.StdCliffordTest do
     dir = tmp()
     copy = Path.join(dir, "clifford.muro")
     File.cp!("examples/clifford.muro", copy)
+    copy
+  end
+
+  defp copy_clifford_reals_example do
+    dir = tmp()
+    copy = Path.join(dir, "clifford_reals.muro")
+    File.cp!("examples/clifford_reals.muro", copy)
     copy
   end
 

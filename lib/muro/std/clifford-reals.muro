@@ -1,0 +1,3165 @@
+-- clifford-reals.muro: formally proved Clifford algebra instances over the std reals
+-- (std:real-comp.muro), instantiating the generalized commutative-ring Clifford algebra
+-- in std:clifford.muro with zero axioms.
+--
+-- Architecture:
+--   1. Commutative ring instances for both setoids and walled set-quotients of the
+--      std reals:
+--        - (Dyadic, EqDyad) and walled quotient (QDyad, cubical path equality),
+--        - (Real, EqCauchy) agreeing with (Real, EqReal) on all Cauchy reals,
+--        - walled Cauchy real ring quotient RealQ := RQ Real EqCauchy with homomorphic
+--          bridge realQToQReal : RealQ -> QReal into Quot Real EqReal, and
+--        - quotient commutative ring (RealQ, cubical path equality).
+--   2. Concrete run vectors RealVec3, diagonal signatures RealDiag (Euclidean Cl(3,0),
+--      Minkowski Cl(2,1) and Cl(1,2), quaternion Cl(0,3), and degenerate Cl(2,0,1)),
+--      and 8-blade multivectors RealMV over computable Cauchy reals Real.
+--   3. Cauchy-preservation lemmas for all RealVec3 and RealMV run operations, together
+--      with EqReal and EqCauchy bridges to RVec3 Real and RMV Real.
+--   4. Euclidean real Clifford algebra RealCl3 := RCl3 Real EqCauchy realCommRingOps
+--      realEuclidForm, blade quotient RealMVQ := RMVQ Real EqCauchy, eliminator
+--      realCl3Rec and stacked universal property RealCl3UniversalSpec / realCl3Universal,
+--      equivalence RealCl3EquivSpec / realCl3Equiv, transport theorems, sanity specs
+--      (grade involution, reversion, polarization and anticommutation, vector norm),
+--      general real diagonal signatures RealCl3Diag, and quotient-tower run agreement.
+
+import "clifford.muro"
+import "real-comp.muro"
+
+-- ===========================================================================
+-- 1. Commutative Ring Instances for Std Reals Setoids and Walled Quotients
+-- ===========================================================================
+
+-- 1a. Exact dyadic setoid (Dyadic, EqDyad) and its Clifford algebra DyadicCl3.
+def dyadIdEvid : evidence Π (d : Dyadic) → Dyadic :=
+  λ (d : Dyadic) → d
+
+def dyadToRScal : evidence Π (d : Dyadic) → RScal Dyadic :=
+  λ (d : Dyadic) → λ (_ : Unit) → dyadIdEvid d
+
+def dyadCommRingOpsTuple : evidence
+    (Unit → Dyadic) ×
+    ((Unit → Dyadic) ×
+     ((Dyadic → Dyadic → Dyadic) ×
+      ((Dyadic → Dyadic → Dyadic) ×
+       (Dyadic → Dyadic)))) :=
+  ((λ (_ : Unit) → dZero),
+    ((λ (_ : Unit) → dOne),
+      ((λ (a : Dyadic) → λ (b : Dyadic) → dAdd a b),
+        ((λ (a : Dyadic) → λ (b : Dyadic) → dMul a b),
+          (λ (a : Dyadic) → dNeg a)))))
+
+def dyadCommRingOps : evidence CommRingOps Dyadic :=
+  λ (_ : Unit) → dyadCommRingOpsTuple
+
+def dyadCommRingLaws : evidence CommRingLaws Dyadic EqDyad dyadCommRingOps :=
+  λ (_ : Unit) →
+    ((λ (+a : RScal Dyadic) → eqDyad-refl (a tt)),
+      ((λ (+a : RScal Dyadic) → λ (+b : RScal Dyadic) → eqDyad-sym (a tt) (b tt)),
+        ((λ (+a : RScal Dyadic) → λ (+b : RScal Dyadic) → λ (+c : RScal Dyadic) →
+            eqDyad-trans (a tt) (b tt) (c tt)),
+          ((λ (+a : RScal Dyadic) → λ (+b : RScal Dyadic) → dNeg-cong (a tt) (b tt)),
+            ((λ (+a1 : RScal Dyadic) → λ (+a2 : RScal Dyadic) → λ (+b : RScal Dyadic) →
+                dAdd-cong-l (a1 tt) (a2 tt) (b tt)),
+              ((λ (+a : RScal Dyadic) → λ (+b1 : RScal Dyadic) → λ (+b2 : RScal Dyadic) →
+                  dAdd-cong-r (a tt) (b1 tt) (b2 tt)),
+                ((λ (+a1 : RScal Dyadic) → λ (+a2 : RScal Dyadic) → λ (+b : RScal Dyadic) →
+                    dMul-cong-l (a1 tt) (a2 tt) (b tt)),
+                  ((λ (+a : RScal Dyadic) → λ (+b1 : RScal Dyadic) → λ (+b2 : RScal Dyadic) →
+                      dMul-cong-r (a tt) (b1 tt) (b2 tt)),
+                    ((λ (+a : RScal Dyadic) → λ (+b : RScal Dyadic) → λ (+c : RScal Dyadic) →
+                        dAdd-assoc (a tt) (b tt) (c tt)),
+                      ((λ (+a : RScal Dyadic) → λ (+b : RScal Dyadic) → dAdd-comm (a tt) (b tt)),
+                        ((λ (+a : RScal Dyadic) → dAdd-zero-l (a tt)),
+                          ((λ (+a : RScal Dyadic) → dAdd-neg-l (a tt)),
+                            ((λ (+a : RScal Dyadic) → λ (+b : RScal Dyadic) → λ (+c : RScal Dyadic) →
+                                dMul-assoc (a tt) (b tt) (c tt)),
+                              ((λ (+a : RScal Dyadic) → λ (+b : RScal Dyadic) → dMul-comm (a tt) (b tt)),
+                                ((λ (+a : RScal Dyadic) → dMul-one-l (a tt)),
+                                  (λ (+a : RScal Dyadic) → λ (+b : RScal Dyadic) → λ (+c : RScal Dyadic) →
+                                    dMul-dist-l (a tt) (b tt) (c tt)))))))))))))))))
+
+def dyadEuclidForm : evidence DiagForm Dyadic :=
+  diagEuclid Dyadic dyadCommRingOps
+
+def DyadicCl3 : spec Type :=
+  RCl3 Dyadic EqDyad dyadCommRingOps dyadEuclidForm
+
+def dyadCl3Equiv : evidence RCl3EquivSpec Dyadic EqDyad dyadCommRingOps dyadCommRingLaws dyadEuclidForm :=
+  rcl3Equiv Dyadic EqDyad dyadCommRingOps dyadCommRingLaws dyadEuclidForm
+
+-- 1b. Walled dyadic quotient ring (QDyad, cubical path equality) and QDyadCl3.
+def QDyadPathEq : spec Π (x : QDyad) → Π (y : QDyad) → Type :=
+  λ (x : QDyad) → λ (y : QDyad) → {x ≡ y : (_ : I) → QDyad}
+
+def qdyadCommRingOpsTuple : evidence
+    (Unit → QDyad) ×
+    ((Unit → QDyad) ×
+     ((QDyad → QDyad → QDyad) ×
+      ((QDyad → QDyad → QDyad) ×
+       (QDyad → QDyad)))) :=
+  ((λ (_ : Unit) → qdZero),
+    ((λ (_ : Unit) → qdOne),
+      ((λ (a : QDyad) → λ (b : QDyad) → qdAdd a b),
+        ((λ (a : QDyad) → λ (b : QDyad) → qdMul a b),
+          (λ (a : QDyad) → qdNeg a)))))
+
+def qdyadCommRingOps : evidence CommRingOps QDyad :=
+  λ (_ : Unit) → qdyadCommRingOpsTuple
+
+def qdyadCommRingLaws : evidence CommRingLaws QDyad QDyadPathEq qdyadCommRingOps :=
+  λ (_ : Unit) →
+    ((λ (+a : RScal QDyad) → reflP QDyad (a tt)),
+      ((λ (+a : RScal QDyad) → λ (+b : RScal QDyad) → symP QDyad (a tt) (b tt)),
+        ((λ (+a : RScal QDyad) → λ (+b : RScal QDyad) → λ (+c : RScal QDyad) →
+            transP QDyad (a tt) (b tt) (c tt)),
+          ((λ (+a : RScal QDyad) → λ (+b : RScal QDyad) → congP QDyad QDyad qdNeg (a tt) (b tt)),
+            ((λ (+a1 : RScal QDyad) → λ (+a2 : RScal QDyad) → λ (+b : RScal QDyad) →
+                congP QDyad QDyad (λ (u : QDyad) → qdAdd u (b tt)) (a1 tt) (a2 tt)),
+              ((λ (+a : RScal QDyad) → λ (+b1 : RScal QDyad) → λ (+b2 : RScal QDyad) →
+                  congP QDyad QDyad (qdAdd (a tt)) (b1 tt) (b2 tt)),
+                ((λ (+a1 : RScal QDyad) → λ (+a2 : RScal QDyad) → λ (+b : RScal QDyad) →
+                    congP QDyad QDyad (λ (u : QDyad) → qdMul u (b tt)) (a1 tt) (a2 tt)),
+                  ((λ (+a : RScal QDyad) → λ (+b1 : RScal QDyad) → λ (+b2 : RScal QDyad) →
+                      congP QDyad QDyad (qdMul (a tt)) (b1 tt) (b2 tt)),
+                    ((λ (+a : RScal QDyad) → λ (+b : RScal QDyad) → λ (+c : RScal QDyad) →
+                        qdAdd-assoc (a tt) (b tt) (c tt)),
+                      ((λ (+a : RScal QDyad) → λ (+b : RScal QDyad) → qdAdd-comm (a tt) (b tt)),
+                        ((λ (+a : RScal QDyad) → qdAdd-zero-l (a tt)),
+                          ((λ (+a : RScal QDyad) → qdAdd-neg-l (a tt)),
+                            ((λ (+a : RScal QDyad) → λ (+b : RScal QDyad) → λ (+c : RScal QDyad) →
+                                qdMul-assoc (a tt) (b tt) (c tt)),
+                              ((λ (+a : RScal QDyad) → λ (+b : RScal QDyad) → qdMul-comm (a tt) (b tt)),
+                                ((λ (+a : RScal QDyad) → qdMul-one-l (a tt)),
+                                  (λ (+a : RScal QDyad) → λ (+b : RScal QDyad) → λ (+c : RScal QDyad) →
+                                    qdMul-dist-l (a tt) (b tt) (c tt)))))))))))))))))
+
+def qdyadEuclidForm : evidence DiagForm QDyad :=
+  diagEuclid QDyad qdyadCommRingOps
+
+def QDyadCl3 : spec Type :=
+  RCl3 QDyad QDyadPathEq qdyadCommRingOps qdyadEuclidForm
+
+def qdyadCl3Equiv : evidence RCl3EquivSpec QDyad QDyadPathEq qdyadCommRingOps qdyadCommRingLaws qdyadEuclidForm :=
+  rcl3Equiv QDyad QDyadPathEq qdyadCommRingOps qdyadCommRingLaws qdyadEuclidForm
+
+-- 1c. Computable Cauchy real commutative ring setoid (Real, EqCauchy) agreeing
+--     with (Real, EqReal) on all Cauchy reals.
+def realIdEvid : evidence Π (r : Real) → Real :=
+  λ (r : Real) → r
+
+def realToRScal : evidence Π (r : Real) → RScal Real :=
+  λ (r : Real) → λ (_ : Unit) → realIdEvid r
+
+def realCommRingOpsTuple : evidence
+    (Unit → Real) ×
+    ((Unit → Real) ×
+     ((Real → Real → Real) ×
+      ((Real → Real → Real) ×
+       (Real → Real)))) :=
+  ((λ (_ : Unit) → zeroR),
+    ((λ (_ : Unit) → oneR),
+      ((λ (a : Real) → λ (b : Real) → canonAdd a b),
+        ((λ (a : Real) → λ (b : Real) → canonMul a b),
+          (λ (a : Real) → canonNeg a)))))
+
+def realCommRingOps : evidence CommRingOps Real :=
+  λ (_ : Unit) → realCommRingOpsTuple
+
+def realCommRingLaws : evidence CommRingLaws Real EqCauchy realCommRingOps :=
+  λ (_ : Unit) →
+    ((λ (+a : RScal Real) → eqCauchy-refl (a tt)),
+      ((λ (+a : RScal Real) → λ (+b : RScal Real) → eqCauchy-sym (a tt) (b tt)),
+        ((λ (+a : RScal Real) → λ (+b : RScal Real) → λ (+c : RScal Real) →
+            eqCauchy-trans (a tt) (b tt) (c tt)),
+          ((λ (+a : RScal Real) → λ (+b : RScal Real) → canonNeg-cong (a tt) (b tt)),
+            ((λ (+a1 : RScal Real) → λ (+a2 : RScal Real) → λ (+b : RScal Real) →
+                canonAdd-cong-l (a1 tt) (a2 tt) (b tt)),
+              ((λ (+a : RScal Real) → λ (+b1 : RScal Real) → λ (+b2 : RScal Real) →
+                  canonAdd-cong-r (a tt) (b1 tt) (b2 tt)),
+                ((λ (+a1 : RScal Real) → λ (+a2 : RScal Real) → λ (+b : RScal Real) →
+                    canonMul-cong-l (a1 tt) (a2 tt) (b tt)),
+                  ((λ (+a : RScal Real) → λ (+b1 : RScal Real) → λ (+b2 : RScal Real) →
+                      canonMul-cong-r (a tt) (b1 tt) (b2 tt)),
+                    ((λ (+a : RScal Real) → λ (+b : RScal Real) → λ (+c : RScal Real) →
+                        canonAdd-assoc (a tt) (b tt) (c tt)),
+                      ((λ (+a : RScal Real) → λ (+b : RScal Real) → canonAdd-comm (a tt) (b tt)),
+                        ((λ (+a : RScal Real) → canonAdd-zero-l (a tt)),
+                          ((λ (+a : RScal Real) → canonAdd-neg-l (a tt)),
+                            ((λ (+a : RScal Real) → λ (+b : RScal Real) → λ (+c : RScal Real) →
+                                canonMul-assoc (a tt) (b tt) (c tt)),
+                              ((λ (+a : RScal Real) → λ (+b : RScal Real) → canonMul-comm (a tt) (b tt)),
+                                ((λ (+a : RScal Real) → canonMul-one-l (a tt)),
+                                  (λ (+a : RScal Real) → λ (+b : RScal Real) → λ (+c : RScal Real) →
+                                    canonMul-dist-l (a tt) (b tt) (c tt)))))))))))))))))
+
+-- 1d. Walled Cauchy real quotient ring RealQ := RQ Real EqCauchy and its
+--     homomorphic bridge realQToQReal : RealQ -> QReal into Quot Real EqReal.
+def RealQ : spec Type :=
+  RQ Real EqCauchy
+
+def realToQ : evidence Π (r : Real) → RealQ :=
+  λ (r : Real) → rqOfScal Real EqCauchy (realToRScal r)
+
+def realqZero : evidence RealQ := rqZero Real EqCauchy realCommRingOps
+def realqOne : evidence RealQ := rqOne Real EqCauchy realCommRingOps
+def realqNeg : evidence Π (x : RealQ) → RealQ := rqNeg Real EqCauchy realCommRingOps realCommRingLaws
+def realqAdd : evidence Π (x : RealQ) → Π (y : RealQ) → RealQ := rqAdd Real EqCauchy realCommRingOps realCommRingLaws
+def realqMul : evidence Π (x : RealQ) → Π (y : RealQ) → RealQ := rqMul Real EqCauchy realCommRingOps realCommRingLaws
+
+def realqCommRingSpec : evidence RQCommRingSpec Real EqCauchy realCommRingOps realCommRingLaws :=
+  rqCommRingSpec Real EqCauchy realCommRingOps realCommRingLaws
+
+def realQToQReal : evidence Π (x : RealQ) → QReal :=
+  rqRec Real EqCauchy QReal (quotIsSet Real EqReal)
+    (λ (+a : RScal Real) → qcls (canonReal (a tt)))
+    (λ (+a : RScal Real) → λ (+b : RScal Real) → λ (h : EqCauchy (a tt) (b tt)) →
+      qrEq (canonReal (a tt)) (canonReal (b tt)) h)
+
+def realQToQReal-cls : evidence
+    Π (+x : Real) → Π (+cx : Cauchy x) →
+    {realQToQReal (realToQ x) ≡ qcls x : (_ : I) → QReal} :=
+  λ (+x : Real) → λ (+cx : Cauchy x) →
+    qrEq (canonReal x) x (canonReal-id-eqReal x cx)
+
+def realQToQReal-zero : evidence {realQToQReal realqZero ≡ qrZero : (_ : I) → QReal} :=
+  realQToQReal-cls zeroR (ofDyadic-cauchy dZero)
+
+def realQToQReal-one : evidence {realQToQReal realqOne ≡ qrOne : (_ : I) → QReal} :=
+  realQToQReal-cls oneR (ofDyadic-cauchy dOne)
+
+def realQToQReal-neg : evidence
+    Π (u : RealQ) → {realQToQReal (realqNeg u) ≡ qrNeg (realQToQReal u) : (_ : I) → QReal} :=
+  rqIndPath Real EqCauchy QReal (quotPathIsProp Real EqReal)
+    (λ (z : RealQ) → realQToQReal (realqNeg z))
+    (λ (z : RealQ) → qrNeg (realQToQReal z))
+    (λ (+a : RScal Real) →
+      match (a tt) motive (λ (w : Real) →
+        {qcls (canonReal (canonNeg w)) ≡ qcls (negAffine (canonReal w)) : (_ : I) → QReal})
+        | mk sx mx =>
+            qrEq (canonReal (canonNeg (mk sx mx))) (canonNeg (mk sx mx))
+              (canonReal-id-eqReal (canonNeg (mk sx mx)) (canonNeg-cauchy (mk sx mx))))
+
+def realQToQReal-add : evidence
+    Π (u : RealQ) → Π (v : RealQ) →
+    {realQToQReal (realqAdd u v) ≡ qrAdd (realQToQReal u) (realQToQReal v) : (_ : I) → QReal} :=
+  rqIndPath2 Real EqCauchy QReal (quotPathIsProp Real EqReal)
+    (λ (z1 : RealQ) → λ (z2 : RealQ) → realQToQReal (realqAdd z1 z2))
+    (λ (z1 : RealQ) → λ (z2 : RealQ) → qrAdd (realQToQReal z1) (realQToQReal z2))
+    (λ (+a : RScal Real) → λ (+b : RScal Real) →
+      transP QReal
+        (qcls (canonReal (canonAdd (a tt) (b tt))))
+        (qcls (canonAdd (a tt) (b tt)))
+        (qrAdd (qcls (canonReal (a tt))) (qcls (canonReal (b tt))))
+        (qrEq (canonReal (canonAdd (a tt) (b tt))) (canonAdd (a tt) (b tt))
+          (canonReal-id-eqReal (canonAdd (a tt) (b tt)) (canonAdd-cauchy (a tt) (b tt))))
+        (symP QReal
+          (qrAdd (qcls (canonReal (a tt))) (qcls (canonReal (b tt))))
+          (qcls (canonAdd (a tt) (b tt)))
+          (qrAdd-agree (canonReal (a tt)) (canonReal (b tt))
+            (canonReal-cauchy (a tt)) (canonReal-cauchy (b tt)))))
+
+def realQToQReal-mul-cauchy : evidence
+    Π (+x : Real) → Π (+y : Real) → Π (+cx : Cauchy x) → Π (+cy : Cauchy y) →
+    {realQToQReal (realqMul (realToQ x) (realToQ y)) ≡ qcls (mul x y) : (_ : I) → QReal} :=
+  λ (+x : Real) → λ (+y : Real) → λ (+cx : Cauchy x) → λ (+cy : Cauchy y) →
+    transP QReal
+      (qcls (canonReal (canonMul x y)))
+      (qcls (canonMul x y))
+      (qcls (mul x y))
+      (qrEq (canonReal (canonMul x y)) (canonMul x y)
+        (canonReal-id-eqReal (canonMul x y) (canonMul-cauchy x y)))
+      (qrEq (canonMul x y) (mul x y)
+        (canonMul-agree x y cx cy))
+
+def RealCauchyRingBridgeSpec : spec Type :=
+  (Π (+x : Real) → Π (+cx : Cauchy x) → {realQToQReal (realToQ x) ≡ qcls x : (_ : I) → QReal}) ×
+  (({realQToQReal realqZero ≡ qrZero : (_ : I) → QReal}) ×
+    (({realQToQReal realqOne ≡ qrOne : (_ : I) → QReal}) ×
+      ((Π (u : RealQ) → {realQToQReal (realqNeg u) ≡ qrNeg (realQToQReal u) : (_ : I) → QReal}) ×
+        ((Π (u : RealQ) → Π (v : RealQ) →
+            {realQToQReal (realqAdd u v) ≡ qrAdd (realQToQReal u) (realQToQReal v) : (_ : I) → QReal}) ×
+          (Π (+x : Real) → Π (+y : Real) → Π (+cx : Cauchy x) → Π (+cy : Cauchy y) →
+            {realQToQReal (realqMul (realToQ x) (realToQ y)) ≡ qcls (mul x y) : (_ : I) → QReal})))))
+
+def realCauchyBridge-cls-to-units : evidence
+    Π (+hcls : Π (+x : Real) → Π (+cx : Cauchy x) → {realQToQReal (realToQ x) ≡ qcls x : (_ : I) → QReal}) →
+    {realQToQReal realqZero ≡ qrZero : (_ : I) → QReal} ×
+    {realQToQReal realqOne ≡ qrOne : (_ : I) → QReal} :=
+  λ (+hcls : Π (+x : Real) → Π (+cx : Cauchy x) → {realQToQReal (realToQ x) ≡ qcls x : (_ : I) → QReal}) →
+    (hcls zeroR (ofDyadic-cauchy dZero), hcls oneR (ofDyadic-cauchy dOne))
+
+def realCauchyRingBridge : evidence RealCauchyRingBridgeSpec :=
+  (realQToQReal-cls,
+    (realQToQReal-zero,
+      (realQToQReal-one,
+        (realQToQReal-neg,
+          (realQToQReal-add, realQToQReal-mul-cauchy)))))
+
+-- 1e. Quotient commutative ring (RealQ, cubical path equality) and RealQCl3.
+def RealQPathEq : spec Π (x : RealQ) → Π (y : RealQ) → Type :=
+  λ (x : RealQ) → λ (y : RealQ) → {x ≡ y : (_ : I) → RealQ}
+
+def realqPathCommRingOpsTuple : evidence
+    (Unit → RealQ) ×
+    ((Unit → RealQ) ×
+     ((RealQ → RealQ → RealQ) ×
+      ((RealQ → RealQ → RealQ) ×
+       (RealQ → RealQ)))) :=
+  ((λ (_ : Unit) → realqZero),
+    ((λ (_ : Unit) → realqOne),
+      ((λ (a : RealQ) → λ (b : RealQ) → realqAdd a b),
+        ((λ (a : RealQ) → λ (b : RealQ) → realqMul a b),
+          (λ (a : RealQ) → realqNeg a)))))
+
+def realqPathCommRingOps : evidence CommRingOps RealQ :=
+  λ (_ : Unit) → realqPathCommRingOpsTuple
+
+def realqPathCommRingLaws : evidence CommRingLaws RealQ RealQPathEq realqPathCommRingOps :=
+  λ (_ : Unit) →
+    ((λ (+a : RScal RealQ) → reflP RealQ (a tt)),
+      ((λ (+a : RScal RealQ) → λ (+b : RScal RealQ) → symP RealQ (a tt) (b tt)),
+        ((λ (+a : RScal RealQ) → λ (+b : RScal RealQ) → λ (+c : RScal RealQ) →
+            transP RealQ (a tt) (b tt) (c tt)),
+          ((λ (+a : RScal RealQ) → λ (+b : RScal RealQ) → congP RealQ RealQ realqNeg (a tt) (b tt)),
+            ((λ (+a1 : RScal RealQ) → λ (+a2 : RScal RealQ) → λ (+b : RScal RealQ) →
+                congP RealQ RealQ (λ (u : RealQ) → realqAdd u (b tt)) (a1 tt) (a2 tt)),
+              ((λ (+a : RScal RealQ) → λ (+b1 : RScal RealQ) → λ (+b2 : RScal RealQ) →
+                  congP RealQ RealQ (realqAdd (a tt)) (b1 tt) (b2 tt)),
+                ((λ (+a1 : RScal RealQ) → λ (+a2 : RScal RealQ) → λ (+b : RScal RealQ) →
+                    congP RealQ RealQ (λ (u : RealQ) → realqMul u (b tt)) (a1 tt) (a2 tt)),
+                  ((λ (+a : RScal RealQ) → λ (+b1 : RScal RealQ) → λ (+b2 : RScal RealQ) →
+                      congP RealQ RealQ (realqMul (a tt)) (b1 tt) (b2 tt)),
+                    ((λ (+a : RScal RealQ) → λ (+b : RScal RealQ) → λ (+c : RScal RealQ) →
+                        rqAdd-assoc Real EqCauchy realCommRingOps realCommRingLaws (a tt) (b tt) (c tt)),
+                      ((λ (+a : RScal RealQ) → λ (+b : RScal RealQ) →
+                          rqAdd-comm Real EqCauchy realCommRingOps realCommRingLaws (a tt) (b tt)),
+                        ((λ (+a : RScal RealQ) →
+                            rqAdd-zero-l Real EqCauchy realCommRingOps realCommRingLaws (a tt)),
+                          ((λ (+a : RScal RealQ) →
+                              rqAdd-neg-l Real EqCauchy realCommRingOps realCommRingLaws (a tt)),
+                            ((λ (+a : RScal RealQ) → λ (+b : RScal RealQ) → λ (+c : RScal RealQ) →
+                                rqMul-assoc Real EqCauchy realCommRingOps realCommRingLaws (a tt) (b tt) (c tt)),
+                              ((λ (+a : RScal RealQ) → λ (+b : RScal RealQ) →
+                                  rqMul-comm Real EqCauchy realCommRingOps realCommRingLaws (a tt) (b tt)),
+                                ((λ (+a : RScal RealQ) →
+                                    rqMul-one-l Real EqCauchy realCommRingOps realCommRingLaws (a tt)),
+                                  (λ (+a : RScal RealQ) → λ (+b : RScal RealQ) → λ (+c : RScal RealQ) →
+                                    rqMul-dist-l Real EqCauchy realCommRingOps realCommRingLaws (a tt) (b tt) (c tt)))))))))))))))))
+
+def realqEuclidForm : evidence DiagForm RealQ :=
+  diagEuclid RealQ realqPathCommRingOps
+
+def RealQCl3 : spec Type :=
+  RCl3 RealQ RealQPathEq realqPathCommRingOps realqEuclidForm
+
+def realqCl3Equiv : evidence RCl3EquivSpec RealQ RealQPathEq realqPathCommRingOps realqPathCommRingLaws realqEuclidForm :=
+  rcl3Equiv RealQ RealQPathEq realqPathCommRingOps realqPathCommRingLaws realqEuclidForm
+
+def realqCl3GradeInvSpec : evidence RCl3GradeInvSpec RealQ RealQPathEq realqPathCommRingOps realqPathCommRingLaws realqEuclidForm :=
+  rcl3GradeInvSpec RealQ RealQPathEq realqPathCommRingOps realqPathCommRingLaws realqEuclidForm
+
+def realqCl3RevSpec : evidence RCl3RevSpec RealQ RealQPathEq realqPathCommRingOps realqPathCommRingLaws realqEuclidForm :=
+  rcl3RevSpec RealQ RealQPathEq realqPathCommRingOps realqPathCommRingLaws realqEuclidForm
+
+def realqCl3VecNormSpec : evidence RCl3VecNormSpec RealQ RealQPathEq realqPathCommRingOps realqPathCommRingLaws realqEuclidForm :=
+  rcl3VecNormSpec RealQ RealQPathEq realqPathCommRingOps realqPathCommRingLaws realqEuclidForm
+
+
+-- ===========================================================================
+-- 2. Concrete Run Vectors RealVec3, Signatures RealDiag, and 8-Blade
+--    Multivectors RealMV Over Computable Cauchy Reals
+-- ===========================================================================
+
+data RealVec3 : Type where
+  realVec3 : Π (+x : Real) → Π (+y : Real) → Π (+z : Real) → RealVec3
+
+def realVecZero : run RealVec3 :=
+  realVec3 zeroR zeroR zeroR
+
+def realVecE1 : run RealVec3 :=
+  realVec3 oneR zeroR zeroR
+
+def realVecE2 : run RealVec3 :=
+  realVec3 zeroR oneR zeroR
+
+def realVecE3 : run RealVec3 :=
+  realVec3 zeroR zeroR oneR
+
+def realVecAxis : run Π (ax : Axis) → RealVec3 :=
+  λ (ax : Axis) →
+    match ax motive (λ _ → RealVec3)
+      | ax1 => realVecE1
+      | ax2 => realVecE2
+      | ax3 => realVecE3
+
+def realVecCoord : run Π (ax : Axis) → Π (+v : RealVec3) → Real :=
+  λ (ax : Axis) → λ (+v : RealVec3) →
+    match v motive (λ _ → Real)
+      | realVec3 x y z =>
+          (match ax motive (λ _ → Real)
+            | ax1 => x
+            | ax2 => y
+            | ax3 => z)
+
+def realVecAdd : run Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3 :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+    match u motive (λ _ → RealVec3)
+      | realVec3 x1 y1 z1 =>
+          (match v motive (λ _ → RealVec3)
+            | realVec3 x2 y2 z2 =>
+                realVec3 (add x1 x2) (add y1 y2) (add z1 z2))
+
+def realVecNeg : run Π (+v : RealVec3) → RealVec3 :=
+  λ (+v : RealVec3) →
+    match v motive (λ _ → RealVec3)
+      | realVec3 x y z => realVec3 (neg x) (neg y) (neg z)
+
+def realVecSub : run Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3 :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+    realVecAdd u (realVecNeg v)
+
+def realVecScale : run Π (+r : Real) → Π (+v : RealVec3) → RealVec3 :=
+  λ (+r : Real) → λ (+v : RealVec3) →
+    match v motive (λ _ → RealVec3)
+      | realVec3 x y z => realVec3 (mul r x) (mul r y) (mul r z)
+
+def realVecDot : run Π (+u : RealVec3) → Π (+v : RealVec3) → Real :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+    match u motive (λ _ → Real)
+      | realVec3 x1 y1 z1 =>
+          (match v motive (λ _ → Real)
+            | realVec3 x2 y2 z2 =>
+                add (add (mul x1 x2) (mul y1 y2)) (mul z1 z2))
+
+def realVecQuadForm : run Π (+v : RealVec3) → Real :=
+  λ (+v : RealVec3) → realVecDot v v
+
+-- General diagonal real quadratic form Q_d(x, y, z) = q1*x^2 + q2*y^2 + q3*z^2.
+data RealDiag : Type where
+  realDiag : Π (+q1 : Real) → Π (+q2 : Real) → Π (+q3 : Real) → RealDiag
+
+def realDiagCl30 : run RealDiag :=
+  realDiag oneR oneR oneR
+
+def realDiagCl21 : run RealDiag :=
+  realDiag oneR oneR (neg oneR)
+
+def realDiagCl12 : run RealDiag :=
+  realDiag oneR (neg oneR) (neg oneR)
+
+def realDiagCl03 : run RealDiag :=
+  realDiag (neg oneR) (neg oneR) (neg oneR)
+
+def realDiagDeg201 : run RealDiag :=
+  realDiag oneR oneR zeroR
+
+def realVecBilinDiag : run Π (+d : RealDiag) → Π (+u : RealVec3) → Π (+v : RealVec3) → Real :=
+  λ (+d : RealDiag) → λ (+u : RealVec3) → λ (+v : RealVec3) →
+    match d motive (λ _ → Real)
+      | realDiag q1 q2 q3 =>
+          (match u motive (λ _ → Real)
+            | realVec3 x1 y1 z1 =>
+                (match v motive (λ _ → Real)
+                  | realVec3 x2 y2 z2 =>
+                      add (add (mul q1 (mul x1 x2)) (mul q2 (mul y1 y2)))
+                          (mul q3 (mul z1 z2))))
+
+def realVecQuadFormDiag : run Π (+d : RealDiag) → Π (+v : RealVec3) → Real :=
+  λ (+d : RealDiag) → λ (+v : RealVec3) →
+    realVecBilinDiag d v v
+
+-- Concrete 8-component blade multivectors over Real.
+data RealMV : Type where
+  realMv : Π (+c0 : Real) → Π (+c1 : Real) → Π (+c2 : Real) → Π (+c3 : Real) →
+           Π (+c4 : Real) → Π (+c5 : Real) → Π (+c6 : Real) → Π (+c7 : Real) →
+           RealMV
+
+def realSigned : run Π (s : Bool) → Π (+x : Real) → Real :=
+  λ (s : Bool) → λ (+x : Real) →
+    match s motive (λ _ → Real)
+      | true => neg x
+      | false => x
+
+def realSum8 : run
+    Π (+x0 : Real) → Π (+x1 : Real) → Π (+x2 : Real) → Π (+x3 : Real) →
+    Π (+x4 : Real) → Π (+x5 : Real) → Π (+x6 : Real) → Π (+x7 : Real) → Real :=
+  λ (+x0 : Real) → λ (+x1 : Real) → λ (+x2 : Real) → λ (+x3 : Real) →
+  λ (+x4 : Real) → λ (+x5 : Real) → λ (+x6 : Real) → λ (+x7 : Real) →
+    add (add (add x0 x1) (add x2 x3))
+        (add (add x4 x5) (add x6 x7))
+
+def realAxisFactor : run Π (+q : Real) → Π (ba : Bool) → Π (bb : Bool) → Real :=
+  λ (+q : Real) → λ (ba : Bool) → λ (bb : Bool) →
+    match (and ba bb) motive (λ _ → Real)
+      | true => q
+      | false => oneR
+
+def realBladeWeight : run Π (+d : RealDiag) → Π (+a : Blade) → Π (+b : Blade) → Real :=
+  λ (+d : RealDiag) → λ (+a : Blade) → λ (+b : Blade) →
+    match d motive (λ _ → Real)
+      | realDiag q1 q2 q3 =>
+          mul (mul (realAxisFactor q1 (bladeBit0 a) (bladeBit0 b))
+                   (realAxisFactor q2 (bladeBit1 a) (bladeBit1 b)))
+              (realAxisFactor q3 (bladeBit2 a) (bladeBit2 b))
+
+def realMvZero : run RealMV :=
+  realMv zeroR zeroR zeroR zeroR zeroR zeroR zeroR zeroR
+
+def realMvOne : run RealMV :=
+  realMv oneR zeroR zeroR zeroR zeroR zeroR zeroR zeroR
+
+def realMvE1 : run RealMV :=
+  realMv zeroR oneR zeroR zeroR zeroR zeroR zeroR zeroR
+
+def realMvE2 : run RealMV :=
+  realMv zeroR zeroR oneR zeroR zeroR zeroR zeroR zeroR
+
+def realMvE12 : run RealMV :=
+  realMv zeroR zeroR zeroR oneR zeroR zeroR zeroR zeroR
+
+def realMvE3 : run RealMV :=
+  realMv zeroR zeroR zeroR zeroR oneR zeroR zeroR zeroR
+
+def realMvE13 : run RealMV :=
+  realMv zeroR zeroR zeroR zeroR zeroR oneR zeroR zeroR
+
+def realMvE23 : run RealMV :=
+  realMv zeroR zeroR zeroR zeroR zeroR zeroR oneR zeroR
+
+def realMvE123 : run RealMV :=
+  realMv zeroR zeroR zeroR zeroR zeroR zeroR zeroR oneR
+
+def realMvBasis : run Π (b : Blade) → RealMV :=
+  λ (b : Blade) →
+    match b motive (λ _ → RealMV)
+      | b0 => realMvOne
+      | b1 => realMvE1
+      | b2 => realMvE2
+      | b3 => realMvE12
+      | b4 => realMvE3
+      | b5 => realMvE13
+      | b6 => realMvE23
+      | b7 => realMvE123
+
+def realMvAxis : run Π (ax : Axis) → RealMV :=
+  λ (ax : Axis) →
+    match ax motive (λ _ → RealMV)
+      | ax1 => realMvE1
+      | ax2 => realMvE2
+      | ax3 => realMvE3
+
+def realMvGet : run Π (b : Blade) → Π (+m : RealMV) → Real :=
+  λ (b : Blade) → λ (+m : RealMV) →
+    match m motive (λ _ → Real)
+      | realMv c0 c1 c2 c3 c4 c5 c6 c7 =>
+          (match b motive (λ _ → Real)
+            | b0 => c0
+            | b1 => c1
+            | b2 => c2
+            | b3 => c3
+            | b4 => c4
+            | b5 => c5
+            | b6 => c6
+            | b7 => c7)
+
+def realMvApproxBlade : run Π (b : Blade) → Π (+m : RealMV) → Π (+k : Nat) → Dyadic :=
+  λ (b : Blade) → λ (+m : RealMV) → λ (+k : Nat) →
+    approxAt (realMvGet b m) k
+
+def realMvSeqBlade : run Π (b : Blade) → Π (+m : RealMV) → Π (+n : Nat) → Dyadic :=
+  λ (b : Blade) → λ (+m : RealMV) → λ (+n : Nat) →
+    seqOf (realMvGet b m) n
+
+def realMvFromScalar : run Π (+r : Real) → RealMV :=
+  λ (+r : Real) →
+    realMv r zeroR zeroR zeroR zeroR zeroR zeroR zeroR
+
+def realMvScalarPart : run Π (+m : RealMV) → Real :=
+  λ (+m : RealMV) → realMvGet b0 m
+
+def realMvEmbedVec : run Π (+v : RealVec3) → RealMV :=
+  λ (+v : RealVec3) →
+    match v motive (λ _ → RealMV)
+      | realVec3 x y z =>
+          realMv zeroR x y zeroR z zeroR zeroR zeroR
+
+def realMvVectorPart : run Π (+m : RealMV) → RealVec3 :=
+  λ (+m : RealMV) →
+    match m motive (λ _ → RealVec3)
+      | realMv _ c1 c2 _ c4 _ _ _ => realVec3 c1 c2 c4
+
+def realMvAdd : run Π (+a : RealMV) → Π (+b : RealMV) → RealMV :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+    match a motive (λ _ → RealMV)
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          (match b motive (λ _ → RealMV)
+            | realMv c0 c1 c2 c3 c4 c5 c6 c7 =>
+                realMv (add a0 c0) (add a1 c1) (add a2 c2) (add a3 c3)
+                       (add a4 c4) (add a5 c5) (add a6 c6) (add a7 c7))
+
+def realMvNeg : run Π (+a : RealMV) → RealMV :=
+  λ (+a : RealMV) →
+    match a motive (λ _ → RealMV)
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          realMv (neg a0) (neg a1) (neg a2) (neg a3)
+                 (neg a4) (neg a5) (neg a6) (neg a7)
+
+def realMvSub : run Π (+a : RealMV) → Π (+b : RealMV) → RealMV :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+    realMvAdd a (realMvNeg b)
+
+def realMvScale : run Π (+s : Real) → Π (+a : RealMV) → RealMV :=
+  λ (+s : Real) → λ (+a : RealMV) →
+    match a motive (λ _ → RealMV)
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          realMv (mul s a0) (mul s a1) (mul s a2) (mul s a3)
+                 (mul s a4) (mul s a5) (mul s a6) (mul s a7)
+
+def realMvSigned : run Π (s : Bool) → Π (+a : RealMV) → RealMV :=
+  λ (s : Bool) → λ (+a : RealMV) →
+    match s motive (λ _ → RealMV)
+      | true => realMvNeg a
+      | false => a
+
+def realMvSignedBasis : run Π (s : Bool) → Π (b : Blade) → RealMV :=
+  λ (s : Bool) → λ (b : Blade) →
+    realMvSigned s (realMvBasis b)
+
+def realMvGradeInv : run Π (+a : RealMV) → RealMV :=
+  λ (+a : RealMV) →
+    match a motive (λ _ → RealMV)
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          realMv a0 (neg a1) (neg a2) a3 (neg a4) a5 a6 (neg a7)
+
+def realMvRev : run Π (+a : RealMV) → RealMV :=
+  λ (+a : RealMV) →
+    match a motive (λ _ → RealMV)
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          realMv a0 a1 a2 (neg a3) a4 (neg a5) (neg a6) (neg a7)
+
+def realMvTerm : run
+    Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+i : Blade) → Π (+k : Blade) → Real :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+i : Blade) → λ (+k : Blade) →
+    realSigned (bladeNeg i (bladeXor i k))
+      (mul (realBladeWeight d i (bladeXor i k))
+           (mul (realMvGet i a) (realMvGet (bladeXor i k) b)))
+
+def realMvDiagComp : run
+    Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) → Π (+k : Blade) → Real :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) → λ (+k : Blade) →
+    realSum8
+      (realMvTerm d a b b0 k)
+      (realMvTerm d a b b1 k)
+      (realMvTerm d a b b2 k)
+      (realMvTerm d a b b3 k)
+      (realMvTerm d a b b4 k)
+      (realMvTerm d a b b5 k)
+      (realMvTerm d a b b6 k)
+      (realMvTerm d a b b7 k)
+
+def realMvMulDiag : run Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) → RealMV :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) →
+    realMv
+      (realMvDiagComp d a b b0)
+      (realMvDiagComp d a b b1)
+      (realMvDiagComp d a b b2)
+      (realMvDiagComp d a b b3)
+      (realMvDiagComp d a b b4)
+      (realMvDiagComp d a b b5)
+      (realMvDiagComp d a b b6)
+      (realMvDiagComp d a b b7)
+
+def realMvMul : run Π (+a : RealMV) → Π (+b : RealMV) → RealMV :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+    realMvMulDiag realDiagCl30 a b
+
+def realMvVecNormSqDiag : run Π (+d : RealDiag) → Π (+v : RealVec3) → Real :=
+  λ (+d : RealDiag) → λ (+v : RealVec3) →
+    realMvScalarPart (realMvMulDiag d (realMvEmbedVec v) (realMvEmbedVec v))
+
+def realMvVecNormSq : run Π (+v : RealVec3) → Real :=
+  λ (+v : RealVec3) →
+    realMvScalarPart (realMvMul (realMvEmbedVec v) (realMvEmbedVec v))
+
+
+-- ===========================================================================
+-- 3. Cauchy Preservation and Bridges Between RealVec3 / RealMV and
+--    Generalized RVec3 Real / RMV Real
+-- ===========================================================================
+
+def RealVec3Cauchy : spec Π (v : RealVec3) → Type :=
+  λ (v : RealVec3) →
+    Cauchy (realVecCoord ax1 v) ×
+    (Cauchy (realVecCoord ax2 v) × Cauchy (realVecCoord ax3 v))
+
+def RealVec3EqReal : spec Π (u : RealVec3) → Π (v : RealVec3) → Type :=
+  λ (u : RealVec3) → λ (v : RealVec3) →
+    EqReal (realVecCoord ax1 u) (realVecCoord ax1 v) ×
+    (EqReal (realVecCoord ax2 u) (realVecCoord ax2 v) ×
+     EqReal (realVecCoord ax3 u) (realVecCoord ax3 v))
+
+def RealVec3EqCauchy : spec Π (u : RealVec3) → Π (v : RealVec3) → Type :=
+  λ (u : RealVec3) → λ (v : RealVec3) →
+    EqCauchy (realVecCoord ax1 u) (realVecCoord ax1 v) ×
+    (EqCauchy (realVecCoord ax2 u) (realVecCoord ax2 v) ×
+     EqCauchy (realVecCoord ax3 u) (realVecCoord ax3 v))
+
+def realDiagCoord : run Π (ax : Axis) → Π (+d : RealDiag) → Real :=
+  λ (ax : Axis) → λ (+d : RealDiag) →
+    match d motive (λ _ → Real)
+      | realDiag q1 q2 q3 =>
+          (match ax motive (λ _ → Real)
+            | ax1 => q1
+            | ax2 => q2
+            | ax3 => q3)
+
+def RealDiagCauchy : spec Π (d : RealDiag) → Type :=
+  λ (d : RealDiag) →
+    Cauchy (realDiagCoord ax1 d) ×
+    (Cauchy (realDiagCoord ax2 d) × Cauchy (realDiagCoord ax3 d))
+
+def RealMVCauchy : spec Π (m : RealMV) → Type :=
+  λ (m : RealMV) →
+    Π (+k : Blade) → Cauchy (realMvGet k m)
+
+def RealMVEqReal : spec Π (a : RealMV) → Π (b : RealMV) → Type :=
+  λ (a : RealMV) → λ (b : RealMV) →
+    Π (+k : Blade) → EqReal (realMvGet k a) (realMvGet k b)
+
+def RealMVEqCauchy : spec Π (a : RealMV) → Π (b : RealMV) → Type :=
+  λ (a : RealMV) → λ (b : RealMV) →
+    Π (+k : Blade) → EqCauchy (realMvGet k a) (realMvGet k b)
+
+def realVecEqReal-to-eqCauchy : evidence
+    Π (+u : RealVec3) → Π (+v : RealVec3) →
+    Π (+cu : RealVec3Cauchy u) → Π (+cv : RealVec3Cauchy v) →
+    RealVec3EqReal u v → RealVec3EqCauchy u v :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+  λ (+cu : RealVec3Cauchy u) → λ (+cv : RealVec3Cauchy v) →
+  λ (h : RealVec3EqReal u v) →
+    let (cu1, cu23) = cu in let (cu2, cu3) = cu23 in
+    let (cv1, cv23) = cv in let (cv2, cv3) = cv23 in
+    let (h1, h23) = h in let (h2, h3) = h23 in
+    (eqReal-to-eqCauchy (realVecCoord ax1 u) (realVecCoord ax1 v) cu1 cv1 h1,
+      (eqReal-to-eqCauchy (realVecCoord ax2 u) (realVecCoord ax2 v) cu2 cv2 h2,
+        eqReal-to-eqCauchy (realVecCoord ax3 u) (realVecCoord ax3 v) cu3 cv3 h3))
+
+def realVecEqCauchy-to-eqReal : evidence
+    Π (+u : RealVec3) → Π (+v : RealVec3) →
+    Π (+cu : RealVec3Cauchy u) → Π (+cv : RealVec3Cauchy v) →
+    RealVec3EqCauchy u v → RealVec3EqReal u v :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+  λ (+cu : RealVec3Cauchy u) → λ (+cv : RealVec3Cauchy v) →
+  λ (h : RealVec3EqCauchy u v) →
+    let (cu1, cu23) = cu in let (cu2, cu3) = cu23 in
+    let (cv1, cv23) = cv in let (cv2, cv3) = cv23 in
+    let (h1, h23) = h in let (h2, h3) = h23 in
+    (eqCauchy-to-eqReal (realVecCoord ax1 u) (realVecCoord ax1 v) cu1 cv1 h1,
+      (eqCauchy-to-eqReal (realVecCoord ax2 u) (realVecCoord ax2 v) cu2 cv2 h2,
+        eqCauchy-to-eqReal (realVecCoord ax3 u) (realVecCoord ax3 v) cu3 cv3 h3))
+
+def realMvEqReal-to-eqCauchy : evidence
+    Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    RealMVEqReal a b → RealMVEqCauchy a b :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+  λ (h : RealMVEqReal a b) → λ (+k : Blade) →
+    eqReal-to-eqCauchy (realMvGet k a) (realMvGet k b) (ca k) (cb k) (h k)
+
+def realMvEqCauchy-to-eqReal : evidence
+    Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    RealMVEqCauchy a b → RealMVEqReal a b :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+  λ (h : RealMVEqCauchy a b) → λ (+k : Blade) →
+    eqCauchy-to-eqReal (realMvGet k a) (realMvGet k b) (ca k) (cb k) (h k)
+
+-- Relational step lemmas connecting computable Real operations (neg, add, mul)
+-- on Cauchy inputs with the canonicalized commutative-ring operations.
+def realNeg-rel-canonNeg : evidence
+    Π (+x : Real) → Π (+y : Real) →
+    Π (+cx : Cauchy x) → EqCauchy x y →
+    EqCauchy (neg x) (canonNeg y) :=
+  λ (+x : Real) → λ (+y : Real) →
+  λ (+cx : Cauchy x) → λ (hxy : EqCauchy x y) →
+    eqCauchy-trans
+      (neg x) (canonNeg x) (canonNeg y)
+      (eqReal-to-eqCauchy (neg x) (canonNeg x)
+        (neg-cauchy x cx) (canonNeg-cauchy x)
+        (eqReal-sym (canonNeg x) (neg x) (canonNeg-agree x cx)))
+      (canonNeg-cong x y hxy)
+
+def realAdd-rel-canonAdd : evidence
+    Π (+x1 : Real) → Π (+y1 : Real) → Π (+x2 : Real) → Π (+y2 : Real) →
+    Π (+cx1 : Cauchy x1) → Π (+cx2 : Cauchy x2) →
+    EqCauchy x1 y1 → EqCauchy x2 y2 →
+    EqCauchy (add x1 x2) (canonAdd y1 y2) :=
+  λ (+x1 : Real) → λ (+y1 : Real) → λ (+x2 : Real) → λ (+y2 : Real) →
+  λ (+cx1 : Cauchy x1) → λ (+cx2 : Cauchy x2) →
+  λ (h1 : EqCauchy x1 y1) → λ (h2 : EqCauchy x2 y2) →
+    eqCauchy-trans
+      (add x1 x2) (canonAdd x1 x2) (canonAdd y1 y2)
+      (eqReal-to-eqCauchy (add x1 x2) (canonAdd x1 x2)
+        (add-cauchy x1 x2 cx1 cx2) (canonAdd-cauchy x1 x2)
+        (eqReal-sym (canonAdd x1 x2) (add x1 x2) (canonAdd-agree x1 x2 cx1 cx2)))
+      (eqCauchy-trans
+        (canonAdd x1 x2) (canonAdd y1 x2) (canonAdd y1 y2)
+        (canonAdd-cong-l x1 y1 x2 h1)
+        (canonAdd-cong-r y1 x2 y2 h2))
+
+def realMul-rel-canonMul : evidence
+    Π (+x1 : Real) → Π (+y1 : Real) → Π (+x2 : Real) → Π (+y2 : Real) →
+    Π (+cx1 : Cauchy x1) → Π (+cx2 : Cauchy x2) →
+    EqCauchy x1 y1 → EqCauchy x2 y2 →
+    EqCauchy (mul x1 x2) (canonMul y1 y2) :=
+  λ (+x1 : Real) → λ (+y1 : Real) → λ (+x2 : Real) → λ (+y2 : Real) →
+  λ (+cx1 : Cauchy x1) → λ (+cx2 : Cauchy x2) →
+  λ (h1 : EqCauchy x1 y1) → λ (h2 : EqCauchy x2 y2) →
+    eqCauchy-trans
+      (mul x1 x2) (canonMul x1 x2) (canonMul y1 y2)
+      (eqReal-to-eqCauchy (mul x1 x2) (canonMul x1 x2)
+        (mul-cauchy x1 x2 cx1 cx2) (canonMul-cauchy x1 x2)
+        (eqReal-sym (canonMul x1 x2) (mul x1 x2) (canonMul-agree x1 x2 cx1 cx2)))
+      (eqCauchy-trans
+        (canonMul x1 x2) (canonMul y1 x2) (canonMul y1 y2)
+        (canonMul-cong-l x1 y1 x2 h1)
+        (canonMul-cong-r y1 x2 y2 h2))
+
+def realSigned-cauchy : evidence
+    Π (+s : Bool) → Π (+x : Real) → Cauchy x → Cauchy (realSigned s x) :=
+  λ (+s : Bool) → λ (+x : Real) → λ (cx : Cauchy x) →
+    match s motive (λ (u : Bool) → Cauchy (realSigned u x))
+      | true => neg-cauchy x cx
+      | false => cx
+
+def realSigned-rel-crSigned : evidence
+    Π (+s : Bool) → Π (+x : Real) → Π (+y : Real) →
+    Π (+cx : Cauchy x) → EqCauchy x y →
+    EqCauchy (realSigned s x) (crSigned Real realCommRingOps s y) :=
+  λ (+s : Bool) → λ (+x : Real) → λ (+y : Real) →
+  λ (+cx : Cauchy x) → λ (hxy : EqCauchy x y) →
+    match s motive (λ (u : Bool) → EqCauchy (realSigned u x) (crSigned Real realCommRingOps u y))
+      | true => realNeg-rel-canonNeg x y cx hxy
+      | false => hxy
+
+def realSum8-cauchy : evidence
+    Π (+x0 : Real) → Π (+x1 : Real) → Π (+x2 : Real) → Π (+x3 : Real) →
+    Π (+x4 : Real) → Π (+x5 : Real) → Π (+x6 : Real) → Π (+x7 : Real) →
+    Cauchy x0 → Cauchy x1 → Cauchy x2 → Cauchy x3 →
+    Cauchy x4 → Cauchy x5 → Cauchy x6 → Cauchy x7 →
+    Cauchy (realSum8 x0 x1 x2 x3 x4 x5 x6 x7) :=
+  λ (+x0 : Real) → λ (+x1 : Real) → λ (+x2 : Real) → λ (+x3 : Real) →
+  λ (+x4 : Real) → λ (+x5 : Real) → λ (+x6 : Real) → λ (+x7 : Real) →
+  λ (c0 : Cauchy x0) → λ (c1 : Cauchy x1) → λ (c2 : Cauchy x2) → λ (c3 : Cauchy x3) →
+  λ (c4 : Cauchy x4) → λ (c5 : Cauchy x5) → λ (c6 : Cauchy x6) → λ (c7 : Cauchy x7) →
+    add-cauchy
+      (add (add x0 x1) (add x2 x3))
+      (add (add x4 x5) (add x6 x7))
+      (add-cauchy (add x0 x1) (add x2 x3)
+        (add-cauchy x0 x1 c0 c1) (add-cauchy x2 x3 c2 c3))
+      (add-cauchy (add x4 x5) (add x6 x7)
+        (add-cauchy x4 x5 c4 c5) (add-cauchy x6 x7 c6 c7))
+
+def realSum8-rel-crSum8 : evidence
+    Π (+x0 : Real) → Π (+x1 : Real) → Π (+x2 : Real) → Π (+x3 : Real) →
+    Π (+x4 : Real) → Π (+x5 : Real) → Π (+x6 : Real) → Π (+x7 : Real) →
+    Π (+y0 : Real) → Π (+y1 : Real) → Π (+y2 : Real) → Π (+y3 : Real) →
+    Π (+y4 : Real) → Π (+y5 : Real) → Π (+y6 : Real) → Π (+y7 : Real) →
+    Π (+c0 : Cauchy x0) → Π (+c1 : Cauchy x1) → Π (+c2 : Cauchy x2) → Π (+c3 : Cauchy x3) →
+    Π (+c4 : Cauchy x4) → Π (+c5 : Cauchy x5) → Π (+c6 : Cauchy x6) → Π (+c7 : Cauchy x7) →
+    EqCauchy x0 y0 → EqCauchy x1 y1 → EqCauchy x2 y2 → EqCauchy x3 y3 →
+    EqCauchy x4 y4 → EqCauchy x5 y5 → EqCauchy x6 y6 → EqCauchy x7 y7 →
+    EqCauchy
+      (realSum8 x0 x1 x2 x3 x4 x5 x6 x7)
+      (crSum8 Real realCommRingOps y0 y1 y2 y3 y4 y5 y6 y7) :=
+  λ (+x0 : Real) → λ (+x1 : Real) → λ (+x2 : Real) → λ (+x3 : Real) →
+  λ (+x4 : Real) → λ (+x5 : Real) → λ (+x6 : Real) → λ (+x7 : Real) →
+  λ (+y0 : Real) → λ (+y1 : Real) → λ (+y2 : Real) → λ (+y3 : Real) →
+  λ (+y4 : Real) → λ (+y5 : Real) → λ (+y6 : Real) → λ (+y7 : Real) →
+  λ (+c0 : Cauchy x0) → λ (+c1 : Cauchy x1) → λ (+c2 : Cauchy x2) → λ (+c3 : Cauchy x3) →
+  λ (+c4 : Cauchy x4) → λ (+c5 : Cauchy x5) → λ (+c6 : Cauchy x6) → λ (+c7 : Cauchy x7) →
+  λ (h0 : EqCauchy x0 y0) → λ (h1 : EqCauchy x1 y1) → λ (h2 : EqCauchy x2 y2) → λ (h3 : EqCauchy x3 y3) →
+  λ (h4 : EqCauchy x4 y4) → λ (h5 : EqCauchy x5 y5) → λ (h6 : EqCauchy x6 y6) → λ (h7 : EqCauchy x7 y7) →
+    realAdd-rel-canonAdd
+      (add (add x0 x1) (add x2 x3))
+      (canonAdd (canonAdd y0 y1) (canonAdd y2 y3))
+      (add (add x4 x5) (add x6 x7))
+      (canonAdd (canonAdd y4 y5) (canonAdd y6 y7))
+      (add-cauchy (add x0 x1) (add x2 x3) (add-cauchy x0 x1 c0 c1) (add-cauchy x2 x3 c2 c3))
+      (add-cauchy (add x4 x5) (add x6 x7) (add-cauchy x4 x5 c4 c5) (add-cauchy x6 x7 c6 c7))
+      (realAdd-rel-canonAdd
+        (add x0 x1) (canonAdd y0 y1)
+        (add x2 x3) (canonAdd y2 y3)
+        (add-cauchy x0 x1 c0 c1)
+        (add-cauchy x2 x3 c2 c3)
+        (realAdd-rel-canonAdd x0 y0 x1 y1 c0 c1 h0 h1)
+        (realAdd-rel-canonAdd x2 y2 x3 y3 c2 c3 h2 h3))
+      (realAdd-rel-canonAdd
+        (add x4 x5) (canonAdd y4 y5)
+        (add x6 x7) (canonAdd y6 y7)
+        (add-cauchy x4 x5 c4 c5)
+        (add-cauchy x6 x7 c6 c7)
+        (realAdd-rel-canonAdd x4 y4 x5 y5 c4 c5 h4 h5)
+        (realAdd-rel-canonAdd x6 y6 x7 y7 c6 c7 h6 h7))
+
+-- Cauchy preservation for RealVec3, RealDiag, and RealMV operations.
+def zeroR-cauchy : evidence Cauchy zeroR := ofDyadic-cauchy dZero
+def oneR-cauchy : evidence Cauchy oneR := ofDyadic-cauchy dOne
+def negOneR-cauchy : evidence Cauchy (neg oneR) := neg-cauchy oneR oneR-cauchy
+
+def realDiagCl30-cauchy : evidence RealDiagCauchy realDiagCl30 :=
+  (oneR-cauchy, (oneR-cauchy, oneR-cauchy))
+
+def realDiagCl21-cauchy : evidence RealDiagCauchy realDiagCl21 :=
+  (oneR-cauchy, (oneR-cauchy, negOneR-cauchy))
+
+def realDiagCl12-cauchy : evidence RealDiagCauchy realDiagCl12 :=
+  (oneR-cauchy, (negOneR-cauchy, negOneR-cauchy))
+
+def realDiagCl03-cauchy : evidence RealDiagCauchy realDiagCl03 :=
+  (negOneR-cauchy, (negOneR-cauchy, negOneR-cauchy))
+
+def realDiagDeg201-cauchy : evidence RealDiagCauchy realDiagDeg201 :=
+  (oneR-cauchy, (oneR-cauchy, zeroR-cauchy))
+
+def realVecZero-cauchy : evidence RealVec3Cauchy realVecZero :=
+  (zeroR-cauchy, (zeroR-cauchy, zeroR-cauchy))
+
+def realVecAxis-cauchy : evidence Π (+ax : Axis) → RealVec3Cauchy (realVecAxis ax) :=
+  λ (+ax : Axis) →
+    match ax motive (λ (k : Axis) → RealVec3Cauchy (realVecAxis k))
+      | ax1 => (oneR-cauchy, (zeroR-cauchy, zeroR-cauchy))
+      | ax2 => (zeroR-cauchy, (oneR-cauchy, zeroR-cauchy))
+      | ax3 => (zeroR-cauchy, (zeroR-cauchy, oneR-cauchy))
+
+def realVecAdd-cauchy : evidence
+    Π (+u : RealVec3) → Π (+v : RealVec3) →
+    RealVec3Cauchy u → RealVec3Cauchy v → RealVec3Cauchy (realVecAdd u v) :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+    match u motive (λ (u1 : RealVec3) →
+      RealVec3Cauchy u1 → RealVec3Cauchy v → RealVec3Cauchy (realVecAdd u1 v))
+      | realVec3 x1 y1 z1 =>
+          (match v motive (λ (v1 : RealVec3) →
+            RealVec3Cauchy (realVec3 x1 y1 z1) → RealVec3Cauchy v1 →
+            RealVec3Cauchy (realVecAdd (realVec3 x1 y1 z1) v1))
+            | realVec3 x2 y2 z2 =>
+                λ (cu : RealVec3Cauchy (realVec3 x1 y1 z1)) →
+                λ (cv : RealVec3Cauchy (realVec3 x2 y2 z2)) →
+                  let (cx1, cyz1) = cu in let (cy1, cz1) = cyz1 in
+                  let (cx2, cyz2) = cv in let (cy2, cz2) = cyz2 in
+                  (add-cauchy x1 x2 cx1 cx2,
+                    (add-cauchy y1 y2 cy1 cy2,
+                      add-cauchy z1 z2 cz1 cz2)))
+
+def realVecNeg-cauchy : evidence
+    Π (+v : RealVec3) → RealVec3Cauchy v → RealVec3Cauchy (realVecNeg v) :=
+  λ (+v : RealVec3) →
+    match v motive (λ (v1 : RealVec3) → RealVec3Cauchy v1 → RealVec3Cauchy (realVecNeg v1))
+      | realVec3 x y z =>
+          λ (cv : RealVec3Cauchy (realVec3 x y z)) →
+            let (cx, cyz) = cv in let (cy, cz) = cyz in
+            (neg-cauchy x cx, (neg-cauchy y cy, neg-cauchy z cz))
+
+def realVecScale-cauchy : evidence
+    Π (+r : Real) → Π (+v : RealVec3) →
+    Π (+cr : Cauchy r) → RealVec3Cauchy v → RealVec3Cauchy (realVecScale r v) :=
+  λ (+r : Real) → λ (+v : RealVec3) → λ (+cr : Cauchy r) →
+    match v motive (λ (v1 : RealVec3) → RealVec3Cauchy v1 → RealVec3Cauchy (realVecScale r v1))
+      | realVec3 x y z =>
+          λ (cv : RealVec3Cauchy (realVec3 x y z)) →
+            let (cx, cyz) = cv in let (cy, cz) = cyz in
+            (mul-cauchy r x cr cx, (mul-cauchy r y cr cy, mul-cauchy r z cr cz))
+
+def realVecDot-cauchy : evidence
+    Π (+u : RealVec3) → Π (+v : RealVec3) →
+    RealVec3Cauchy u → RealVec3Cauchy v → Cauchy (realVecDot u v) :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+    match u motive (λ (u1 : RealVec3) →
+      RealVec3Cauchy u1 → RealVec3Cauchy v → Cauchy (realVecDot u1 v))
+      | realVec3 x1 y1 z1 =>
+          (match v motive (λ (v1 : RealVec3) →
+            RealVec3Cauchy (realVec3 x1 y1 z1) → RealVec3Cauchy v1 →
+            Cauchy (realVecDot (realVec3 x1 y1 z1) v1))
+            | realVec3 x2 y2 z2 =>
+                λ (cu : RealVec3Cauchy (realVec3 x1 y1 z1)) →
+                λ (cv : RealVec3Cauchy (realVec3 x2 y2 z2)) →
+                  let (cx1, cyz1) = cu in let (cy1, cz1) = cyz1 in
+                  let (cx2, cyz2) = cv in let (cy2, cz2) = cyz2 in
+                  add-cauchy
+                    (add (mul x1 x2) (mul y1 y2))
+                    (mul z1 z2)
+                    (add-cauchy (mul x1 x2) (mul y1 y2)
+                      (mul-cauchy x1 x2 cx1 cx2)
+                      (mul-cauchy y1 y2 cy1 cy2))
+                    (mul-cauchy z1 z2 cz1 cz2))
+
+def realVecQuadForm-cauchy : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) → Cauchy (realVecQuadForm v) :=
+  λ (+v : RealVec3) → λ (+cv : RealVec3Cauchy v) →
+    realVecDot-cauchy v v cv cv
+
+def realVecBilinDiag-cauchy : evidence
+    Π (+d : RealDiag) → Π (+u : RealVec3) → Π (+v : RealVec3) →
+    RealDiagCauchy d → RealVec3Cauchy u → RealVec3Cauchy v →
+    Cauchy (realVecBilinDiag d u v) :=
+  λ (+d : RealDiag) → λ (+u : RealVec3) → λ (+v : RealVec3) →
+    match d motive (λ (d1 : RealDiag) →
+      RealDiagCauchy d1 → RealVec3Cauchy u → RealVec3Cauchy v →
+      Cauchy (realVecBilinDiag d1 u v))
+      | realDiag q1 q2 q3 =>
+          (match u motive (λ (u1 : RealVec3) →
+            RealDiagCauchy (realDiag q1 q2 q3) → RealVec3Cauchy u1 → RealVec3Cauchy v →
+            Cauchy (realVecBilinDiag (realDiag q1 q2 q3) u1 v))
+            | realVec3 x1 y1 z1 =>
+                (match v motive (λ (v1 : RealVec3) →
+                  RealDiagCauchy (realDiag q1 q2 q3) →
+                  RealVec3Cauchy (realVec3 x1 y1 z1) → RealVec3Cauchy v1 →
+                  Cauchy (realVecBilinDiag (realDiag q1 q2 q3) (realVec3 x1 y1 z1) v1))
+                  | realVec3 x2 y2 z2 =>
+                      λ (cd : RealDiagCauchy (realDiag q1 q2 q3)) →
+                      λ (cu : RealVec3Cauchy (realVec3 x1 y1 z1)) →
+                      λ (cv : RealVec3Cauchy (realVec3 x2 y2 z2)) →
+                        let (cq1, cq23) = cd in let (cq2, cq3) = cq23 in
+                        let (cx1, cyz1) = cu in let (cy1, cz1) = cyz1 in
+                        let (cx2, cyz2) = cv in let (cy2, cz2) = cyz2 in
+                        add-cauchy
+                          (add (mul q1 (mul x1 x2)) (mul q2 (mul y1 y2)))
+                          (mul q3 (mul z1 z2))
+                          (add-cauchy
+                            (mul q1 (mul x1 x2))
+                            (mul q2 (mul y1 y2))
+                            (mul-cauchy q1 (mul x1 x2) cq1 (mul-cauchy x1 x2 cx1 cx2))
+                            (mul-cauchy q2 (mul y1 y2) cq2 (mul-cauchy y1 y2 cy1 cy2)))
+                          (mul-cauchy q3 (mul z1 z2) cq3 (mul-cauchy z1 z2 cz1 cz2))))
+
+def realVecQuadFormDiag-cauchy : evidence
+    Π (+d : RealDiag) → Π (+v : RealVec3) →
+    RealDiagCauchy d → Π (+cv : RealVec3Cauchy v) → Cauchy (realVecQuadFormDiag d v) :=
+  λ (+d : RealDiag) → λ (+v : RealVec3) →
+  λ (cd : RealDiagCauchy d) → λ (+cv : RealVec3Cauchy v) →
+    realVecBilinDiag-cauchy d v v cd cv cv
+
+def realMvZero-cauchy : evidence RealMVCauchy realMvZero :=
+  λ (+k : Blade) →
+    match k motive (λ (u : Blade) → Cauchy (realMvGet u realMvZero))
+      | b0 => zeroR-cauchy | b1 => zeroR-cauchy | b2 => zeroR-cauchy | b3 => zeroR-cauchy
+      | b4 => zeroR-cauchy | b5 => zeroR-cauchy | b6 => zeroR-cauchy | b7 => zeroR-cauchy
+
+def realMvBasis-cauchy : evidence Π (+a : Blade) → RealMVCauchy (realMvBasis a) :=
+  λ (+a : Blade) →
+    match a motive (λ (x : Blade) → RealMVCauchy (realMvBasis x))
+      | b0 => (λ (+k : Blade) → match k motive (λ (u : Blade) → Cauchy (realMvGet u realMvOne))  | b0 => oneR-cauchy  | b1 => zeroR-cauchy | b2 => zeroR-cauchy | b3 => zeroR-cauchy | b4 => zeroR-cauchy | b5 => zeroR-cauchy | b6 => zeroR-cauchy | b7 => zeroR-cauchy)
+      | b1 => (λ (+k : Blade) → match k motive (λ (u : Blade) → Cauchy (realMvGet u realMvE1))   | b0 => zeroR-cauchy | b1 => oneR-cauchy  | b2 => zeroR-cauchy | b3 => zeroR-cauchy | b4 => zeroR-cauchy | b5 => zeroR-cauchy | b6 => zeroR-cauchy | b7 => zeroR-cauchy)
+      | b2 => (λ (+k : Blade) → match k motive (λ (u : Blade) → Cauchy (realMvGet u realMvE2))   | b0 => zeroR-cauchy | b1 => zeroR-cauchy | b2 => oneR-cauchy  | b3 => zeroR-cauchy | b4 => zeroR-cauchy | b5 => zeroR-cauchy | b6 => zeroR-cauchy | b7 => zeroR-cauchy)
+      | b3 => (λ (+k : Blade) → match k motive (λ (u : Blade) → Cauchy (realMvGet u realMvE12))  | b0 => zeroR-cauchy | b1 => zeroR-cauchy | b2 => zeroR-cauchy | b3 => oneR-cauchy  | b4 => zeroR-cauchy | b5 => zeroR-cauchy | b6 => zeroR-cauchy | b7 => zeroR-cauchy)
+      | b4 => (λ (+k : Blade) → match k motive (λ (u : Blade) → Cauchy (realMvGet u realMvE3))   | b0 => zeroR-cauchy | b1 => zeroR-cauchy | b2 => zeroR-cauchy | b3 => zeroR-cauchy | b4 => oneR-cauchy  | b5 => zeroR-cauchy | b6 => zeroR-cauchy | b7 => zeroR-cauchy)
+      | b5 => (λ (+k : Blade) → match k motive (λ (u : Blade) → Cauchy (realMvGet u realMvE13))  | b0 => zeroR-cauchy | b1 => zeroR-cauchy | b2 => zeroR-cauchy | b3 => zeroR-cauchy | b4 => zeroR-cauchy | b5 => oneR-cauchy  | b6 => zeroR-cauchy | b7 => zeroR-cauchy)
+      | b6 => (λ (+k : Blade) → match k motive (λ (u : Blade) → Cauchy (realMvGet u realMvE23))  | b0 => zeroR-cauchy | b1 => zeroR-cauchy | b2 => zeroR-cauchy | b3 => zeroR-cauchy | b4 => zeroR-cauchy | b5 => zeroR-cauchy | b6 => oneR-cauchy  | b7 => zeroR-cauchy)
+      | b7 => (λ (+k : Blade) → match k motive (λ (u : Blade) → Cauchy (realMvGet u realMvE123)) | b0 => zeroR-cauchy | b1 => zeroR-cauchy | b2 => zeroR-cauchy | b3 => zeroR-cauchy | b4 => zeroR-cauchy | b5 => zeroR-cauchy | b6 => zeroR-cauchy | b7 => oneR-cauchy)
+
+def realMvOne-cauchy : evidence RealMVCauchy realMvOne := realMvBasis-cauchy b0
+def realMvE1-cauchy : evidence RealMVCauchy realMvE1 := realMvBasis-cauchy b1
+def realMvE2-cauchy : evidence RealMVCauchy realMvE2 := realMvBasis-cauchy b2
+def realMvE12-cauchy : evidence RealMVCauchy realMvE12 := realMvBasis-cauchy b3
+def realMvE3-cauchy : evidence RealMVCauchy realMvE3 := realMvBasis-cauchy b4
+def realMvE13-cauchy : evidence RealMVCauchy realMvE13 := realMvBasis-cauchy b5
+def realMvE23-cauchy : evidence RealMVCauchy realMvE23 := realMvBasis-cauchy b6
+def realMvE123-cauchy : evidence RealMVCauchy realMvE123 := realMvBasis-cauchy b7
+
+def realMvFromScalar-cauchy : evidence
+    Π (+r : Real) → Cauchy r → RealMVCauchy (realMvFromScalar r) :=
+  λ (+r : Real) → λ (cr : Cauchy r) → λ (+k : Blade) →
+    match k motive (λ (u : Blade) → Cauchy (realMvGet u (realMvFromScalar r)))
+      | b0 => cr
+      | b1 => zeroR-cauchy | b2 => zeroR-cauchy | b3 => zeroR-cauchy
+      | b4 => zeroR-cauchy | b5 => zeroR-cauchy | b6 => zeroR-cauchy | b7 => zeroR-cauchy
+
+def realMvEmbedVec-cauchy : evidence
+    Π (+v : RealVec3) → RealVec3Cauchy v → RealMVCauchy (realMvEmbedVec v) :=
+  λ (+v : RealVec3) →
+    match v motive (λ (v1 : RealVec3) → RealVec3Cauchy v1 → RealMVCauchy (realMvEmbedVec v1))
+      | realVec3 x y z =>
+          λ (cv : RealVec3Cauchy (realVec3 x y z)) →
+            let (cx, cyz) = cv in let (cy, cz) = cyz in
+            λ (+k : Blade) →
+              match k motive (λ (u : Blade) → Cauchy (realMvGet u (realMvEmbedVec (realVec3 x y z))))
+                | b0 => zeroR-cauchy | b1 => cx | b2 => cy | b3 => zeroR-cauchy
+                | b4 => cz | b5 => zeroR-cauchy | b6 => zeroR-cauchy | b7 => zeroR-cauchy
+
+def realMvAdd-cauchy : evidence
+    Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    RealMVCauchy (realMvAdd a b) :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    (match a motive (λ (x : RealMV) →
+      Π (+ca1 : RealMVCauchy x) → RealMVCauchy (realMvAdd x b))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          (match b motive (λ (y : RealMV) →
+            Π (+cb1 : RealMVCauchy y) → Π (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+            RealMVCauchy (realMvAdd (realMv a0 a1 a2 a3 a4 a5 a6 a7) y))
+            | realMv c0 c1 c2 c3 c4 c5 c6 c7 =>
+                λ (+cb1 : RealMVCauchy (realMv c0 c1 c2 c3 c4 c5 c6 c7)) →
+                λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+                λ (+k : Blade) →
+                  match k motive (λ (u : Blade) →
+                    Cauchy (realMvGet u (realMvAdd (realMv a0 a1 a2 a3 a4 a5 a6 a7)
+                                                   (realMv c0 c1 c2 c3 c4 c5 c6 c7))))
+                    | b0 => add-cauchy a0 c0 (ca1 b0) (cb1 b0)
+                    | b1 => add-cauchy a1 c1 (ca1 b1) (cb1 b1)
+                    | b2 => add-cauchy a2 c2 (ca1 b2) (cb1 b2)
+                    | b3 => add-cauchy a3 c3 (ca1 b3) (cb1 b3)
+                    | b4 => add-cauchy a4 c4 (ca1 b4) (cb1 b4)
+                    | b5 => add-cauchy a5 c5 (ca1 b5) (cb1 b5)
+                    | b6 => add-cauchy a6 c6 (ca1 b6) (cb1 b6)
+                    | b7 => add-cauchy a7 c7 (ca1 b7) (cb1 b7))
+            cb)
+      ca
+
+def realMvNeg-cauchy : evidence
+    Π (+a : RealMV) → Π (+ca : RealMVCauchy a) → RealMVCauchy (realMvNeg a) :=
+  λ (+a : RealMV) → λ (+ca : RealMVCauchy a) →
+    (match a motive (λ (x : RealMV) → Π (+ca1 : RealMVCauchy x) → RealMVCauchy (realMvNeg x))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+          λ (+k : Blade) →
+            match k motive (λ (u : Blade) → Cauchy (realMvGet u (realMvNeg (realMv a0 a1 a2 a3 a4 a5 a6 a7))))
+              | b0 => neg-cauchy a0 (ca1 b0)
+              | b1 => neg-cauchy a1 (ca1 b1)
+              | b2 => neg-cauchy a2 (ca1 b2)
+              | b3 => neg-cauchy a3 (ca1 b3)
+              | b4 => neg-cauchy a4 (ca1 b4)
+              | b5 => neg-cauchy a5 (ca1 b5)
+              | b6 => neg-cauchy a6 (ca1 b6)
+              | b7 => neg-cauchy a7 (ca1 b7))
+      ca
+
+def realMvScale-cauchy : evidence
+    Π (+s : Real) → Π (+a : RealMV) →
+    Π (+cs : Cauchy s) → Π (+ca : RealMVCauchy a) →
+    RealMVCauchy (realMvScale s a) :=
+  λ (+s : Real) → λ (+a : RealMV) →
+  λ (+cs : Cauchy s) → λ (+ca : RealMVCauchy a) →
+    (match a motive (λ (x : RealMV) → Π (+ca1 : RealMVCauchy x) → RealMVCauchy (realMvScale s x))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+          λ (+k : Blade) →
+            match k motive (λ (u : Blade) → Cauchy (realMvGet u (realMvScale s (realMv a0 a1 a2 a3 a4 a5 a6 a7))))
+              | b0 => mul-cauchy s a0 cs (ca1 b0)
+              | b1 => mul-cauchy s a1 cs (ca1 b1)
+              | b2 => mul-cauchy s a2 cs (ca1 b2)
+              | b3 => mul-cauchy s a3 cs (ca1 b3)
+              | b4 => mul-cauchy s a4 cs (ca1 b4)
+              | b5 => mul-cauchy s a5 cs (ca1 b5)
+              | b6 => mul-cauchy s a6 cs (ca1 b6)
+              | b7 => mul-cauchy s a7 cs (ca1 b7))
+      ca
+
+def realMvGradeInv-cauchy : evidence
+    Π (+a : RealMV) → Π (+ca : RealMVCauchy a) → RealMVCauchy (realMvGradeInv a) :=
+  λ (+a : RealMV) → λ (+ca : RealMVCauchy a) →
+    (match a motive (λ (x : RealMV) → Π (+ca1 : RealMVCauchy x) → RealMVCauchy (realMvGradeInv x))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+          λ (+k : Blade) →
+            match k motive (λ (u : Blade) → Cauchy (realMvGet u (realMvGradeInv (realMv a0 a1 a2 a3 a4 a5 a6 a7))))
+              | b0 => ca1 b0
+              | b1 => neg-cauchy a1 (ca1 b1)
+              | b2 => neg-cauchy a2 (ca1 b2)
+              | b3 => ca1 b3
+              | b4 => neg-cauchy a4 (ca1 b4)
+              | b5 => ca1 b5
+              | b6 => ca1 b6
+              | b7 => neg-cauchy a7 (ca1 b7))
+      ca
+
+def realMvRev-cauchy : evidence
+    Π (+a : RealMV) → Π (+ca : RealMVCauchy a) → RealMVCauchy (realMvRev a) :=
+  λ (+a : RealMV) → λ (+ca : RealMVCauchy a) →
+    (match a motive (λ (x : RealMV) → Π (+ca1 : RealMVCauchy x) → RealMVCauchy (realMvRev x))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+          λ (+k : Blade) →
+            match k motive (λ (u : Blade) → Cauchy (realMvGet u (realMvRev (realMv a0 a1 a2 a3 a4 a5 a6 a7))))
+              | b0 => ca1 b0
+              | b1 => ca1 b1
+              | b2 => ca1 b2
+              | b3 => neg-cauchy a3 (ca1 b3)
+              | b4 => ca1 b4
+              | b5 => neg-cauchy a5 (ca1 b5)
+              | b6 => neg-cauchy a6 (ca1 b6)
+              | b7 => neg-cauchy a7 (ca1 b7))
+      ca
+
+def realAxisFactor-cauchy : evidence
+    Π (+q : Real) → Π (+ba : Bool) → Π (+bb : Bool) →
+    Cauchy q → Cauchy (realAxisFactor q ba bb) :=
+  λ (+q : Real) → λ (+ba : Bool) → λ (+bb : Bool) → λ (cq : Cauchy q) →
+    match (and ba bb) motive (λ (u : Bool) →
+      Cauchy (match u motive (λ _ → Real) | true => q | false => oneR))
+      | true => cq
+      | false => oneR-cauchy
+
+def realBladeWeight-cauchy : evidence
+    Π (+d : RealDiag) → Π (+a : Blade) → Π (+b : Blade) →
+    RealDiagCauchy d → Cauchy (realBladeWeight d a b) :=
+  λ (+d : RealDiag) → λ (+a : Blade) → λ (+b : Blade) →
+    match d motive (λ (d1 : RealDiag) → RealDiagCauchy d1 → Cauchy (realBladeWeight d1 a b))
+      | realDiag q1 q2 q3 =>
+          λ (cd : RealDiagCauchy (realDiag q1 q2 q3)) →
+            let (cq1, cq23) = cd in let (cq2, cq3) = cq23 in
+            mul-cauchy
+              (mul (realAxisFactor q1 (bladeBit0 a) (bladeBit0 b))
+                   (realAxisFactor q2 (bladeBit1 a) (bladeBit1 b)))
+              (realAxisFactor q3 (bladeBit2 a) (bladeBit2 b))
+              (mul-cauchy
+                (realAxisFactor q1 (bladeBit0 a) (bladeBit0 b))
+                (realAxisFactor q2 (bladeBit1 a) (bladeBit1 b))
+                (realAxisFactor-cauchy q1 (bladeBit0 a) (bladeBit0 b) cq1)
+                (realAxisFactor-cauchy q2 (bladeBit1 a) (bladeBit1 b) cq2))
+              (realAxisFactor-cauchy q3 (bladeBit2 a) (bladeBit2 b) cq3)
+
+def realMvTerm-cauchy : evidence
+    Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+i : Blade) → Π (+k : Blade) →
+    RealDiagCauchy d → Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    Cauchy (realMvTerm d a b i k) :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+i : Blade) → λ (+k : Blade) →
+  λ (cd : RealDiagCauchy d) → λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    realSigned-cauchy (bladeNeg i (bladeXor i k))
+      (mul (realBladeWeight d i (bladeXor i k))
+           (mul (realMvGet i a) (realMvGet (bladeXor i k) b)))
+      (mul-cauchy
+        (realBladeWeight d i (bladeXor i k))
+        (mul (realMvGet i a) (realMvGet (bladeXor i k) b))
+        (realBladeWeight-cauchy d i (bladeXor i k) cd)
+        (mul-cauchy (realMvGet i a) (realMvGet (bladeXor i k) b)
+          (ca i) (cb (bladeXor i k))))
+
+def realMvDiagComp-cauchy : evidence
+    Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) → Π (+k : Blade) →
+    Π (+cd : RealDiagCauchy d) → Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    Cauchy (realMvDiagComp d a b k) :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) → λ (+k : Blade) →
+  λ (+cd : RealDiagCauchy d) → λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    realSum8-cauchy
+      (realMvTerm d a b b0 k) (realMvTerm d a b b1 k)
+      (realMvTerm d a b b2 k) (realMvTerm d a b b3 k)
+      (realMvTerm d a b b4 k) (realMvTerm d a b b5 k)
+      (realMvTerm d a b b6 k) (realMvTerm d a b b7 k)
+      (realMvTerm-cauchy d a b b0 k cd ca cb)
+      (realMvTerm-cauchy d a b b1 k cd ca cb)
+      (realMvTerm-cauchy d a b b2 k cd ca cb)
+      (realMvTerm-cauchy d a b b3 k cd ca cb)
+      (realMvTerm-cauchy d a b b4 k cd ca cb)
+      (realMvTerm-cauchy d a b b5 k cd ca cb)
+      (realMvTerm-cauchy d a b b6 k cd ca cb)
+      (realMvTerm-cauchy d a b b7 k cd ca cb)
+
+def realMvMulDiag-cauchy : evidence
+    Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+cd : RealDiagCauchy d) → Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    RealMVCauchy (realMvMulDiag d a b) :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+cd : RealDiagCauchy d) → λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+  λ (+k : Blade) →
+    match k motive (λ (u : Blade) → Cauchy (realMvGet u (realMvMulDiag d a b)))
+      | b0 => realMvDiagComp-cauchy d a b b0 cd ca cb
+      | b1 => realMvDiagComp-cauchy d a b b1 cd ca cb
+      | b2 => realMvDiagComp-cauchy d a b b2 cd ca cb
+      | b3 => realMvDiagComp-cauchy d a b b3 cd ca cb
+      | b4 => realMvDiagComp-cauchy d a b b4 cd ca cb
+      | b5 => realMvDiagComp-cauchy d a b b5 cd ca cb
+      | b6 => realMvDiagComp-cauchy d a b b6 cd ca cb
+      | b7 => realMvDiagComp-cauchy d a b b7 cd ca cb
+
+def realMvMul-cauchy : evidence
+    Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    RealMVCauchy (realMvMul a b) :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    realMvMulDiag-cauchy realDiagCl30 a b realDiagCl30-cauchy ca cb
+
+def realMvVecNormSqDiag-cauchy : evidence
+    Π (+d : RealDiag) → Π (+v : RealVec3) →
+    Π (+cd : RealDiagCauchy d) → Π (+cv : RealVec3Cauchy v) →
+    Cauchy (realMvVecNormSqDiag d v) :=
+  λ (+d : RealDiag) → λ (+v : RealVec3) →
+  λ (+cd : RealDiagCauchy d) → λ (+cv : RealVec3Cauchy v) →
+    realMvMulDiag-cauchy d (realMvEmbedVec v) (realMvEmbedVec v)
+      cd (realMvEmbedVec-cauchy v cv) (realMvEmbedVec-cauchy v cv) b0
+
+def realMvVecNormSq-cauchy : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    Cauchy (realMvVecNormSq v) :=
+  λ (+v : RealVec3) → λ (+cv : RealVec3Cauchy v) →
+    realMvVecNormSqDiag-cauchy realDiagCl30 v realDiagCl30-cauchy cv
+
+-- Bridges between RealDiag / DiagForm Real, RealVec3 / RVec3 Real, and RealMV / RMV Real.
+def realDiagToForm : evidence Π (+d : RealDiag) → DiagForm Real :=
+  λ (+d : RealDiag) → λ (_ : Unit) →
+    match d motive (λ _ → RScal Real × (RScal Real × RScal Real))
+      | realDiag q1 q2 q3 => (realToRScal q1, (realToRScal q2, realToRScal q3))
+
+def realEuclidForm : evidence DiagForm Real :=
+  realDiagToForm realDiagCl30
+
+def realVecToRVec : evidence Π (+v : RealVec3) → RVec3 Real :=
+  λ (+v : RealVec3) → λ (ax : Axis) → realVecCoord ax v
+
+def rvecToRealVec : evidence Π (+v : RVec3 Real) → RealVec3 :=
+  λ (+v : RVec3 Real) → realVec3 (v ax1) (v ax2) (v ax3)
+
+def rvecToRealVec-realVecToRVec : evidence
+    Π (+v : RealVec3) → {rvecToRealVec (realVecToRVec v) ≡ v : RealVec3} :=
+  λ (+v : RealVec3) →
+    match v motive (λ (u : RealVec3) → {rvecToRealVec (realVecToRVec u) ≡ u : RealVec3})
+      | realVec3 _ _ _ => refl
+
+def canonRealVec : evidence Π (+v : RVec3 Real) → RealVec3 :=
+  λ (+v : RVec3 Real) →
+    realVec3 (canonReal (v ax1)) (canonReal (v ax2)) (canonReal (v ax3))
+
+def canonRealVec-cauchy : evidence Π (+v : RVec3 Real) → RealVec3Cauchy (canonRealVec v) :=
+  λ (+v : RVec3 Real) →
+    (canonReal-cauchy (v ax1), (canonReal-cauchy (v ax2), canonReal-cauchy (v ax3)))
+
+def canonRealVec-idem : evidence
+    Π (+v : RVec3 Real) → RealVec3EqCauchy (canonRealVec v) (rvecToRealVec v) :=
+  λ (+v : RVec3 Real) →
+    (canonReal-idem (v ax1), (canonReal-idem (v ax2), canonReal-idem (v ax3)))
+
+def realVecBilinDiag-rel-rvecBilin : evidence
+    Π (+d : RealDiag) → Π (+u : RealVec3) → Π (+v : RealVec3) →
+    RealDiagCauchy d → RealVec3Cauchy u → RealVec3Cauchy v →
+    EqCauchy
+      (realVecBilinDiag d u v)
+      (rvecBilin Real realCommRingOps (realDiagToForm d) (realVecToRVec u) (realVecToRVec v)) :=
+  λ (+d : RealDiag) → λ (+u : RealVec3) → λ (+v : RealVec3) →
+    match d motive (λ (d1 : RealDiag) →
+      RealDiagCauchy d1 → RealVec3Cauchy u → RealVec3Cauchy v →
+      EqCauchy
+        (realVecBilinDiag d1 u v)
+        (rvecBilin Real realCommRingOps (realDiagToForm d1) (realVecToRVec u) (realVecToRVec v)))
+      | realDiag q1 q2 q3 =>
+          (match u motive (λ (u1 : RealVec3) →
+            RealDiagCauchy (realDiag q1 q2 q3) → RealVec3Cauchy u1 → RealVec3Cauchy v →
+            EqCauchy
+              (realVecBilinDiag (realDiag q1 q2 q3) u1 v)
+              (rvecBilin Real realCommRingOps (realDiagToForm (realDiag q1 q2 q3)) (realVecToRVec u1) (realVecToRVec v)))
+            | realVec3 x1 y1 z1 =>
+                (match v motive (λ (v1 : RealVec3) →
+                  RealDiagCauchy (realDiag q1 q2 q3) →
+                  RealVec3Cauchy (realVec3 x1 y1 z1) → RealVec3Cauchy v1 →
+                  EqCauchy
+                    (realVecBilinDiag (realDiag q1 q2 q3) (realVec3 x1 y1 z1) v1)
+                    (rvecBilin Real realCommRingOps (realDiagToForm (realDiag q1 q2 q3))
+                      (realVecToRVec (realVec3 x1 y1 z1)) (realVecToRVec v1)))
+                  | realVec3 x2 y2 z2 =>
+                      λ (cd : RealDiagCauchy (realDiag q1 q2 q3)) →
+                      λ (cu : RealVec3Cauchy (realVec3 x1 y1 z1)) →
+                      λ (cv : RealVec3Cauchy (realVec3 x2 y2 z2)) →
+                        let (cq1, cq23) = cd in let (cq2, cq3) = cq23 in
+                        let (cx1, cyz1) = cu in let (cy1, cz1) = cyz1 in
+                        let (cx2, cyz2) = cv in let (cy2, cz2) = cyz2 in
+                        realAdd-rel-canonAdd
+                          (add (mul q1 (mul x1 x2)) (mul q2 (mul y1 y2)))
+                          (canonAdd (canonMul q1 (canonMul x1 x2)) (canonMul q2 (canonMul y1 y2)))
+                          (mul q3 (mul z1 z2))
+                          (canonMul q3 (canonMul z1 z2))
+                          (add-cauchy (mul q1 (mul x1 x2)) (mul q2 (mul y1 y2))
+                            (mul-cauchy q1 (mul x1 x2) cq1 (mul-cauchy x1 x2 cx1 cx2))
+                            (mul-cauchy q2 (mul y1 y2) cq2 (mul-cauchy y1 y2 cy1 cy2)))
+                          (mul-cauchy q3 (mul z1 z2) cq3 (mul-cauchy z1 z2 cz1 cz2))
+                          (realAdd-rel-canonAdd
+                            (mul q1 (mul x1 x2)) (canonMul q1 (canonMul x1 x2))
+                            (mul q2 (mul y1 y2)) (canonMul q2 (canonMul y1 y2))
+                            (mul-cauchy q1 (mul x1 x2) cq1 (mul-cauchy x1 x2 cx1 cx2))
+                            (mul-cauchy q2 (mul y1 y2) cq2 (mul-cauchy y1 y2 cy1 cy2))
+                            (realMul-rel-canonMul q1 q1 (mul x1 x2) (canonMul x1 x2)
+                              cq1 (mul-cauchy x1 x2 cx1 cx2) (eqCauchy-refl q1)
+                              (realMul-rel-canonMul x1 x1 x2 x2 cx1 cx2 (eqCauchy-refl x1) (eqCauchy-refl x2)))
+                            (realMul-rel-canonMul q2 q2 (mul y1 y2) (canonMul y1 y2)
+                              cq2 (mul-cauchy y1 y2 cy1 cy2) (eqCauchy-refl q2)
+                              (realMul-rel-canonMul y1 y1 y2 y2 cy1 cy2 (eqCauchy-refl y1) (eqCauchy-refl y2))))
+                          (realMul-rel-canonMul q3 q3 (mul z1 z2) (canonMul z1 z2)
+                            cq3 (mul-cauchy z1 z2 cz1 cz2) (eqCauchy-refl q3)
+                            (realMul-rel-canonMul z1 z1 z2 z2 cz1 cz2 (eqCauchy-refl z1) (eqCauchy-refl z2)))))
+
+def realVecDot-rel-rvecBilin : evidence
+    Π (+u : RealVec3) → Π (+v : RealVec3) →
+    RealVec3Cauchy u → RealVec3Cauchy v →
+    EqCauchy
+      (realVecDot u v)
+      (rvecBilin Real realCommRingOps realEuclidForm (realVecToRVec u) (realVecToRVec v)) :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+    match u motive (λ (u1 : RealVec3) →
+      RealVec3Cauchy u1 → RealVec3Cauchy v →
+      EqCauchy
+        (realVecDot u1 v)
+        (rvecBilin Real realCommRingOps realEuclidForm (realVecToRVec u1) (realVecToRVec v)))
+      | realVec3 x1 y1 z1 =>
+          (match v motive (λ (v1 : RealVec3) →
+            RealVec3Cauchy (realVec3 x1 y1 z1) → RealVec3Cauchy v1 →
+            EqCauchy
+              (realVecDot (realVec3 x1 y1 z1) v1)
+              (rvecBilin Real realCommRingOps realEuclidForm
+                (realVecToRVec (realVec3 x1 y1 z1)) (realVecToRVec v1)))
+            | realVec3 x2 y2 z2 =>
+                λ (cu : RealVec3Cauchy (realVec3 x1 y1 z1)) →
+                λ (cv : RealVec3Cauchy (realVec3 x2 y2 z2)) →
+                  let (cx1, cyz1) = cu in let (cy1, cz1) = cyz1 in
+                  let (cx2, cyz2) = cv in let (cy2, cz2) = cyz2 in
+                  realAdd-rel-canonAdd
+                    (add (mul x1 x2) (mul y1 y2))
+                    (canonAdd (canonMul oneR (canonMul x1 x2)) (canonMul oneR (canonMul y1 y2)))
+                    (mul z1 z2)
+                    (canonMul oneR (canonMul z1 z2))
+                    (add-cauchy (mul x1 x2) (mul y1 y2)
+                      (mul-cauchy x1 x2 cx1 cx2) (mul-cauchy y1 y2 cy1 cy2))
+                    (mul-cauchy z1 z2 cz1 cz2)
+                    (realAdd-rel-canonAdd
+                      (mul x1 x2) (canonMul oneR (canonMul x1 x2))
+                      (mul y1 y2) (canonMul oneR (canonMul y1 y2))
+                      (mul-cauchy x1 x2 cx1 cx2)
+                      (mul-cauchy y1 y2 cy1 cy2)
+                      (eqCauchy-trans
+                        (mul x1 x2) (canonMul x1 x2) (canonMul oneR (canonMul x1 x2))
+                        (realMul-rel-canonMul x1 x1 x2 x2 cx1 cx2 (eqCauchy-refl x1) (eqCauchy-refl x2))
+                        (eqCauchy-sym (canonMul oneR (canonMul x1 x2)) (canonMul x1 x2)
+                          (canonMul-one-l (canonMul x1 x2))))
+                      (eqCauchy-trans
+                        (mul y1 y2) (canonMul y1 y2) (canonMul oneR (canonMul y1 y2))
+                        (realMul-rel-canonMul y1 y1 y2 y2 cy1 cy2 (eqCauchy-refl y1) (eqCauchy-refl y2))
+                        (eqCauchy-sym (canonMul oneR (canonMul y1 y2)) (canonMul y1 y2)
+                          (canonMul-one-l (canonMul y1 y2)))))
+                    (eqCauchy-trans
+                      (mul z1 z2) (canonMul z1 z2) (canonMul oneR (canonMul z1 z2))
+                      (realMul-rel-canonMul z1 z1 z2 z2 cz1 cz2 (eqCauchy-refl z1) (eqCauchy-refl z2))
+                      (eqCauchy-sym (canonMul oneR (canonMul z1 z2)) (canonMul z1 z2)
+                        (canonMul-one-l (canonMul z1 z2)))))
+
+def realVecQuadForm-rel-rvecQuadForm : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    EqCauchy
+      (realVecQuadForm v)
+      (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v)) :=
+  λ (+v : RealVec3) → λ (+cv : RealVec3Cauchy v) →
+    realVecDot-rel-rvecBilin v v cv cv
+
+def realMvToRMV : evidence Π (+m : RealMV) → RMV Real :=
+  λ (+m : RealMV) → λ (b : Blade) → realMvGet b m
+
+def rmvToRealMV : evidence Π (+m : RMV Real) → RealMV :=
+  λ (+m : RMV Real) → realMv (m b0) (m b1) (m b2) (m b3) (m b4) (m b5) (m b6) (m b7)
+
+def realMvToRMV-zero : evidence
+    RMVEq Real EqCauchy (realMvToRMV realMvZero) (rmvZero Real realCommRingOps) :=
+  λ (+k : Blade) →
+    match k motive (λ (u : Blade) → EqCauchy (realMvToRMV realMvZero u) (rmvZero Real realCommRingOps u))
+      | b0 => eqCauchy-refl zeroR | b1 => eqCauchy-refl zeroR
+      | b2 => eqCauchy-refl zeroR | b3 => eqCauchy-refl zeroR
+      | b4 => eqCauchy-refl zeroR | b5 => eqCauchy-refl zeroR
+      | b6 => eqCauchy-refl zeroR | b7 => eqCauchy-refl zeroR
+
+def realMvToRMV-basis-eq : evidence
+    Π (+a : Blade) → Π (+k : Blade) →
+    {realMvToRMV (realMvBasis a) k ≡ rmvBasis Real realCommRingOps a k : Real} :=
+  λ (+a : Blade) →
+    match a motive (λ (x : Blade) → Π (+k : Blade) →
+      {realMvToRMV (realMvBasis x) k ≡ rmvBasis Real realCommRingOps x k : Real})
+      | b0 => (λ (+k : Blade) → match k motive (λ (u : Blade) → {realMvToRMV (realMvBasis b0) u ≡ rmvBasis Real realCommRingOps b0 u : Real}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b1 => (λ (+k : Blade) → match k motive (λ (u : Blade) → {realMvToRMV (realMvBasis b1) u ≡ rmvBasis Real realCommRingOps b1 u : Real}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b2 => (λ (+k : Blade) → match k motive (λ (u : Blade) → {realMvToRMV (realMvBasis b2) u ≡ rmvBasis Real realCommRingOps b2 u : Real}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b3 => (λ (+k : Blade) → match k motive (λ (u : Blade) → {realMvToRMV (realMvBasis b3) u ≡ rmvBasis Real realCommRingOps b3 u : Real}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b4 => (λ (+k : Blade) → match k motive (λ (u : Blade) → {realMvToRMV (realMvBasis b4) u ≡ rmvBasis Real realCommRingOps b4 u : Real}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b5 => (λ (+k : Blade) → match k motive (λ (u : Blade) → {realMvToRMV (realMvBasis b5) u ≡ rmvBasis Real realCommRingOps b5 u : Real}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b6 => (λ (+k : Blade) → match k motive (λ (u : Blade) → {realMvToRMV (realMvBasis b6) u ≡ rmvBasis Real realCommRingOps b6 u : Real}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+      | b7 => (λ (+k : Blade) → match k motive (λ (u : Blade) → {realMvToRMV (realMvBasis b7) u ≡ rmvBasis Real realCommRingOps b7 u : Real}) | b0 => refl | b1 => refl | b2 => refl | b3 => refl | b4 => refl | b5 => refl | b6 => refl | b7 => refl)
+
+def realMvToRMV-basis : evidence
+    Π (+a : Blade) →
+    RMVEq Real EqCauchy (realMvToRMV (realMvBasis a)) (rmvBasis Real realCommRingOps a) :=
+  λ (+a : Blade) → λ (+k : Blade) →
+    rewrite (realMvToRMV-basis-eq a k)
+      motive (λ z → EqCauchy z (rmvBasis Real realCommRingOps a k)) in
+    eqCauchy-refl (rmvBasis Real realCommRingOps a k)
+
+def realMvToRMV-fromScalar : evidence
+    Π (+r : Real) →
+    RMVEq Real EqCauchy (realMvToRMV (realMvFromScalar r))
+                        (rmvFromScalar Real realCommRingOps (realToRScal r)) :=
+  λ (+r : Real) → λ (+k : Blade) →
+    match k motive (λ (u : Blade) →
+      EqCauchy (realMvToRMV (realMvFromScalar r) u)
+               (rmvFromScalar Real realCommRingOps (realToRScal r) u))
+      | b0 => eqCauchy-refl r
+      | b1 => eqCauchy-refl zeroR | b2 => eqCauchy-refl zeroR | b3 => eqCauchy-refl zeroR
+      | b4 => eqCauchy-refl zeroR | b5 => eqCauchy-refl zeroR | b6 => eqCauchy-refl zeroR | b7 => eqCauchy-refl zeroR
+
+def realMvToRMV-embedVec : evidence
+    Π (+v : RealVec3) →
+    RMVEq Real EqCauchy (realMvToRMV (realMvEmbedVec v))
+                        (rmvEmbedVec Real realCommRingOps (realVecToRVec v)) :=
+  λ (+v : RealVec3) →
+    match v motive (λ (u : RealVec3) →
+      RMVEq Real EqCauchy (realMvToRMV (realMvEmbedVec u))
+                          (rmvEmbedVec Real realCommRingOps (realVecToRVec u)))
+      | realVec3 x y z =>
+          λ (+k : Blade) →
+            match k motive (λ (u : Blade) →
+              EqCauchy (realMvToRMV (realMvEmbedVec (realVec3 x y z)) u)
+                       (rmvEmbedVec Real realCommRingOps (realVecToRVec (realVec3 x y z)) u))
+              | b0 => eqCauchy-refl zeroR | b1 => eqCauchy-refl x | b2 => eqCauchy-refl y
+              | b3 => eqCauchy-refl zeroR | b4 => eqCauchy-refl z | b5 => eqCauchy-refl zeroR
+              | b6 => eqCauchy-refl zeroR | b7 => eqCauchy-refl zeroR
+
+def realMvToRMV-add : evidence
+    Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    RMVEq Real EqCauchy
+      (realMvToRMV (realMvAdd a b))
+      (rmvAdd Real realCommRingOps (realMvToRMV a) (realMvToRMV b)) :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    (match a motive (λ (x : RealMV) →
+      Π (+ca1 : RealMVCauchy x) →
+      RMVEq Real EqCauchy
+        (realMvToRMV (realMvAdd x b))
+        (rmvAdd Real realCommRingOps (realMvToRMV x) (realMvToRMV b)))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          (match b motive (λ (y : RealMV) →
+            Π (+cb1 : RealMVCauchy y) →
+            Π (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+            RMVEq Real EqCauchy
+              (realMvToRMV (realMvAdd (realMv a0 a1 a2 a3 a4 a5 a6 a7) y))
+              (rmvAdd Real realCommRingOps (realMvToRMV (realMv a0 a1 a2 a3 a4 a5 a6 a7)) (realMvToRMV y)))
+            | realMv c0 c1 c2 c3 c4 c5 c6 c7 =>
+                λ (+cb1 : RealMVCauchy (realMv c0 c1 c2 c3 c4 c5 c6 c7)) →
+                λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+                λ (+k : Blade) →
+                  match k motive (λ (u : Blade) →
+                    EqCauchy
+                      (realMvToRMV (realMvAdd (realMv a0 a1 a2 a3 a4 a5 a6 a7) (realMv c0 c1 c2 c3 c4 c5 c6 c7)) u)
+                      (rmvAdd Real realCommRingOps
+                        (realMvToRMV (realMv a0 a1 a2 a3 a4 a5 a6 a7))
+                        (realMvToRMV (realMv c0 c1 c2 c3 c4 c5 c6 c7)) u))
+                    | b0 => realAdd-rel-canonAdd a0 a0 c0 c0 (ca1 b0) (cb1 b0) (eqCauchy-refl a0) (eqCauchy-refl c0)
+                    | b1 => realAdd-rel-canonAdd a1 a1 c1 c1 (ca1 b1) (cb1 b1) (eqCauchy-refl a1) (eqCauchy-refl c1)
+                    | b2 => realAdd-rel-canonAdd a2 a2 c2 c2 (ca1 b2) (cb1 b2) (eqCauchy-refl a2) (eqCauchy-refl c2)
+                    | b3 => realAdd-rel-canonAdd a3 a3 c3 c3 (ca1 b3) (cb1 b3) (eqCauchy-refl a3) (eqCauchy-refl c3)
+                    | b4 => realAdd-rel-canonAdd a4 a4 c4 c4 (ca1 b4) (cb1 b4) (eqCauchy-refl a4) (eqCauchy-refl c4)
+                    | b5 => realAdd-rel-canonAdd a5 a5 c5 c5 (ca1 b5) (cb1 b5) (eqCauchy-refl a5) (eqCauchy-refl c5)
+                    | b6 => realAdd-rel-canonAdd a6 a6 c6 c6 (ca1 b6) (cb1 b6) (eqCauchy-refl a6) (eqCauchy-refl c6)
+                    | b7 => realAdd-rel-canonAdd a7 a7 c7 c7 (ca1 b7) (cb1 b7) (eqCauchy-refl a7) (eqCauchy-refl c7))
+            cb)
+      ca
+
+def realMvToRMV-neg : evidence
+    Π (+a : RealMV) → Π (+ca : RealMVCauchy a) →
+    RMVEq Real EqCauchy (realMvToRMV (realMvNeg a)) (rmvNeg Real realCommRingOps (realMvToRMV a)) :=
+  λ (+a : RealMV) → λ (+ca : RealMVCauchy a) →
+    (match a motive (λ (x : RealMV) →
+      Π (+ca1 : RealMVCauchy x) →
+      RMVEq Real EqCauchy (realMvToRMV (realMvNeg x)) (rmvNeg Real realCommRingOps (realMvToRMV x)))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+          λ (+k : Blade) →
+            match k motive (λ (u : Blade) →
+              EqCauchy (realMvToRMV (realMvNeg (realMv a0 a1 a2 a3 a4 a5 a6 a7)) u)
+                       (rmvNeg Real realCommRingOps (realMvToRMV (realMv a0 a1 a2 a3 a4 a5 a6 a7)) u))
+              | b0 => realNeg-rel-canonNeg a0 a0 (ca1 b0) (eqCauchy-refl a0)
+              | b1 => realNeg-rel-canonNeg a1 a1 (ca1 b1) (eqCauchy-refl a1)
+              | b2 => realNeg-rel-canonNeg a2 a2 (ca1 b2) (eqCauchy-refl a2)
+              | b3 => realNeg-rel-canonNeg a3 a3 (ca1 b3) (eqCauchy-refl a3)
+              | b4 => realNeg-rel-canonNeg a4 a4 (ca1 b4) (eqCauchy-refl a4)
+              | b5 => realNeg-rel-canonNeg a5 a5 (ca1 b5) (eqCauchy-refl a5)
+              | b6 => realNeg-rel-canonNeg a6 a6 (ca1 b6) (eqCauchy-refl a6)
+              | b7 => realNeg-rel-canonNeg a7 a7 (ca1 b7) (eqCauchy-refl a7))
+      ca
+
+def realMvToRMV-scale : evidence
+    Π (+s : Real) → Π (+a : RealMV) →
+    Π (+cs : Cauchy s) → Π (+ca : RealMVCauchy a) →
+    RMVEq Real EqCauchy
+      (realMvToRMV (realMvScale s a))
+      (rmvScale Real realCommRingOps (realToRScal s) (realMvToRMV a)) :=
+  λ (+s : Real) → λ (+a : RealMV) →
+  λ (+cs : Cauchy s) → λ (+ca : RealMVCauchy a) →
+    (match a motive (λ (x : RealMV) →
+      Π (+ca1 : RealMVCauchy x) →
+      RMVEq Real EqCauchy
+        (realMvToRMV (realMvScale s x))
+        (rmvScale Real realCommRingOps (realToRScal s) (realMvToRMV x)))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+          λ (+k : Blade) →
+            match k motive (λ (u : Blade) →
+              EqCauchy (realMvToRMV (realMvScale s (realMv a0 a1 a2 a3 a4 a5 a6 a7)) u)
+                       (rmvScale Real realCommRingOps (realToRScal s)
+                         (realMvToRMV (realMv a0 a1 a2 a3 a4 a5 a6 a7)) u))
+              | b0 => realMul-rel-canonMul s s a0 a0 cs (ca1 b0) (eqCauchy-refl s) (eqCauchy-refl a0)
+              | b1 => realMul-rel-canonMul s s a1 a1 cs (ca1 b1) (eqCauchy-refl s) (eqCauchy-refl a1)
+              | b2 => realMul-rel-canonMul s s a2 a2 cs (ca1 b2) (eqCauchy-refl s) (eqCauchy-refl a2)
+              | b3 => realMul-rel-canonMul s s a3 a3 cs (ca1 b3) (eqCauchy-refl s) (eqCauchy-refl a3)
+              | b4 => realMul-rel-canonMul s s a4 a4 cs (ca1 b4) (eqCauchy-refl s) (eqCauchy-refl a4)
+              | b5 => realMul-rel-canonMul s s a5 a5 cs (ca1 b5) (eqCauchy-refl s) (eqCauchy-refl a5)
+              | b6 => realMul-rel-canonMul s s a6 a6 cs (ca1 b6) (eqCauchy-refl s) (eqCauchy-refl a6)
+              | b7 => realMul-rel-canonMul s s a7 a7 cs (ca1 b7) (eqCauchy-refl s) (eqCauchy-refl a7))
+      ca
+
+def realMvToRMV-gradeInv : evidence
+    Π (+a : RealMV) → Π (+ca : RealMVCauchy a) →
+    RMVEq Real EqCauchy (realMvToRMV (realMvGradeInv a)) (rmvGradeInv Real realCommRingOps (realMvToRMV a)) :=
+  λ (+a : RealMV) → λ (+ca : RealMVCauchy a) →
+    (match a motive (λ (x : RealMV) →
+      Π (+ca1 : RealMVCauchy x) →
+      RMVEq Real EqCauchy (realMvToRMV (realMvGradeInv x)) (rmvGradeInv Real realCommRingOps (realMvToRMV x)))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+          λ (+k : Blade) →
+            match k motive (λ (u : Blade) →
+              EqCauchy (realMvToRMV (realMvGradeInv (realMv a0 a1 a2 a3 a4 a5 a6 a7)) u)
+                       (rmvGradeInv Real realCommRingOps (realMvToRMV (realMv a0 a1 a2 a3 a4 a5 a6 a7)) u))
+              | b0 => eqCauchy-refl a0
+              | b1 => realNeg-rel-canonNeg a1 a1 (ca1 b1) (eqCauchy-refl a1)
+              | b2 => realNeg-rel-canonNeg a2 a2 (ca1 b2) (eqCauchy-refl a2)
+              | b3 => eqCauchy-refl a3
+              | b4 => realNeg-rel-canonNeg a4 a4 (ca1 b4) (eqCauchy-refl a4)
+              | b5 => eqCauchy-refl a5
+              | b6 => eqCauchy-refl a6
+              | b7 => realNeg-rel-canonNeg a7 a7 (ca1 b7) (eqCauchy-refl a7))
+      ca
+
+def realMvToRMV-rev : evidence
+    Π (+a : RealMV) → Π (+ca : RealMVCauchy a) →
+    RMVEq Real EqCauchy (realMvToRMV (realMvRev a)) (rmvRev Real realCommRingOps (realMvToRMV a)) :=
+  λ (+a : RealMV) → λ (+ca : RealMVCauchy a) →
+    (match a motive (λ (x : RealMV) →
+      Π (+ca1 : RealMVCauchy x) →
+      RMVEq Real EqCauchy (realMvToRMV (realMvRev x)) (rmvRev Real realCommRingOps (realMvToRMV x)))
+      | realMv a0 a1 a2 a3 a4 a5 a6 a7 =>
+          λ (+ca1 : RealMVCauchy (realMv a0 a1 a2 a3 a4 a5 a6 a7)) →
+          λ (+k : Blade) →
+            match k motive (λ (u : Blade) →
+              EqCauchy (realMvToRMV (realMvRev (realMv a0 a1 a2 a3 a4 a5 a6 a7)) u)
+                       (rmvRev Real realCommRingOps (realMvToRMV (realMv a0 a1 a2 a3 a4 a5 a6 a7)) u))
+              | b0 => eqCauchy-refl a0
+              | b1 => eqCauchy-refl a1
+              | b2 => eqCauchy-refl a2
+              | b3 => realNeg-rel-canonNeg a3 a3 (ca1 b3) (eqCauchy-refl a3)
+              | b4 => eqCauchy-refl a4
+              | b5 => realNeg-rel-canonNeg a5 a5 (ca1 b5) (eqCauchy-refl a5)
+              | b6 => realNeg-rel-canonNeg a6 a6 (ca1 b6) (eqCauchy-refl a6)
+              | b7 => realNeg-rel-canonNeg a7 a7 (ca1 b7) (eqCauchy-refl a7))
+      ca
+
+def realAxisFactor-rel-raxisFactor : evidence
+    Π (+q : Real) → Π (+ba : Bool) → Π (+bb : Bool) →
+    EqCauchy
+      (realAxisFactor q ba bb)
+      (raxisFactor Real realCommRingOps (realToRScal q) ba bb) :=
+  λ (+q : Real) → λ (+ba : Bool) → λ (+bb : Bool) →
+    match (and ba bb) motive (λ (u : Bool) →
+      EqCauchy
+        (match u motive (λ _ → Real) | true => q | false => oneR)
+        (match u motive (λ _ → Real) | true => q | false => oneR))
+      | true => eqCauchy-refl q
+      | false => eqCauchy-refl oneR
+
+def realBladeWeight-rel-rbladeWeight : evidence
+    Π (+d : RealDiag) → Π (+a : Blade) → Π (+b : Blade) →
+    RealDiagCauchy d →
+    EqCauchy
+      (realBladeWeight d a b)
+      (rbladeWeight Real realCommRingOps (realDiagToForm d) a b) :=
+  λ (+d : RealDiag) → λ (+a : Blade) → λ (+b : Blade) →
+    match d motive (λ (d1 : RealDiag) →
+      RealDiagCauchy d1 →
+      EqCauchy
+        (realBladeWeight d1 a b)
+        (rbladeWeight Real realCommRingOps (realDiagToForm d1) a b))
+      | realDiag q1 q2 q3 =>
+          λ (cd : RealDiagCauchy (realDiag q1 q2 q3)) →
+            let (cq1, cq23) = cd in let (cq2, cq3) = cq23 in
+            realMul-rel-canonMul
+              (mul (realAxisFactor q1 (bladeBit0 a) (bladeBit0 b))
+                   (realAxisFactor q2 (bladeBit1 a) (bladeBit1 b)))
+              (canonMul
+                (raxisFactor Real realCommRingOps (realToRScal q1) (bladeBit0 a) (bladeBit0 b))
+                (raxisFactor Real realCommRingOps (realToRScal q2) (bladeBit1 a) (bladeBit1 b)))
+              (realAxisFactor q3 (bladeBit2 a) (bladeBit2 b))
+              (raxisFactor Real realCommRingOps (realToRScal q3) (bladeBit2 a) (bladeBit2 b))
+              (mul-cauchy
+                (realAxisFactor q1 (bladeBit0 a) (bladeBit0 b))
+                (realAxisFactor q2 (bladeBit1 a) (bladeBit1 b))
+                (realAxisFactor-cauchy q1 (bladeBit0 a) (bladeBit0 b) cq1)
+                (realAxisFactor-cauchy q2 (bladeBit1 a) (bladeBit1 b) cq2))
+              (realAxisFactor-cauchy q3 (bladeBit2 a) (bladeBit2 b) cq3)
+              (realMul-rel-canonMul
+                (realAxisFactor q1 (bladeBit0 a) (bladeBit0 b))
+                (raxisFactor Real realCommRingOps (realToRScal q1) (bladeBit0 a) (bladeBit0 b))
+                (realAxisFactor q2 (bladeBit1 a) (bladeBit1 b))
+                (raxisFactor Real realCommRingOps (realToRScal q2) (bladeBit1 a) (bladeBit1 b))
+                (realAxisFactor-cauchy q1 (bladeBit0 a) (bladeBit0 b) cq1)
+                (realAxisFactor-cauchy q2 (bladeBit1 a) (bladeBit1 b) cq2)
+                (realAxisFactor-rel-raxisFactor q1 (bladeBit0 a) (bladeBit0 b))
+                (realAxisFactor-rel-raxisFactor q2 (bladeBit1 a) (bladeBit1 b)))
+              (realAxisFactor-rel-raxisFactor q3 (bladeBit2 a) (bladeBit2 b))
+
+def realMvTerm-rel-rmvTerm : evidence
+    Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+i : Blade) → Π (+k : Blade) →
+    Π (+cd : RealDiagCauchy d) → Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    EqCauchy
+      (realMvTerm d a b i k)
+      (rmvTerm Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) i k) :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+i : Blade) → λ (+k : Blade) →
+  λ (+cd : RealDiagCauchy d) → λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    realSigned-rel-crSigned
+      (bladeNeg i (bladeXor i k))
+      (mul (realBladeWeight d i (bladeXor i k))
+           (mul (realMvGet i a) (realMvGet (bladeXor i k) b)))
+      (canonMul
+        (rbladeWeight Real realCommRingOps (realDiagToForm d) i (bladeXor i k))
+        (canonMul (realMvGet i a) (realMvGet (bladeXor i k) b)))
+      (mul-cauchy
+        (realBladeWeight d i (bladeXor i k))
+        (mul (realMvGet i a) (realMvGet (bladeXor i k) b))
+        (realBladeWeight-cauchy d i (bladeXor i k) cd)
+        (mul-cauchy (realMvGet i a) (realMvGet (bladeXor i k) b) (ca i) (cb (bladeXor i k))))
+      (realMul-rel-canonMul
+        (realBladeWeight d i (bladeXor i k))
+        (rbladeWeight Real realCommRingOps (realDiagToForm d) i (bladeXor i k))
+        (mul (realMvGet i a) (realMvGet (bladeXor i k) b))
+        (canonMul (realMvGet i a) (realMvGet (bladeXor i k) b))
+        (realBladeWeight-cauchy d i (bladeXor i k) cd)
+        (mul-cauchy (realMvGet i a) (realMvGet (bladeXor i k) b) (ca i) (cb (bladeXor i k)))
+        (realBladeWeight-rel-rbladeWeight d i (bladeXor i k) cd)
+        (realMul-rel-canonMul
+          (realMvGet i a) (realMvGet i a)
+          (realMvGet (bladeXor i k) b) (realMvGet (bladeXor i k) b)
+          (ca i) (cb (bladeXor i k))
+          (eqCauchy-refl (realMvGet i a))
+          (eqCauchy-refl (realMvGet (bladeXor i k) b))))
+
+def realMvDiagComp-rel-rmvMul : evidence
+    Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) → Π (+k : Blade) →
+    Π (+cd : RealDiagCauchy d) → Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    EqCauchy
+      (realMvDiagComp d a b k)
+      (rmvMul Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) k) :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) → λ (+k : Blade) →
+  λ (+cd : RealDiagCauchy d) → λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    realSum8-rel-crSum8
+      (realMvTerm d a b b0 k) (realMvTerm d a b b1 k)
+      (realMvTerm d a b b2 k) (realMvTerm d a b b3 k)
+      (realMvTerm d a b b4 k) (realMvTerm d a b b5 k)
+      (realMvTerm d a b b6 k) (realMvTerm d a b b7 k)
+      (rmvTerm Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) b0 k)
+      (rmvTerm Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) b1 k)
+      (rmvTerm Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) b2 k)
+      (rmvTerm Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) b3 k)
+      (rmvTerm Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) b4 k)
+      (rmvTerm Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) b5 k)
+      (rmvTerm Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) b6 k)
+      (rmvTerm Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) b7 k)
+      (realMvTerm-cauchy d a b b0 k cd ca cb)
+      (realMvTerm-cauchy d a b b1 k cd ca cb)
+      (realMvTerm-cauchy d a b b2 k cd ca cb)
+      (realMvTerm-cauchy d a b b3 k cd ca cb)
+      (realMvTerm-cauchy d a b b4 k cd ca cb)
+      (realMvTerm-cauchy d a b b5 k cd ca cb)
+      (realMvTerm-cauchy d a b b6 k cd ca cb)
+      (realMvTerm-cauchy d a b b7 k cd ca cb)
+      (realMvTerm-rel-rmvTerm d a b b0 k cd ca cb)
+      (realMvTerm-rel-rmvTerm d a b b1 k cd ca cb)
+      (realMvTerm-rel-rmvTerm d a b b2 k cd ca cb)
+      (realMvTerm-rel-rmvTerm d a b b3 k cd ca cb)
+      (realMvTerm-rel-rmvTerm d a b b4 k cd ca cb)
+      (realMvTerm-rel-rmvTerm d a b b5 k cd ca cb)
+      (realMvTerm-rel-rmvTerm d a b b6 k cd ca cb)
+      (realMvTerm-rel-rmvTerm d a b b7 k cd ca cb)
+
+def realMvToRMV-mulDiag : evidence
+    Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+cd : RealDiagCauchy d) → Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    RMVEq Real EqCauchy
+      (realMvToRMV (realMvMulDiag d a b))
+      (rmvMul Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b)) :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+cd : RealDiagCauchy d) → λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+  λ (+k : Blade) →
+    match k motive (λ (u : Blade) →
+      EqCauchy
+        (realMvToRMV (realMvMulDiag d a b) u)
+        (rmvMul Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b) u))
+      | b0 => realMvDiagComp-rel-rmvMul d a b b0 cd ca cb
+      | b1 => realMvDiagComp-rel-rmvMul d a b b1 cd ca cb
+      | b2 => realMvDiagComp-rel-rmvMul d a b b2 cd ca cb
+      | b3 => realMvDiagComp-rel-rmvMul d a b b3 cd ca cb
+      | b4 => realMvDiagComp-rel-rmvMul d a b b4 cd ca cb
+      | b5 => realMvDiagComp-rel-rmvMul d a b b5 cd ca cb
+      | b6 => realMvDiagComp-rel-rmvMul d a b b6 cd ca cb
+      | b7 => realMvDiagComp-rel-rmvMul d a b b7 cd ca cb
+
+def realMvToRMV-mul : evidence
+    Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    RMVEq Real EqCauchy
+      (realMvToRMV (realMvMul a b))
+      (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV a) (realMvToRMV b)) :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    realMvToRMV-mulDiag realDiagCl30 a b realDiagCl30-cauchy ca cb
+
+-- Concrete RealMV algebra laws under EqReal on Cauchy multivectors.
+def realMvMul-assoc-eqReal : evidence
+    Π (+a : RealMV) → Π (+b : RealMV) → Π (+c : RealMV) →
+    Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) → Π (+cc : RealMVCauchy c) →
+    RealMVEqReal (realMvMul (realMvMul a b) c) (realMvMul a (realMvMul b c)) :=
+  λ (+a : RealMV) → λ (+b : RealMV) → λ (+c : RealMV) →
+  λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) → λ (+cc : RealMVCauchy c) →
+    realMvEqCauchy-to-eqReal
+      (realMvMul (realMvMul a b) c)
+      (realMvMul a (realMvMul b c))
+      (realMvMul-cauchy (realMvMul a b) c (realMvMul-cauchy a b ca cb) cc)
+      (realMvMul-cauchy a (realMvMul b c) ca (realMvMul-cauchy b c cb cc))
+      (rmvEq-trans Real EqCauchy realCommRingOps realCommRingLaws
+        (realMvToRMV (realMvMul (realMvMul a b) c))
+        (rmvMul Real realCommRingOps realEuclidForm
+          (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV a) (realMvToRMV b))
+          (realMvToRMV c))
+        (realMvToRMV (realMvMul a (realMvMul b c)))
+        (rmvEq-trans Real EqCauchy realCommRingOps realCommRingLaws
+          (realMvToRMV (realMvMul (realMvMul a b) c))
+          (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV (realMvMul a b)) (realMvToRMV c))
+          (rmvMul Real realCommRingOps realEuclidForm
+            (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV a) (realMvToRMV b))
+            (realMvToRMV c))
+          (realMvToRMV-mul (realMvMul a b) c (realMvMul-cauchy a b ca cb) cc)
+          (rmvMul-cong Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+            (realMvToRMV (realMvMul a b))
+            (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV a) (realMvToRMV b))
+            (realMvToRMV c) (realMvToRMV c)
+            (realMvToRMV-mul a b ca cb)
+            (rmvEq-refl Real EqCauchy realCommRingOps realCommRingLaws (realMvToRMV c))))
+        (rmvEq-trans Real EqCauchy realCommRingOps realCommRingLaws
+          (rmvMul Real realCommRingOps realEuclidForm
+            (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV a) (realMvToRMV b))
+            (realMvToRMV c))
+          (rmvMul Real realCommRingOps realEuclidForm
+            (realMvToRMV a)
+            (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV b) (realMvToRMV c)))
+          (realMvToRMV (realMvMul a (realMvMul b c)))
+          (rmvMul-assoc Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+            (realMvToRMV a) (realMvToRMV b) (realMvToRMV c))
+          (rmvEq-trans Real EqCauchy realCommRingOps realCommRingLaws
+            (rmvMul Real realCommRingOps realEuclidForm
+              (realMvToRMV a)
+              (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV b) (realMvToRMV c)))
+            (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV a) (realMvToRMV (realMvMul b c)))
+            (realMvToRMV (realMvMul a (realMvMul b c)))
+            (rmvMul-cong Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+              (realMvToRMV a) (realMvToRMV a)
+              (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV b) (realMvToRMV c))
+              (realMvToRMV (realMvMul b c))
+              (rmvEq-refl Real EqCauchy realCommRingOps realCommRingLaws (realMvToRMV a))
+              (rmvEq-sym Real EqCauchy realCommRingOps realCommRingLaws
+                (realMvToRMV (realMvMul b c))
+                (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV b) (realMvToRMV c))
+                (realMvToRMV-mul b c cb cc)))
+            (rmvEq-sym Real EqCauchy realCommRingOps realCommRingLaws
+              (realMvToRMV (realMvMul a (realMvMul b c)))
+              (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV a) (realMvToRMV (realMvMul b c)))
+              (realMvToRMV-mul a (realMvMul b c) ca (realMvMul-cauchy b c cb cc))))))
+
+def realMvVecNormSqDiag-eqCauchy : evidence
+    Π (+d : RealDiag) → Π (+v : RealVec3) →
+    Π (+cd : RealDiagCauchy d) → Π (+cv : RealVec3Cauchy v) →
+    EqCauchy (realMvVecNormSqDiag d v) (realVecQuadFormDiag d v) :=
+  λ (+d : RealDiag) → λ (+v : RealVec3) →
+  λ (+cd : RealDiagCauchy d) → λ (+cv : RealVec3Cauchy v) →
+    eqCauchy-trans
+      (realMvVecNormSqDiag d v)
+      (rmvVecNormSq Real realCommRingOps (realDiagToForm d) (realVecToRVec v))
+      (realVecQuadFormDiag d v)
+      (eqCauchy-trans
+        (realMvVecNormSqDiag d v)
+        (rmvMul Real realCommRingOps (realDiagToForm d)
+          (realMvToRMV (realMvEmbedVec v)) (realMvToRMV (realMvEmbedVec v)) b0)
+        (rmvVecNormSq Real realCommRingOps (realDiagToForm d) (realVecToRVec v))
+        (realMvToRMV-mulDiag d (realMvEmbedVec v) (realMvEmbedVec v)
+          cd (realMvEmbedVec-cauchy v cv) (realMvEmbedVec-cauchy v cv) b0)
+        (rmvMul-cong Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d)
+          (realMvToRMV (realMvEmbedVec v))
+          (rmvEmbedVec Real realCommRingOps (realVecToRVec v))
+          (realMvToRMV (realMvEmbedVec v))
+          (rmvEmbedVec Real realCommRingOps (realVecToRVec v))
+          (realMvToRMV-embedVec v)
+          (realMvToRMV-embedVec v)
+          b0))
+      (eqCauchy-trans
+        (rmvVecNormSq Real realCommRingOps (realDiagToForm d) (realVecToRVec v))
+        (rvecQuadForm Real realCommRingOps (realDiagToForm d) (realVecToRVec v))
+        (realVecQuadFormDiag d v)
+        (rmvVecNormSq-eq-quadForm Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d)
+          (realVecToRVec v))
+        (eqCauchy-sym
+          (realVecQuadFormDiag d v)
+          (rvecQuadForm Real realCommRingOps (realDiagToForm d) (realVecToRVec v))
+          (realVecBilinDiag-rel-rvecBilin d v v cd cv cv)))
+
+def realMvVecNormSqDiag-eqReal : evidence
+    Π (+d : RealDiag) → Π (+v : RealVec3) →
+    Π (+cd : RealDiagCauchy d) → Π (+cv : RealVec3Cauchy v) →
+    EqReal (realMvVecNormSqDiag d v) (realVecQuadFormDiag d v) :=
+  λ (+d : RealDiag) → λ (+v : RealVec3) →
+  λ (+cd : RealDiagCauchy d) → λ (+cv : RealVec3Cauchy v) →
+    eqCauchy-to-eqReal
+      (realMvVecNormSqDiag d v)
+      (realVecQuadFormDiag d v)
+      (realMvVecNormSqDiag-cauchy d v cd cv)
+      (realVecQuadFormDiag-cauchy d v cd cv)
+      (realMvVecNormSqDiag-eqCauchy d v cd cv)
+
+def realMvVecNormSq-eqCauchy : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    EqCauchy (realMvVecNormSq v) (realVecQuadForm v) :=
+  λ (+v : RealVec3) → λ (+cv : RealVec3Cauchy v) →
+    eqCauchy-trans
+      (realMvVecNormSq v)
+      (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+      (realVecQuadForm v)
+      (eqCauchy-trans
+        (realMvVecNormSq v)
+        (realVecQuadFormDiag realDiagCl30 v)
+        (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+        (realMvVecNormSqDiag-eqCauchy realDiagCl30 v realDiagCl30-cauchy cv)
+        (realVecBilinDiag-rel-rvecBilin realDiagCl30 v v realDiagCl30-cauchy cv cv))
+      (eqCauchy-sym
+        (realVecQuadForm v)
+        (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+        (realVecQuadForm-rel-rvecQuadForm v cv))
+
+def realMvVecNormSq-eqReal : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    EqReal (realMvVecNormSq v) (realVecQuadForm v) :=
+  λ (+v : RealVec3) → λ (+cv : RealVec3Cauchy v) →
+    eqCauchy-to-eqReal
+      (realMvVecNormSq v)
+      (realVecQuadForm v)
+      (realMvVecNormSq-cauchy v cv)
+      (realVecQuadForm-cauchy v cv)
+      (realMvVecNormSq-eqCauchy v cv)
+
+
+-- ===========================================================================
+-- 4. Euclidean Real Clifford Algebra RealCl3 / RealMVQ, Universal Property,
+--    Equivalence, Sanity Specs, General Diagonal Signatures RealCl3Diag,
+--    and Quotient-Tower Run Agreement
+-- ===========================================================================
+
+-- 4a. Walled blade quotient RealMVQ := RMVQ Real EqCauchy.
+def RealMVQ : spec Type :=
+  RMVQ Real EqCauchy
+
+def realMvToQ : evidence Π (+m : RealMV) → RealMVQ :=
+  λ (+m : RealMV) → rmvToQ Real EqCauchy (realMvToRMV m)
+
+def realMvqIsSet : evidence isSet RealMVQ :=
+  rmvqIsSet Real EqCauchy
+
+def realMvqPathIsProp : evidence hasPropPaths RealMVQ :=
+  rmvqPathIsProp Real EqCauchy
+
+def realMvqIota : evidence Π (+v : RealVec3) → RealMVQ :=
+  λ (+v : RealVec3) → rmvqIota Real EqCauchy realCommRingOps (realVecToRVec v)
+
+def realMvqScal : evidence Π (+r : Real) → RealMVQ :=
+  λ (+r : Real) → rmvqScal Real EqCauchy realCommRingOps (realToRScal r)
+
+def realMvqZero : evidence RealMVQ :=
+  rmvqZero Real EqCauchy realCommRingOps
+
+def realMvqOne : evidence RealMVQ :=
+  rmvqOne Real EqCauchy realCommRingOps
+
+def realMvqBasis : evidence Π (+b : Blade) → RealMVQ :=
+  rmvqBasis Real EqCauchy realCommRingOps
+
+def realMvqAxis : evidence Π (+ax : Axis) → RealMVQ :=
+  λ (+ax : Axis) → rmvqAxis Real EqCauchy realCommRingOps ax
+
+def realMvqE1 : evidence RealMVQ := realMvqBasis b1
+def realMvqE2 : evidence RealMVQ := realMvqBasis b2
+def realMvqE12 : evidence RealMVQ := realMvqBasis b3
+def realMvqE3 : evidence RealMVQ := realMvqBasis b4
+def realMvqE13 : evidence RealMVQ := realMvqBasis b5
+def realMvqE23 : evidence RealMVQ := realMvqBasis b6
+def realMvqE123 : evidence RealMVQ := realMvqBasis b7
+
+def realMvqAdd : evidence Π (m : RealMVQ) → Π (n : RealMVQ) → RealMVQ :=
+  rmvqAdd Real EqCauchy realCommRingOps realCommRingLaws
+
+def realMvqNeg : evidence Π (m : RealMVQ) → RealMVQ :=
+  rmvqNeg Real EqCauchy realCommRingOps realCommRingLaws
+
+def realMvqScale : evidence Π (+s : Real) → Π (m : RealMVQ) → RealMVQ :=
+  λ (+s : Real) → rmvqScale Real EqCauchy realCommRingOps realCommRingLaws (realToRScal s)
+
+def realMvqMul : evidence Π (m : RealMVQ) → Π (n : RealMVQ) → RealMVQ :=
+  rmvqMul Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realMvqGradeInv : evidence Π (m : RealMVQ) → RealMVQ :=
+  rmvqGradeInv Real EqCauchy realCommRingOps realCommRingLaws
+
+def realMvqRev : evidence Π (m : RealMVQ) → RealMVQ :=
+  rmvqRev Real EqCauchy realCommRingOps realCommRingLaws
+
+-- 4b. Walled set-quotient specification RealCl3 := RCl3 Real EqCauchy realCommRingOps realEuclidForm.
+def RealCl3 : spec Type :=
+  RCl3 Real EqCauchy realCommRingOps realEuclidForm
+
+def realCl3IsSet : evidence isSet RealCl3 :=
+  rcl3IsSet Real EqCauchy realCommRingOps realEuclidForm
+
+def realCl3PathIsProp : evidence hasPropPaths RealCl3 :=
+  rcl3PathIsProp Real EqCauchy realCommRingOps realEuclidForm
+
+def realClIota : evidence Π (+v : RealVec3) → RealCl3 :=
+  λ (+v : RealVec3) → rclIota Real EqCauchy realCommRingOps realEuclidForm (realVecToRVec v)
+
+def realClScal : evidence Π (+r : Real) → RealCl3 :=
+  λ (+r : Real) → rclScal Real EqCauchy realCommRingOps realEuclidForm (realToRScal r)
+
+def realClZero : evidence RealCl3 :=
+  rclZero Real EqCauchy realCommRingOps realEuclidForm
+
+def realClOne : evidence RealCl3 :=
+  rclOne Real EqCauchy realCommRingOps realEuclidForm
+
+def realClAdd : evidence Π (x : RealCl3) → Π (y : RealCl3) → RealCl3 :=
+  rclAdd Real EqCauchy realCommRingOps realEuclidForm
+
+def realClMul : evidence Π (x : RealCl3) → Π (y : RealCl3) → RealCl3 :=
+  rclMul Real EqCauchy realCommRingOps realEuclidForm
+
+def realClNeg : evidence Π (x : RealCl3) → RealCl3 :=
+  rclNeg Real EqCauchy realCommRingOps realEuclidForm
+
+def realClScale : evidence Π (+r : Real) → Π (x : RealCl3) → RealCl3 :=
+  λ (+r : Real) → rclScale Real EqCauchy realCommRingOps realEuclidForm (realToRScal r)
+
+def realClSigned : evidence Π (s : Bool) → Π (x : RealCl3) → RealCl3 :=
+  rclSigned Real EqCauchy realCommRingOps realEuclidForm
+
+def realClBasis : evidence Π (+b : Blade) → RealCl3 :=
+  λ (+b : Blade) → rclBasis Real EqCauchy realCommRingOps realEuclidForm b
+
+def realClAxis : evidence Π (+ax : Axis) → RealCl3 :=
+  λ (+ax : Axis) → rclAxis Real EqCauchy realCommRingOps realEuclidForm ax
+
+def realClE1 : evidence RealCl3 := realClBasis b1
+def realClE2 : evidence RealCl3 := realClBasis b2
+def realClE3 : evidence RealCl3 := realClBasis b4
+
+def realClSq : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    {realClMul (realClIota v) (realClIota v) ≡ realClScal (realVecQuadForm v) : (_ : I) → RealCl3} :=
+  λ (+v : RealVec3) → λ (+cv : RealVec3Cauchy v) →
+    transP RealCl3
+      (realClMul (realClIota v) (realClIota v))
+      (rclScal Real EqCauchy realCommRingOps realEuclidForm
+        (rsVecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v)))
+      (realClScal (realVecQuadForm v))
+      (rclSq Real EqCauchy realCommRingOps realEuclidForm (realVecToRVec v))
+      (rclScal-eq Real EqCauchy realCommRingOps realEuclidForm
+        (rsVecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+        (realToRScal (realVecQuadForm v))
+        (eqCauchy-sym
+          (realVecQuadForm v)
+          (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+          (realVecQuadForm-rel-rvecQuadForm v cv)))
+
+-- 4c. Eliminator realCl3Rec and stacked universal property over (RealVec3, Real)
+--     with hypotheses restricted to Cauchy scalars and vectors.
+def realCl3LiftNegR : evidence
+    Π (-A : Type) → Π (scalA : Real → A) → Π (addA : A → A → A) → Π (mulA : A → A → A) →
+    Π (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+    Π (hAddNegR : Π (x : A) → {addA x (mulA (scalA (neg oneR)) x) ≡ scalA zeroR : (_ : I) → A}) →
+    Π (x : A) → {addA x (mulA (scalA (canonNeg oneR)) x) ≡ scalA zeroR : (_ : I) → A} :=
+  λ (-A : Type) → λ (scalA : Real → A) → λ (addA : A → A → A) → λ (mulA : A → A → A) →
+  λ (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+  λ (hAddNegR : Π (x : A) → {addA x (mulA (scalA (neg oneR)) x) ≡ scalA zeroR : (_ : I) → A}) →
+  λ (x : A) →
+    transP A
+      (clApply2 A A A addA x (clApply2 A A A mulA (clApply1 Real A scalA (canonNeg oneR)) x))
+      (clApply2 A A A addA x (clApply2 A A A mulA (clApply1 Real A scalA (neg oneR)) x))
+      (clApply1 Real A scalA zeroR)
+      (congP2Arg A A A addA
+        x x
+        (clApply2 A A A mulA (clApply1 Real A scalA (canonNeg oneR)) x)
+        (clApply2 A A A mulA (clApply1 Real A scalA (neg oneR)) x)
+        (reflP A x)
+        (congP2Arg A A A mulA
+          (clApply1 Real A scalA (canonNeg oneR))
+          (clApply1 Real A scalA (neg oneR))
+          x x
+          (hScalEq (canonNeg oneR) (neg oneR)
+            (eqCauchy-sym (neg oneR) (canonNeg oneR)
+              (realNeg-rel-canonNeg oneR oneR oneR-cauchy (eqCauchy-refl oneR))))
+          (reflP A x)))
+      (hAddNegR x)
+
+def realCl3LiftScalAdd : evidence
+    Π (-A : Type) → Π (scalA : Real → A) → Π (addA : A → A → A) →
+    Π (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+    Π (hScalAdd : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s →
+                    {addA (scalA r) (scalA s) ≡ scalA (add r s) : (_ : I) → A}) →
+    Π (+r : RScal Real) → Π (+s : RScal Real) →
+    {addA (scalA (r tt)) (scalA (s tt)) ≡ scalA (canonAdd (r tt) (s tt)) : (_ : I) → A} :=
+  λ (-A : Type) → λ (scalA : Real → A) → λ (addA : A → A → A) →
+  λ (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+  λ (hScalAdd : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s →
+                  {addA (scalA r) (scalA s) ≡ scalA (add r s) : (_ : I) → A}) →
+  λ (+r : RScal Real) → λ (+s : RScal Real) →
+    transP A
+      (clApply2 A A A addA (clApply1 Real A scalA (r tt)) (clApply1 Real A scalA (s tt)))
+      (clApply2 A A A addA (clApply1 Real A scalA (canonReal (r tt))) (clApply1 Real A scalA (canonReal (s tt))))
+      (clApply1 Real A scalA (canonAdd (r tt) (s tt)))
+      (congP2Arg A A A addA
+        (clApply1 Real A scalA (r tt)) (clApply1 Real A scalA (canonReal (r tt)))
+        (clApply1 Real A scalA (s tt)) (clApply1 Real A scalA (canonReal (s tt)))
+        (hScalEq (r tt) (canonReal (r tt)) (eqCauchy-sym (canonReal (r tt)) (r tt) (canonReal-idem (r tt))))
+        (hScalEq (s tt) (canonReal (s tt)) (eqCauchy-sym (canonReal (s tt)) (s tt) (canonReal-idem (s tt)))))
+      (hScalAdd (canonReal (r tt)) (canonReal (s tt)) (canonReal-cauchy (r tt)) (canonReal-cauchy (s tt)))
+
+def realCl3LiftScalMul : evidence
+    Π (-A : Type) → Π (scalA : Real → A) → Π (mulA : A → A → A) →
+    Π (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+    Π (hScalMul : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s →
+                    {mulA (scalA r) (scalA s) ≡ scalA (mul r s) : (_ : I) → A}) →
+    Π (+r : RScal Real) → Π (+s : RScal Real) →
+    {mulA (scalA (r tt)) (scalA (s tt)) ≡ scalA (canonMul (r tt) (s tt)) : (_ : I) → A} :=
+  λ (-A : Type) → λ (scalA : Real → A) → λ (mulA : A → A → A) →
+  λ (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+  λ (hScalMul : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s →
+                  {mulA (scalA r) (scalA s) ≡ scalA (mul r s) : (_ : I) → A}) →
+  λ (+r : RScal Real) → λ (+s : RScal Real) →
+    transP A
+      (clApply2 A A A mulA (clApply1 Real A scalA (r tt)) (clApply1 Real A scalA (s tt)))
+      (clApply2 A A A mulA (clApply1 Real A scalA (canonReal (r tt))) (clApply1 Real A scalA (canonReal (s tt))))
+      (clApply1 Real A scalA (canonMul (r tt) (s tt)))
+      (congP2Arg A A A mulA
+        (clApply1 Real A scalA (r tt)) (clApply1 Real A scalA (canonReal (r tt)))
+        (clApply1 Real A scalA (s tt)) (clApply1 Real A scalA (canonReal (s tt)))
+        (hScalEq (r tt) (canonReal (r tt)) (eqCauchy-sym (canonReal (r tt)) (r tt) (canonReal-idem (r tt))))
+        (hScalEq (s tt) (canonReal (s tt)) (eqCauchy-sym (canonReal (s tt)) (s tt) (canonReal-idem (s tt)))))
+      (hScalMul (canonReal (r tt)) (canonReal (s tt)) (canonReal-cauchy (r tt)) (canonReal-cauchy (s tt)))
+
+def realCl3LiftIotaAdd : evidence
+    Π (-A : Type) → Π (fV : RealVec3 → A) → Π (addA : A → A → A) →
+    Π (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+    Π (hIotaAdd : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3Cauchy u → RealVec3Cauchy v →
+                    {addA (fV u) (fV v) ≡ fV (realVecAdd u v) : (_ : I) → A}) →
+    Π (+u : RVec3 Real) → Π (+v : RVec3 Real) →
+    {addA (fV (rvecToRealVec u)) (fV (rvecToRealVec v))
+     ≡ fV (rvecToRealVec (rvecAdd Real realCommRingOps u v)) : (_ : I) → A} :=
+  λ (-A : Type) → λ (fV : RealVec3 → A) → λ (addA : A → A → A) →
+  λ (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+  λ (hIotaAdd : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3Cauchy u → RealVec3Cauchy v →
+                  {addA (fV u) (fV v) ≡ fV (realVecAdd u v) : (_ : I) → A}) →
+  λ (+u : RVec3 Real) → λ (+v : RVec3 Real) →
+    transP A
+      (clApply2 A A A addA (clApply1 RealVec3 A fV (rvecToRealVec u)) (clApply1 RealVec3 A fV (rvecToRealVec v)))
+      (clApply2 A A A addA (clApply1 RealVec3 A fV (canonRealVec u)) (clApply1 RealVec3 A fV (canonRealVec v)))
+      (clApply1 RealVec3 A fV (rvecToRealVec (rvecAdd Real realCommRingOps u v)))
+      (congP2Arg A A A addA
+        (clApply1 RealVec3 A fV (rvecToRealVec u)) (clApply1 RealVec3 A fV (canonRealVec u))
+        (clApply1 RealVec3 A fV (rvecToRealVec v)) (clApply1 RealVec3 A fV (canonRealVec v))
+        (symP A (clApply1 RealVec3 A fV (canonRealVec u)) (clApply1 RealVec3 A fV (rvecToRealVec u))
+          (hIotaEq (canonRealVec u) (rvecToRealVec u) (canonRealVec-idem u)))
+        (symP A (clApply1 RealVec3 A fV (canonRealVec v)) (clApply1 RealVec3 A fV (rvecToRealVec v))
+          (hIotaEq (canonRealVec v) (rvecToRealVec v) (canonRealVec-idem v))))
+      (hIotaAdd (canonRealVec u) (canonRealVec v) (canonRealVec-cauchy u) (canonRealVec-cauchy v))
+
+def realCl3LiftIotaScale : evidence
+    Π (-A : Type) → Π (fV : RealVec3 → A) → Π (scalA : Real → A) → Π (mulA : A → A → A) →
+    Π (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+    Π (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+    Π (hIotaScale : Π (+r : Real) → Π (+v : RealVec3) → Cauchy r → RealVec3Cauchy v →
+                      {mulA (scalA r) (fV v) ≡ fV (realVecScale r v) : (_ : I) → A}) →
+    Π (+r : RScal Real) → Π (+v : RVec3 Real) →
+    {mulA (scalA (r tt)) (fV (rvecToRealVec v))
+     ≡ fV (rvecToRealVec (rvecScale Real realCommRingOps r v)) : (_ : I) → A} :=
+  λ (-A : Type) → λ (fV : RealVec3 → A) → λ (scalA : Real → A) → λ (mulA : A → A → A) →
+  λ (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+  λ (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+  λ (hIotaScale : Π (+r : Real) → Π (+v : RealVec3) → Cauchy r → RealVec3Cauchy v →
+                    {mulA (scalA r) (fV v) ≡ fV (realVecScale r v) : (_ : I) → A}) →
+  λ (+r : RScal Real) → λ (+v : RVec3 Real) →
+    transP A
+      (clApply2 A A A mulA (clApply1 Real A scalA (r tt)) (clApply1 RealVec3 A fV (rvecToRealVec v)))
+      (clApply2 A A A mulA (clApply1 Real A scalA (canonReal (r tt))) (clApply1 RealVec3 A fV (canonRealVec v)))
+      (clApply1 RealVec3 A fV (rvecToRealVec (rvecScale Real realCommRingOps r v)))
+      (congP2Arg A A A mulA
+        (clApply1 Real A scalA (r tt)) (clApply1 Real A scalA (canonReal (r tt)))
+        (clApply1 RealVec3 A fV (rvecToRealVec v)) (clApply1 RealVec3 A fV (canonRealVec v))
+        (hScalEq (r tt) (canonReal (r tt)) (eqCauchy-sym (canonReal (r tt)) (r tt) (canonReal-idem (r tt))))
+        (symP A (clApply1 RealVec3 A fV (canonRealVec v)) (clApply1 RealVec3 A fV (rvecToRealVec v))
+          (hIotaEq (canonRealVec v) (rvecToRealVec v) (canonRealVec-idem v))))
+      (hIotaScale (canonReal (r tt)) (canonRealVec v) (canonReal-cauchy (r tt)) (canonRealVec-cauchy v))
+
+def realCl3LiftSq : evidence
+    Π (-A : Type) → Π (fV : RealVec3 → A) → Π (scalA : Real → A) → Π (mulA : A → A → A) →
+    Π (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+    Π (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+    Π (hSq : Π (+v : RealVec3) → RealVec3Cauchy v →
+               {mulA (fV v) (fV v) ≡ scalA (realVecQuadForm v) : (_ : I) → A}) →
+    Π (+v : RVec3 Real) →
+    {mulA (fV (rvecToRealVec v)) (fV (rvecToRealVec v))
+     ≡ scalA (rvecQuadForm Real realCommRingOps realEuclidForm v) : (_ : I) → A} :=
+  λ (-A : Type) → λ (fV : RealVec3 → A) → λ (scalA : Real → A) → λ (mulA : A → A → A) →
+  λ (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+  λ (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+  λ (hSq : Π (+v : RealVec3) → RealVec3Cauchy v →
+             {mulA (fV v) (fV v) ≡ scalA (realVecQuadForm v) : (_ : I) → A}) →
+  λ (+v : RVec3 Real) →
+    transP A
+      (clApply2 A A A mulA (clApply1 RealVec3 A fV (rvecToRealVec v)) (clApply1 RealVec3 A fV (rvecToRealVec v)))
+      (clApply2 A A A mulA (clApply1 RealVec3 A fV (canonRealVec v)) (clApply1 RealVec3 A fV (canonRealVec v)))
+      (clApply1 Real A scalA (rvecQuadForm Real realCommRingOps realEuclidForm v))
+      (congP2Arg A A A mulA
+        (clApply1 RealVec3 A fV (rvecToRealVec v)) (clApply1 RealVec3 A fV (canonRealVec v))
+        (clApply1 RealVec3 A fV (rvecToRealVec v)) (clApply1 RealVec3 A fV (canonRealVec v))
+        (symP A (clApply1 RealVec3 A fV (canonRealVec v)) (clApply1 RealVec3 A fV (rvecToRealVec v))
+          (hIotaEq (canonRealVec v) (rvecToRealVec v) (canonRealVec-idem v)))
+        (symP A (clApply1 RealVec3 A fV (canonRealVec v)) (clApply1 RealVec3 A fV (rvecToRealVec v))
+          (hIotaEq (canonRealVec v) (rvecToRealVec v) (canonRealVec-idem v))))
+      (transP A
+        (clApply2 A A A mulA (clApply1 RealVec3 A fV (canonRealVec v)) (clApply1 RealVec3 A fV (canonRealVec v)))
+        (clApply1 Real A scalA (realVecQuadForm (canonRealVec v)))
+        (clApply1 Real A scalA (rvecQuadForm Real realCommRingOps realEuclidForm v))
+        (hSq (canonRealVec v) (canonRealVec-cauchy v))
+        (hScalEq
+          (realVecQuadForm (canonRealVec v))
+          (rvecQuadForm Real realCommRingOps realEuclidForm v)
+          (eqCauchy-trans
+            (realVecQuadForm (canonRealVec v))
+            (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec (canonRealVec v)))
+            (rvecQuadForm Real realCommRingOps realEuclidForm v)
+            (realVecQuadForm-rel-rvecQuadForm (canonRealVec v) (canonRealVec-cauchy v))
+            (rvecQuadForm-eq Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+              (realVecToRVec (canonRealVec v)) v
+              (canonRealVec-idem v)))))
+
+def realCl3Rec : evidence
+    Π (-A : Type) → Π (hp : hasPropPaths A) →
+    Π (fV : RealVec3 → A) → Π (scalA : Real → A) → Π (addA : A → A → A) → Π (mulA : A → A → A) →
+    Π (hAddAssoc : Π (x : A) → Π (y : A) → Π (z : A) → {addA (addA x y) z ≡ addA x (addA y z) : (_ : I) → A}) →
+    Π (hAddComm : Π (x : A) → Π (y : A) → {addA x y ≡ addA y x : (_ : I) → A}) →
+    Π (hAddZeroL : Π (x : A) → {addA (scalA zeroR) x ≡ x : (_ : I) → A}) →
+    Π (hAddNegR : Π (x : A) → {addA x (mulA (scalA (neg oneR)) x) ≡ scalA zeroR : (_ : I) → A}) →
+    Π (hMulAssoc : Π (x : A) → Π (y : A) → Π (z : A) → {mulA (mulA x y) z ≡ mulA x (mulA y z) : (_ : I) → A}) →
+    Π (hMulOneL : Π (x : A) → {mulA (scalA oneR) x ≡ x : (_ : I) → A}) →
+    Π (hMulOneR : Π (x : A) → {mulA x (scalA oneR) ≡ x : (_ : I) → A}) →
+    Π (hDistL : Π (x : A) → Π (y : A) → Π (z : A) → {mulA x (addA y z) ≡ addA (mulA x y) (mulA x z) : (_ : I) → A}) →
+    Π (hDistR : Π (x : A) → Π (y : A) → Π (z : A) → {mulA (addA x y) z ≡ addA (mulA x z) (mulA y z) : (_ : I) → A}) →
+    Π (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+    Π (hScalAdd : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s → {addA (scalA r) (scalA s) ≡ scalA (add r s) : (_ : I) → A}) →
+    Π (hScalMul : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s → {mulA (scalA r) (scalA s) ≡ scalA (mul r s) : (_ : I) → A}) →
+    Π (hScalComm : Π (+r : Real) → Π (x : A) → {mulA (scalA r) x ≡ mulA x (scalA r) : (_ : I) → A}) →
+    Π (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+    Π (hIotaAdd : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3Cauchy u → RealVec3Cauchy v → {addA (fV u) (fV v) ≡ fV (realVecAdd u v) : (_ : I) → A}) →
+    Π (hIotaScale : Π (+r : Real) → Π (+v : RealVec3) → Cauchy r → RealVec3Cauchy v → {mulA (scalA r) (fV v) ≡ fV (realVecScale r v) : (_ : I) → A}) →
+    Π (hSq : Π (+v : RealVec3) → RealVec3Cauchy v → {mulA (fV v) (fV v) ≡ scalA (realVecQuadForm v) : (_ : I) → A}) →
+    Π (x : RealCl3) → A :=
+  λ (-A : Type) → λ (hp : hasPropPaths A) →
+  λ (fV : RealVec3 → A) → λ (scalA : Real → A) → λ (addA : A → A → A) → λ (mulA : A → A → A) →
+  λ (hAddAssoc : Π (x : A) → Π (y : A) → Π (z : A) → {addA (addA x y) z ≡ addA x (addA y z) : (_ : I) → A}) →
+  λ (hAddComm : Π (x : A) → Π (y : A) → {addA x y ≡ addA y x : (_ : I) → A}) →
+  λ (hAddZeroL : Π (x : A) → {addA (scalA zeroR) x ≡ x : (_ : I) → A}) →
+  λ (hAddNegR : Π (x : A) → {addA x (mulA (scalA (neg oneR)) x) ≡ scalA zeroR : (_ : I) → A}) →
+  λ (hMulAssoc : Π (x : A) → Π (y : A) → Π (z : A) → {mulA (mulA x y) z ≡ mulA x (mulA y z) : (_ : I) → A}) →
+  λ (hMulOneL : Π (x : A) → {mulA (scalA oneR) x ≡ x : (_ : I) → A}) →
+  λ (hMulOneR : Π (x : A) → {mulA x (scalA oneR) ≡ x : (_ : I) → A}) →
+  λ (hDistL : Π (x : A) → Π (y : A) → Π (z : A) → {mulA x (addA y z) ≡ addA (mulA x y) (mulA x z) : (_ : I) → A}) →
+  λ (hDistR : Π (x : A) → Π (y : A) → Π (z : A) → {mulA (addA x y) z ≡ addA (mulA x z) (mulA y z) : (_ : I) → A}) →
+  λ (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+  λ (hScalAdd : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s → {addA (scalA r) (scalA s) ≡ scalA (add r s) : (_ : I) → A}) →
+  λ (hScalMul : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s → {mulA (scalA r) (scalA s) ≡ scalA (mul r s) : (_ : I) → A}) →
+  λ (hScalComm : Π (+r : Real) → Π (x : A) → {mulA (scalA r) x ≡ mulA x (scalA r) : (_ : I) → A}) →
+  λ (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+  λ (hIotaAdd : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3Cauchy u → RealVec3Cauchy v → {addA (fV u) (fV v) ≡ fV (realVecAdd u v) : (_ : I) → A}) →
+  λ (hIotaScale : Π (+r : Real) → Π (+v : RealVec3) → Cauchy r → RealVec3Cauchy v → {mulA (scalA r) (fV v) ≡ fV (realVecScale r v) : (_ : I) → A}) →
+  λ (hSq : Π (+v : RealVec3) → RealVec3Cauchy v → {mulA (fV v) (fV v) ≡ scalA (realVecQuadForm v) : (_ : I) → A}) →
+    rcl3Rec Real EqCauchy realCommRingOps realEuclidForm A hp
+      (λ (+v : RVec3 Real) → clApply1 RealVec3 A fV (rvecToRealVec v))
+      (λ (+r : RScal Real) → clApply1 Real A scalA (r tt))
+      addA mulA
+      hAddAssoc hAddComm hAddZeroL
+      (realCl3LiftNegR A scalA addA mulA hScalEq hAddNegR)
+      hMulAssoc hMulOneL hMulOneR hDistL hDistR
+      (λ (+r : RScal Real) → λ (+s : RScal Real) → hScalEq (r tt) (s tt))
+      (realCl3LiftScalAdd A scalA addA hScalEq hScalAdd)
+      (realCl3LiftScalMul A scalA mulA hScalEq hScalMul)
+      (λ (+r : RScal Real) → hScalComm (r tt))
+      (λ (+u : RVec3 Real) → λ (+v : RVec3 Real) → hIotaEq (rvecToRealVec u) (rvecToRealVec v))
+      (realCl3LiftIotaAdd A fV addA hIotaEq hIotaAdd)
+      (realCl3LiftIotaScale A fV scalA mulA hScalEq hIotaEq hIotaScale)
+      (realCl3LiftSq A fV scalA mulA hScalEq hIotaEq hSq)
+
+def RealCl3HomSpec : spec
+    Π (A : Type) →
+    Π (fV : RealVec3 → A) → Π (scalA : Real → A) → Π (addA : A → A → A) → Π (mulA : A → A → A) →
+    Π (h : RealCl3 → A) → Type :=
+  λ (A : Type) → λ (fV : RealVec3 → A) → λ (scalA : Real → A) → λ (addA : A → A → A) → λ (mulA : A → A → A) →
+  λ (h : RealCl3 → A) →
+    (Π (+v : RealVec3) → {h (realClIota v) ≡ fV v : (_ : I) → A}) ×
+    ((Π (+r : Real) → {h (realClScal r) ≡ scalA r : (_ : I) → A}) ×
+      (({h realClZero ≡ scalA zeroR : (_ : I) → A}) ×
+        (({h realClOne ≡ scalA oneR : (_ : I) → A}) ×
+          ((Π (x : RealCl3) → Π (y : RealCl3) → {h (realClAdd x y) ≡ addA (h x) (h y) : (_ : I) → A}) ×
+            (Π (x : RealCl3) → Π (y : RealCl3) → {h (realClMul x y) ≡ mulA (h x) (h y) : (_ : I) → A})))))
+
+def RealCl3UniversalSpec : spec
+    Π (A : Type) →
+    Π (fV : RealVec3 → A) → Π (scalA : Real → A) → Π (addA : A → A → A) → Π (mulA : A → A → A) →
+    Π (h : RealCl3 → A) → Type :=
+  λ (A : Type) → λ (fV : RealVec3 → A) → λ (scalA : Real → A) → λ (addA : A → A → A) → λ (mulA : A → A → A) →
+  λ (h : RealCl3 → A) →
+    RealCl3HomSpec A fV scalA addA mulA h ×
+    ((Π (g : RealCl3 → A) → RealCl3HomSpec A fV scalA addA mulA g →
+        Π (x : RealCl3) → {g x ≡ h x : (_ : I) → A}) ×
+      (Π (g : RealCl3 → A) → RealCl3HomSpec A fV scalA addA mulA g →
+        {(λ (x : RealCl3) → g x) ≡ (λ (x : RealCl3) → h x) : (_ : I) → RealCl3 → A}))
+
+def clApplyReal : evidence
+    Π (-B : Real → Type) → Π (f : Π (+r : Real) → B r) → Π (+r : Real) → B r :=
+  λ (-B : Real → Type) → λ (f : Π (+r : Real) → B r) → λ (+r : Real) → f r
+
+def realCl3-univ-scal-to-units : evidence
+    Π (-A : Type) → Π (scalA : Real → A) → Π (h : RealCl3 → A) →
+    (Π (+r : Real) → {h (realClScal r) ≡ scalA r : (_ : I) → A}) →
+    {h realClZero ≡ scalA zeroR : (_ : I) → A} × {h realClOne ≡ scalA oneR : (_ : I) → A} :=
+  λ (-A : Type) → λ (scalA : Real → A) → λ (h : RealCl3 → A) →
+  λ (hs : Π (+r : Real) → {h (realClScal r) ≡ scalA r : (_ : I) → A}) →
+    (clApplyReal (λ (r : Real) → {h (realClScal r) ≡ scalA r : (_ : I) → A}) hs zeroR,
+     clApplyReal (λ (r : Real) → {h (realClScal r) ≡ scalA r : (_ : I) → A}) hs oneR)
+
+def realCl3-univ-pw-to-ext : evidence
+    Π (-A : Type) → Π (g : RealCl3 → A) → Π (h : RealCl3 → A) →
+    (Π (x : RealCl3) → {g x ≡ h x : (_ : I) → A}) →
+    {(λ (x : RealCl3) → g x) ≡ (λ (x : RealCl3) → h x) : (_ : I) → RealCl3 → A} :=
+  rcl3-univ-pw-to-ext Real EqCauchy realCommRingOps realEuclidForm
+
+def realCl3-univ-ext-to-pw : evidence
+    Π (-A : Type) → Π (g : RealCl3 → A) → Π (h : RealCl3 → A) →
+    {(λ (x : RealCl3) → g x) ≡ (λ (x : RealCl3) → h x) : (_ : I) → RealCl3 → A} →
+    Π (x : RealCl3) → {g x ≡ h x : (_ : I) → A} :=
+  rcl3-univ-ext-to-pw Real EqCauchy realCommRingOps realEuclidForm
+
+def realCl3HomToRCl3Hom : evidence
+    Π (-A : Type) →
+    Π (fV : RealVec3 → A) → Π (scalA : Real → A) → Π (addA : A → A → A) → Π (mulA : A → A → A) →
+    Π (g : RealCl3 → A) →
+    RealCl3HomSpec A fV scalA addA mulA g →
+    RCl3HomSpec Real EqCauchy realCommRingOps realEuclidForm A
+      (λ (+v : RVec3 Real) → clApply1 RealVec3 A fV (rvecToRealVec v))
+      (λ (+r : RScal Real) → clApply1 Real A scalA (r tt))
+      addA mulA g :=
+  λ (-A : Type) →
+  λ (fV : RealVec3 → A) → λ (scalA : Real → A) → λ (addA : A → A → A) → λ (mulA : A → A → A) →
+  λ (g : RealCl3 → A) → λ (hg : RealCl3HomSpec A fV scalA addA mulA g) →
+    let (gi, r1) = hg in
+    let (gs, r2) = r1 in
+    let (gz, r3) = r2 in
+    let (go, r4) = r3 in
+    let (ga, gm) = r4 in
+    ((λ (+v : RVec3 Real) →
+        transP A
+          (clApply1 RealCl3 A g (rclIota Real EqCauchy realCommRingOps realEuclidForm v))
+          (clApply1 RealCl3 A g (realClIota (rvecToRealVec v)))
+          (clApply1 RealVec3 A fV (rvecToRealVec v))
+          (congP RealCl3 A g
+            (rclIota Real EqCauchy realCommRingOps realEuclidForm v)
+            (realClIota (rvecToRealVec v))
+            (rclIota-eq Real EqCauchy realCommRingOps realEuclidForm
+              v (realVecToRVec (rvecToRealVec v))
+              (rvecEq-refl Real EqCauchy realCommRingOps realCommRingLaws v)))
+          (gi (rvecToRealVec v))),
+      ((λ (+r : RScal Real) →
+          transP A
+            (clApply1 RealCl3 A g (rclScal Real EqCauchy realCommRingOps realEuclidForm r))
+            (clApply1 RealCl3 A g (realClScal (r tt)))
+            (clApply1 Real A scalA (r tt))
+            (congP RealCl3 A g
+              (rclScal Real EqCauchy realCommRingOps realEuclidForm r)
+              (realClScal (r tt))
+              (rclScal-eq Real EqCauchy realCommRingOps realEuclidForm
+                r (realToRScal (r tt)) (eqCauchy-refl (r tt))))
+            (gs (r tt))),
+        (gz, (go, (ga, gm)))))
+
+def realCl3Universal : evidence
+    Π (-A : Type) → Π (hp : hasPropPaths A) →
+    Π (fV : RealVec3 → A) → Π (scalA : Real → A) → Π (addA : A → A → A) → Π (mulA : A → A → A) →
+    Π (hAddAssoc : Π (x : A) → Π (y : A) → Π (z : A) → {addA (addA x y) z ≡ addA x (addA y z) : (_ : I) → A}) →
+    Π (hAddComm : Π (x : A) → Π (y : A) → {addA x y ≡ addA y x : (_ : I) → A}) →
+    Π (hAddZeroL : Π (x : A) → {addA (scalA zeroR) x ≡ x : (_ : I) → A}) →
+    Π (hAddNegR : Π (x : A) → {addA x (mulA (scalA (neg oneR)) x) ≡ scalA zeroR : (_ : I) → A}) →
+    Π (hMulAssoc : Π (x : A) → Π (y : A) → Π (z : A) → {mulA (mulA x y) z ≡ mulA x (mulA y z) : (_ : I) → A}) →
+    Π (hMulOneL : Π (x : A) → {mulA (scalA oneR) x ≡ x : (_ : I) → A}) →
+    Π (hMulOneR : Π (x : A) → {mulA x (scalA oneR) ≡ x : (_ : I) → A}) →
+    Π (hDistL : Π (x : A) → Π (y : A) → Π (z : A) → {mulA x (addA y z) ≡ addA (mulA x y) (mulA x z) : (_ : I) → A}) →
+    Π (hDistR : Π (x : A) → Π (y : A) → Π (z : A) → {mulA (addA x y) z ≡ addA (mulA x z) (mulA y z) : (_ : I) → A}) →
+    Π (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+    Π (hScalAdd : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s → {addA (scalA r) (scalA s) ≡ scalA (add r s) : (_ : I) → A}) →
+    Π (hScalMul : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s → {mulA (scalA r) (scalA s) ≡ scalA (mul r s) : (_ : I) → A}) →
+    Π (hScalComm : Π (+r : Real) → Π (x : A) → {mulA (scalA r) x ≡ mulA x (scalA r) : (_ : I) → A}) →
+    Π (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+    Π (hIotaAdd : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3Cauchy u → RealVec3Cauchy v → {addA (fV u) (fV v) ≡ fV (realVecAdd u v) : (_ : I) → A}) →
+    Π (hIotaScale : Π (+r : Real) → Π (+v : RealVec3) → Cauchy r → RealVec3Cauchy v → {mulA (scalA r) (fV v) ≡ fV (realVecScale r v) : (_ : I) → A}) →
+    Π (hSq : Π (+v : RealVec3) → RealVec3Cauchy v → {mulA (fV v) (fV v) ≡ scalA (realVecQuadForm v) : (_ : I) → A}) →
+    RealCl3UniversalSpec A fV scalA addA mulA
+      (realCl3Rec A hp fV scalA addA mulA hAddAssoc hAddComm hAddZeroL hAddNegR hMulAssoc hMulOneL hMulOneR
+        hDistL hDistR hScalEq hScalAdd hScalMul hScalComm hIotaEq hIotaAdd hIotaScale hSq) :=
+  λ (-A : Type) → λ (hp : hasPropPaths A) →
+  λ (fV : RealVec3 → A) → λ (scalA : Real → A) → λ (addA : A → A → A) → λ (mulA : A → A → A) →
+  λ (hAddAssoc : Π (x : A) → Π (y : A) → Π (z : A) → {addA (addA x y) z ≡ addA x (addA y z) : (_ : I) → A}) →
+  λ (hAddComm : Π (x : A) → Π (y : A) → {addA x y ≡ addA y x : (_ : I) → A}) →
+  λ (hAddZeroL : Π (x : A) → {addA (scalA zeroR) x ≡ x : (_ : I) → A}) →
+  λ (hAddNegR : Π (x : A) → {addA x (mulA (scalA (neg oneR)) x) ≡ scalA zeroR : (_ : I) → A}) →
+  λ (hMulAssoc : Π (x : A) → Π (y : A) → Π (z : A) → {mulA (mulA x y) z ≡ mulA x (mulA y z) : (_ : I) → A}) →
+  λ (hMulOneL : Π (x : A) → {mulA (scalA oneR) x ≡ x : (_ : I) → A}) →
+  λ (hMulOneR : Π (x : A) → {mulA x (scalA oneR) ≡ x : (_ : I) → A}) →
+  λ (hDistL : Π (x : A) → Π (y : A) → Π (z : A) → {mulA x (addA y z) ≡ addA (mulA x y) (mulA x z) : (_ : I) → A}) →
+  λ (hDistR : Π (x : A) → Π (y : A) → Π (z : A) → {mulA (addA x y) z ≡ addA (mulA x z) (mulA y z) : (_ : I) → A}) →
+  λ (hScalEq : Π (+r : Real) → Π (+s : Real) → EqCauchy r s → {scalA r ≡ scalA s : (_ : I) → A}) →
+  λ (hScalAdd : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s → {addA (scalA r) (scalA s) ≡ scalA (add r s) : (_ : I) → A}) →
+  λ (hScalMul : Π (+r : Real) → Π (+s : Real) → Cauchy r → Cauchy s → {mulA (scalA r) (scalA s) ≡ scalA (mul r s) : (_ : I) → A}) →
+  λ (hScalComm : Π (+r : Real) → Π (x : A) → {mulA (scalA r) x ≡ mulA x (scalA r) : (_ : I) → A}) →
+  λ (hIotaEq : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3EqCauchy u v → {fV u ≡ fV v : (_ : I) → A}) →
+  λ (hIotaAdd : Π (+u : RealVec3) → Π (+v : RealVec3) → RealVec3Cauchy u → RealVec3Cauchy v → {addA (fV u) (fV v) ≡ fV (realVecAdd u v) : (_ : I) → A}) →
+  λ (hIotaScale : Π (+r : Real) → Π (+v : RealVec3) → Cauchy r → RealVec3Cauchy v → {mulA (scalA r) (fV v) ≡ fV (realVecScale r v) : (_ : I) → A}) →
+  λ (hSq : Π (+v : RealVec3) → RealVec3Cauchy v → {mulA (fV v) (fV v) ≡ scalA (realVecQuadForm v) : (_ : I) → A}) →
+    let (homR, uniqPair) =
+      rcl3Universal Real EqCauchy realCommRingOps realEuclidForm A hp
+        (λ (+v : RVec3 Real) → clApply1 RealVec3 A fV (rvecToRealVec v))
+        (λ (+r : RScal Real) → clApply1 Real A scalA (r tt))
+        addA mulA
+        hAddAssoc hAddComm hAddZeroL
+        (realCl3LiftNegR A scalA addA mulA hScalEq hAddNegR)
+        hMulAssoc hMulOneL hMulOneR hDistL hDistR
+        (λ (+r : RScal Real) → λ (+s : RScal Real) → hScalEq (r tt) (s tt))
+        (realCl3LiftScalAdd A scalA addA hScalEq hScalAdd)
+        (realCl3LiftScalMul A scalA mulA hScalEq hScalMul)
+        (λ (+r : RScal Real) → hScalComm (r tt))
+        (λ (+u : RVec3 Real) → λ (+v : RVec3 Real) → hIotaEq (rvecToRealVec u) (rvecToRealVec v))
+        (realCl3LiftIotaAdd A fV addA hIotaEq hIotaAdd)
+        (realCl3LiftIotaScale A fV scalA mulA hScalEq hIotaEq hIotaScale)
+        (realCl3LiftSq A fV scalA mulA hScalEq hIotaEq hSq) in
+    let (ri, hs1) = homR in
+    let (rs, hs2) = hs1 in
+    let (rz, hs3) = hs2 in
+    let (ro, hs4) = hs3 in
+    let (ra, rm) = hs4 in
+    let (uniqPW, uniqExt) = uniqPair in
+    (((λ (+v : RealVec3) →
+        rewrite (sym RealVec3 (rvecToRealVec (realVecToRVec v)) v (rvecToRealVec-realVecToRVec v))
+          motive (λ v1 →
+            {realCl3Rec A hp fV scalA addA mulA hAddAssoc hAddComm hAddZeroL hAddNegR hMulAssoc hMulOneL hMulOneR
+               hDistL hDistR hScalEq hScalAdd hScalMul hScalComm hIotaEq hIotaAdd hIotaScale hSq (realClIota v)
+             ≡ clApply1 RealVec3 A fV v1 : (_ : I) → A}) in
+        ri (realVecToRVec v)),
+      ((λ (+r : Real) → rs (realToRScal r)),
+        (rz, (ro, (ra, rm))))),
+      ((λ (g : RealCl3 → A) → λ (hg : RealCl3HomSpec A fV scalA addA mulA g) →
+          uniqPW g (realCl3HomToRCl3Hom A fV scalA addA mulA g hg)),
+       (λ (g : RealCl3 → A) → λ (hg : RealCl3HomSpec A fV scalA addA mulA g) →
+          uniqExt g (realCl3HomToRCl3Hom A fV scalA addA mulA g hg))))
+
+-- 4d. Equivalence RealCl3 <-> RealMVQ, transport theorems, and quotient-tower run agreement.
+def realClToBlade : evidence Π (x : RealCl3) → RealMVQ :=
+  rclToBlade Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-iota : evidence Π (+v : RealVec3) → {realClToBlade (realClIota v) ≡ realMvqIota v : (_ : I) → RealMVQ} :=
+  λ (+v : RealVec3) → rclToBlade-iota Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm (realVecToRVec v)
+
+def realClToBlade-scal : evidence Π (+r : Real) → {realClToBlade (realClScal r) ≡ realMvqScal r : (_ : I) → RealMVQ} :=
+  λ (+r : Real) → rclToBlade-scal Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm (realToRScal r)
+
+def realClToBlade-add : evidence
+    Π (x : RealCl3) → Π (y : RealCl3) →
+    {realClToBlade (realClAdd x y) ≡ realMvqAdd (realClToBlade x) (realClToBlade y) : (_ : I) → RealMVQ} :=
+  rclToBlade-add Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-mul : evidence
+    Π (x : RealCl3) → Π (y : RealCl3) →
+    {realClToBlade (realClMul x y) ≡ realMvqMul (realClToBlade x) (realClToBlade y) : (_ : I) → RealMVQ} :=
+  rclToBlade-mul Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-neg : evidence
+    Π (x : RealCl3) → {realClToBlade (realClNeg x) ≡ realMvqNeg (realClToBlade x) : (_ : I) → RealMVQ} :=
+  rclToBlade-neg Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-basis : evidence
+    Π (+b : Blade) → {realClToBlade (realClBasis b) ≡ realMvqBasis b : (_ : I) → RealMVQ} :=
+  rclToBlade-basis Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-axis : evidence
+    Π (+ax : Axis) → {realClToBlade (realClAxis ax) ≡ realMvqAxis ax : (_ : I) → RealMVQ} :=
+  rclToBlade-axis Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realBladeToCl : evidence Π (m : RealMVQ) → RealCl3 :=
+  rbladeToCl Real EqCauchy realCommRingOps realEuclidForm
+
+def realBladeToCl-iota : evidence Π (+v : RealVec3) → {realBladeToCl (realMvqIota v) ≡ realClIota v : (_ : I) → RealCl3} :=
+  λ (+v : RealVec3) → rbladeToCl-iota Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm (realVecToRVec v)
+
+def realBladeToCl-scal : evidence Π (+r : Real) → {realBladeToCl (realMvqScal r) ≡ realClScal r : (_ : I) → RealCl3} :=
+  λ (+r : Real) → rbladeToCl-scal Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm (realToRScal r)
+
+def realBladeToCl-basis : evidence Π (+b : Blade) → {realBladeToCl (realMvqBasis b) ≡ realClBasis b : (_ : I) → RealCl3} :=
+  rbladeToCl-basis Real EqCauchy realCommRingOps realEuclidForm
+
+def realBladeToCl-add : evidence
+    Π (m : RealMVQ) → Π (n : RealMVQ) →
+    {realBladeToCl (realMvqAdd m n) ≡ realClAdd (realBladeToCl m) (realBladeToCl n) : (_ : I) → RealCl3} :=
+  rbladeToCl-add Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realBladeToCl-mul : evidence
+    Π (m : RealMVQ) → Π (n : RealMVQ) →
+    {realBladeToCl (realMvqMul m n) ≡ realClMul (realBladeToCl m) (realBladeToCl n) : (_ : I) → RealCl3} :=
+  rbladeToCl-mul Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-bladeToCl : evidence
+    Π (m : RealMVQ) → {realClToBlade (realBladeToCl m) ≡ m : (_ : I) → RealMVQ} :=
+  rclToBlade-bladeToCl Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realBladeToCl-clToBlade : evidence
+    Π (x : RealCl3) → {realBladeToCl (realClToBlade x) ≡ x : (_ : I) → RealCl3} :=
+  rbladeToCl-clToBlade Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-bladeToCl-funext : evidence
+    {(λ (m : RealMVQ) → realClToBlade (realBladeToCl m)) ≡ (λ (m : RealMVQ) → m) : (_ : I) → RealMVQ → RealMVQ} :=
+  rclToBlade-bladeToCl-funext Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realBladeToCl-clToBlade-funext : evidence
+    {(λ (x : RealCl3) → realBladeToCl (realClToBlade x)) ≡ (λ (x : RealCl3) → x) : (_ : I) → RealCl3 → RealCl3} :=
+  rbladeToCl-clToBlade-funext Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-inj : evidence
+    Π (x : RealCl3) → Π (y : RealCl3) →
+    {realClToBlade x ≡ realClToBlade y : (_ : I) → RealMVQ} → {x ≡ y : (_ : I) → RealCl3} :=
+  rclToBlade-inj Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realBladeToCl-inj : evidence
+    Π (m : RealMVQ) → Π (n : RealMVQ) →
+    {realBladeToCl m ≡ realBladeToCl n : (_ : I) → RealCl3} → {m ≡ n : (_ : I) → RealMVQ} :=
+  rbladeToCl-inj Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def RealCl3EquivSpec : spec Type :=
+  RealCl3HomSpec RealMVQ (λ (v : RealVec3) → realMvqIota v) (λ (r : Real) → realMvqScal r) realMvqAdd realMvqMul realClToBlade ×
+  ((Π (+v : RealVec3) → {realBladeToCl (realMvqIota v) ≡ realClIota v : (_ : I) → RealCl3}) ×
+    ((Π (+r : Real) → {realBladeToCl (realMvqScal r) ≡ realClScal r : (_ : I) → RealCl3}) ×
+      ((Π (m : RealMVQ) → Π (n : RealMVQ) → {realBladeToCl (realMvqAdd m n) ≡ realClAdd (realBladeToCl m) (realBladeToCl n) : (_ : I) → RealCl3}) ×
+        ((Π (m : RealMVQ) → Π (n : RealMVQ) → {realBladeToCl (realMvqMul m n) ≡ realClMul (realBladeToCl m) (realBladeToCl n) : (_ : I) → RealCl3}) ×
+          ((Π (m : RealMVQ) → {realClToBlade (realBladeToCl m) ≡ m : (_ : I) → RealMVQ}) ×
+            ((Π (x : RealCl3) → {realBladeToCl (realClToBlade x) ≡ x : (_ : I) → RealCl3}) ×
+              (({(λ (m : RealMVQ) → realClToBlade (realBladeToCl m)) ≡ (λ (m : RealMVQ) → m) : (_ : I) → RealMVQ → RealMVQ}) ×
+                (({(λ (x : RealCl3) → realBladeToCl (realClToBlade x)) ≡ (λ (x : RealCl3) → x) : (_ : I) → RealCl3 → RealCl3}) ×
+                  ((Π (x : RealCl3) → Π (y : RealCl3) → {realClToBlade x ≡ realClToBlade y : (_ : I) → RealMVQ} → {x ≡ y : (_ : I) → RealCl3}) ×
+                    (Π (m : RealMVQ) → Π (n : RealMVQ) → {realBladeToCl m ≡ realBladeToCl n : (_ : I) → RealCl3} → {m ≡ n : (_ : I) → RealMVQ}))))))))))
+
+def realCl3-equiv-retr-to-inj : evidence
+    Π (-A : Type) → Π (-B : Type) → Π (f : A → B) → Π (g : B → A) →
+    (Π (x : A) → {g (f x) ≡ x : (_ : I) → A}) →
+    Π (x : A) → Π (y : A) → {f x ≡ f y : (_ : I) → B} → {x ≡ y : (_ : I) → A} :=
+  rcl3-equiv-retr-to-inj
+
+def realCl3Equiv : evidence RealCl3EquivSpec :=
+  ((realClToBlade-iota,
+      (realClToBlade-scal,
+        (realClToBlade-scal zeroR,
+          (realClToBlade-scal oneR,
+            (realClToBlade-add, realClToBlade-mul))))),
+    (realBladeToCl-iota,
+      (realBladeToCl-scal,
+        (realBladeToCl-add,
+          (realBladeToCl-mul,
+            (realClToBlade-bladeToCl,
+              (realBladeToCl-clToBlade,
+                (realClToBlade-bladeToCl-funext,
+                  (realBladeToCl-clToBlade-funext,
+                    (realClToBlade-inj, realBladeToCl-inj))))))))))
+
+def transportPredRealCl3ToMVQ : evidence
+    Π (-P : RealCl3 → Type) → (Π (x : RealCl3) → P x) → Π (m : RealMVQ) → P (realBladeToCl m) :=
+  rtransportPredCl3ToMVQ Real EqCauchy realCommRingOps realEuclidForm
+
+def transportPredRealMVQToCl3 : evidence
+    Π (-P : RealMVQ → Type) → (Π (m : RealMVQ) → P m) → Π (x : RealCl3) → P (realClToBlade x) :=
+  rtransportPredMVQToCl3 Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def transportEqRealCl3ToMVQ : evidence
+    Π (fCl : RealCl3 → RealCl3) → Π (gCl : RealCl3 → RealCl3) →
+    Π (fMV : RealMVQ → RealMVQ) → Π (gMV : RealMVQ → RealMVQ) →
+    (Π (x : RealCl3) → {realClToBlade (fCl x) ≡ fMV (realClToBlade x) : (_ : I) → RealMVQ}) →
+    (Π (x : RealCl3) → {realClToBlade (gCl x) ≡ gMV (realClToBlade x) : (_ : I) → RealMVQ}) →
+    (Π (x : RealCl3) → {fCl x ≡ gCl x : (_ : I) → RealCl3}) →
+    Π (m : RealMVQ) → {fMV m ≡ gMV m : (_ : I) → RealMVQ} :=
+  rtransportEqCl3ToMVQ Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def transportEqRealMVQToCl3 : evidence
+    Π (fCl : RealCl3 → RealCl3) → Π (gCl : RealCl3 → RealCl3) →
+    Π (fMV : RealMVQ → RealMVQ) → Π (gMV : RealMVQ → RealMVQ) →
+    (Π (x : RealCl3) → {realClToBlade (fCl x) ≡ fMV (realClToBlade x) : (_ : I) → RealMVQ}) →
+    (Π (x : RealCl3) → {realClToBlade (gCl x) ≡ gMV (realClToBlade x) : (_ : I) → RealMVQ}) →
+    (Π (m : RealMVQ) → {fMV m ≡ gMV m : (_ : I) → RealMVQ}) →
+    Π (x : RealCl3) → {fCl x ≡ gCl x : (_ : I) → RealCl3} :=
+  rtransportEqMVQToCl3 Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def transportEq2RealCl3ToMVQ : evidence
+    Π (fCl : RealCl3 → RealCl3 → RealCl3) → Π (gCl : RealCl3 → RealCl3 → RealCl3) →
+    Π (fMV : RealMVQ → RealMVQ → RealMVQ) → Π (gMV : RealMVQ → RealMVQ → RealMVQ) →
+    (Π (x : RealCl3) → Π (y : RealCl3) →
+      {realClToBlade (fCl x y) ≡ fMV (realClToBlade x) (realClToBlade y) : (_ : I) → RealMVQ}) →
+    (Π (x : RealCl3) → Π (y : RealCl3) →
+      {realClToBlade (gCl x y) ≡ gMV (realClToBlade x) (realClToBlade y) : (_ : I) → RealMVQ}) →
+    (Π (x : RealCl3) → Π (y : RealCl3) → {fCl x y ≡ gCl x y : (_ : I) → RealCl3}) →
+    Π (m : RealMVQ) → Π (n : RealMVQ) → {fMV m n ≡ gMV m n : (_ : I) → RealMVQ} :=
+  rtransportEq2Cl3ToMVQ Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def transportEq2RealMVQToCl3 : evidence
+    Π (fCl : RealCl3 → RealCl3 → RealCl3) → Π (gCl : RealCl3 → RealCl3 → RealCl3) →
+    Π (fMV : RealMVQ → RealMVQ → RealMVQ) → Π (gMV : RealMVQ → RealMVQ → RealMVQ) →
+    (Π (x : RealCl3) → Π (y : RealCl3) →
+      {realClToBlade (fCl x y) ≡ fMV (realClToBlade x) (realClToBlade y) : (_ : I) → RealMVQ}) →
+    (Π (x : RealCl3) → Π (y : RealCl3) →
+      {realClToBlade (gCl x y) ≡ gMV (realClToBlade x) (realClToBlade y) : (_ : I) → RealMVQ}) →
+    (Π (m : RealMVQ) → Π (n : RealMVQ) → {fMV m n ≡ gMV m n : (_ : I) → RealMVQ}) →
+    Π (x : RealCl3) → Π (y : RealCl3) → {fCl x y ≡ gCl x y : (_ : I) → RealCl3} :=
+  rtransportEq2MVQToCl3 Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realMvToCl : evidence Π (+m : RealMV) → RealCl3 :=
+  λ (+m : RealMV) → realBladeToCl (realMvToQ m)
+
+def realCl3RunAddAgree : evidence
+    Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    {realMvToCl (realMvAdd a b) ≡ realClAdd (realMvToCl a) (realMvToCl b) : (_ : I) → RealCl3} :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    transP RealCl3
+      (realMvToCl (realMvAdd a b))
+      (rmvToCl Real EqCauchy realCommRingOps realEuclidForm
+        (rmvAdd Real realCommRingOps (realMvToRMV a) (realMvToRMV b)))
+      (realClAdd (realMvToCl a) (realMvToCl b))
+      (rbladeToClRaw-cong Real EqCauchy realCommRingOps realEuclidForm
+        (realMvToRMV (realMvAdd a b))
+        (rmvAdd Real realCommRingOps (realMvToRMV a) (realMvToRMV b))
+        (realMvToRMV-add a b ca cb))
+      (rcl3AddAgree Real EqCauchy realCommRingOps realEuclidForm
+        (realMvToRMV a) (realMvToRMV b))
+
+def realCl3RunScaleAgree : evidence
+    Π (+r : Real) → Π (+a : RealMV) →
+    Π (+cr : Cauchy r) → Π (+ca : RealMVCauchy a) →
+    {realMvToCl (realMvScale r a) ≡ realClScale r (realMvToCl a) : (_ : I) → RealCl3} :=
+  λ (+r : Real) → λ (+a : RealMV) →
+  λ (+cr : Cauchy r) → λ (+ca : RealMVCauchy a) →
+    transP RealCl3
+      (realMvToCl (realMvScale r a))
+      (rmvToCl Real EqCauchy realCommRingOps realEuclidForm
+        (rmvScale Real realCommRingOps (realToRScal r) (realMvToRMV a)))
+      (realClScale r (realMvToCl a))
+      (rbladeToClRaw-cong Real EqCauchy realCommRingOps realEuclidForm
+        (realMvToRMV (realMvScale r a))
+        (rmvScale Real realCommRingOps (realToRScal r) (realMvToRMV a))
+        (realMvToRMV-scale r a cr ca))
+      (rcl3ScaleAgree Real EqCauchy realCommRingOps realEuclidForm
+        (realToRScal r) (realMvToRMV a))
+
+def realCl3RunMulAgree : evidence
+    Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    {realMvToCl (realMvMul a b) ≡ realClMul (realMvToCl a) (realMvToCl b) : (_ : I) → RealCl3} :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    transP RealCl3
+      (realMvToCl (realMvMul a b))
+      (rmvToCl Real EqCauchy realCommRingOps realEuclidForm
+        (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV a) (realMvToRMV b)))
+      (realClMul (realMvToCl a) (realMvToCl b))
+      (rbladeToClRaw-cong Real EqCauchy realCommRingOps realEuclidForm
+        (realMvToRMV (realMvMul a b))
+        (rmvMul Real realCommRingOps realEuclidForm (realMvToRMV a) (realMvToRMV b))
+        (realMvToRMV-mul a b ca cb))
+      (rcl3MulAgree Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+        (realMvToRMV a) (realMvToRMV b))
+
+-- 4e. Sanity lemmas on RealCl3 and RealMVQ: grade involution, reversion,
+--     polarization, anticommutation, and vector norm.
+def realClGradeInv : evidence Π (x : RealCl3) → RealCl3 :=
+  rclGradeInv Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClGradeInv-iota : evidence
+    Π (+v : RealVec3) → {realClGradeInv (realClIota v) ≡ realClNeg (realClIota v) : (_ : I) → RealCl3} :=
+  λ (+v : RealVec3) → rclGradeInv-iota Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm (realVecToRVec v)
+
+def realClGradeInv-scal : evidence
+    Π (+r : Real) → {realClGradeInv (realClScal r) ≡ realClScal r : (_ : I) → RealCl3} :=
+  λ (+r : Real) → rclGradeInv-scal Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm (realToRScal r)
+
+def realClGradeInv-add : evidence
+    Π (x : RealCl3) → Π (y : RealCl3) →
+    {realClGradeInv (realClAdd x y) ≡ realClAdd (realClGradeInv x) (realClGradeInv y) : (_ : I) → RealCl3} :=
+  rclGradeInv-add Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClGradeInv-mul : evidence
+    Π (x : RealCl3) → Π (y : RealCl3) →
+    {realClGradeInv (realClMul x y) ≡ realClMul (realClGradeInv x) (realClGradeInv y) : (_ : I) → RealCl3} :=
+  rclGradeInv-mul Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClGradeInv-invol : evidence
+    Π (x : RealCl3) → {realClGradeInv (realClGradeInv x) ≡ x : (_ : I) → RealCl3} :=
+  rclGradeInv-invol Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClGradeInv-basis : evidence
+    Π (+b : Blade) →
+    {realClGradeInv (realClBasis b) ≡ realClSigned (natOdd (bladeGrade b)) (realClBasis b) : (_ : I) → RealCl3} :=
+  rclGradeInv-basis Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-gradeInv : evidence
+    Π (x : RealCl3) → {realClToBlade (realClGradeInv x) ≡ realMvqGradeInv (realClToBlade x) : (_ : I) → RealMVQ} :=
+  rclToBlade-gradeInv Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realMvqGradeInv-invol : evidence
+    Π (m : RealMVQ) → {realMvqGradeInv (realMvqGradeInv m) ≡ m : (_ : I) → RealMVQ} :=
+  rmvqGradeInv-invol Real EqCauchy realCommRingOps realCommRingLaws
+
+def realMvqGradeInv-mul : evidence
+    Π (m : RealMVQ) → Π (n : RealMVQ) →
+    {realMvqGradeInv (realMvqMul m n) ≡ realMvqMul (realMvqGradeInv m) (realMvqGradeInv n) : (_ : I) → RealMVQ} :=
+  rmvqGradeInv-mul Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def RealCl3GradeInvSpec : spec Type :=
+  (Π (+v : RealVec3) → {realClGradeInv (realClIota v) ≡ realClNeg (realClIota v) : (_ : I) → RealCl3}) ×
+  ((Π (+r : Real) → {realClGradeInv (realClScal r) ≡ realClScal r : (_ : I) → RealCl3}) ×
+    ((Π (x : RealCl3) → Π (y : RealCl3) → {realClGradeInv (realClAdd x y) ≡ realClAdd (realClGradeInv x) (realClGradeInv y) : (_ : I) → RealCl3}) ×
+      ((Π (x : RealCl3) → Π (y : RealCl3) → {realClGradeInv (realClMul x y) ≡ realClMul (realClGradeInv x) (realClGradeInv y) : (_ : I) → RealCl3}) ×
+        ((Π (x : RealCl3) → {realClGradeInv (realClGradeInv x) ≡ x : (_ : I) → RealCl3}) ×
+          ((Π (+b : Blade) → {realClGradeInv (realClBasis b) ≡ realClSigned (natOdd (bladeGrade b)) (realClBasis b) : (_ : I) → RealCl3}) ×
+            ((Π (x : RealCl3) → {realClToBlade (realClGradeInv x) ≡ realMvqGradeInv (realClToBlade x) : (_ : I) → RealMVQ}) ×
+              ((Π (m : RealMVQ) → {realMvqGradeInv (realMvqGradeInv m) ≡ m : (_ : I) → RealMVQ}) ×
+                (Π (m : RealMVQ) → Π (n : RealMVQ) → {realMvqGradeInv (realMvqMul m n) ≡ realMvqMul (realMvqGradeInv m) (realMvqGradeInv n) : (_ : I) → RealMVQ}))))))))
+
+def realCl3GradeInvSpec : evidence RealCl3GradeInvSpec :=
+  (realClGradeInv-iota, (realClGradeInv-scal, (realClGradeInv-add, (realClGradeInv-mul,
+    (realClGradeInv-invol, (realClGradeInv-basis, (realClToBlade-gradeInv,
+      (realMvqGradeInv-invol, realMvqGradeInv-mul))))))))
+
+def realClRev : evidence Π (x : RealCl3) → RealCl3 :=
+  rclRev Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClRev-iota : evidence
+    Π (+v : RealVec3) → {realClRev (realClIota v) ≡ realClIota v : (_ : I) → RealCl3} :=
+  λ (+v : RealVec3) → rclRev-iota Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm (realVecToRVec v)
+
+def realClRev-scal : evidence
+    Π (+r : Real) → {realClRev (realClScal r) ≡ realClScal r : (_ : I) → RealCl3} :=
+  λ (+r : Real) → rclRev-scal Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm (realToRScal r)
+
+def realClRev-add : evidence
+    Π (x : RealCl3) → Π (y : RealCl3) →
+    {realClRev (realClAdd x y) ≡ realClAdd (realClRev x) (realClRev y) : (_ : I) → RealCl3} :=
+  rclRev-add Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClRev-mul : evidence
+    Π (x : RealCl3) → Π (y : RealCl3) →
+    {realClRev (realClMul x y) ≡ realClMul (realClRev y) (realClRev x) : (_ : I) → RealCl3} :=
+  rclRev-mul Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClRev-invol : evidence
+    Π (x : RealCl3) → {realClRev (realClRev x) ≡ x : (_ : I) → RealCl3} :=
+  rclRev-invol Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClRev-basis : evidence
+    Π (+b : Blade) →
+    {realClRev (realClBasis b) ≡ realClSigned (bladeRevNeg b) (realClBasis b) : (_ : I) → RealCl3} :=
+  rclRev-basis Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClToBlade-rev : evidence
+    Π (x : RealCl3) → {realClToBlade (realClRev x) ≡ realMvqRev (realClToBlade x) : (_ : I) → RealMVQ} :=
+  rclToBlade-rev Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realMvqRev-invol : evidence
+    Π (m : RealMVQ) → {realMvqRev (realMvqRev m) ≡ m : (_ : I) → RealMVQ} :=
+  rmvqRev-invol Real EqCauchy realCommRingOps realCommRingLaws
+
+def realMvqRev-mul : evidence
+    Π (m : RealMVQ) → Π (n : RealMVQ) →
+    {realMvqRev (realMvqMul m n) ≡ realMvqMul (realMvqRev n) (realMvqRev m) : (_ : I) → RealMVQ} :=
+  rmvqRev-mul Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def RealCl3RevSpec : spec Type :=
+  (Π (+v : RealVec3) → {realClRev (realClIota v) ≡ realClIota v : (_ : I) → RealCl3}) ×
+  ((Π (+r : Real) → {realClRev (realClScal r) ≡ realClScal r : (_ : I) → RealCl3}) ×
+    ((Π (x : RealCl3) → Π (y : RealCl3) → {realClRev (realClAdd x y) ≡ realClAdd (realClRev x) (realClRev y) : (_ : I) → RealCl3}) ×
+      ((Π (x : RealCl3) → Π (y : RealCl3) → {realClRev (realClMul x y) ≡ realClMul (realClRev y) (realClRev x) : (_ : I) → RealCl3}) ×
+        ((Π (x : RealCl3) → {realClRev (realClRev x) ≡ x : (_ : I) → RealCl3}) ×
+          ((Π (+b : Blade) → {realClRev (realClBasis b) ≡ realClSigned (bladeRevNeg b) (realClBasis b) : (_ : I) → RealCl3}) ×
+            ((Π (x : RealCl3) → {realClToBlade (realClRev x) ≡ realMvqRev (realClToBlade x) : (_ : I) → RealMVQ}) ×
+              ((Π (m : RealMVQ) → {realMvqRev (realMvqRev m) ≡ m : (_ : I) → RealMVQ}) ×
+                (Π (m : RealMVQ) → Π (n : RealMVQ) → {realMvqRev (realMvqMul m n) ≡ realMvqMul (realMvqRev n) (realMvqRev m) : (_ : I) → RealMVQ}))))))))
+
+def realCl3RevSpec : evidence RealCl3RevSpec :=
+  (realClRev-iota, (realClRev-scal, (realClRev-add, (realClRev-mul,
+    (realClRev-invol, (realClRev-basis, (realClToBlade-rev,
+      (realMvqRev-invol, realMvqRev-mul))))))))
+
+def realClPolarization : evidence
+    Π (+u : RealVec3) → Π (+v : RealVec3) →
+    Π (+cu : RealVec3Cauchy u) → Π (+cv : RealVec3Cauchy v) →
+    {realClAdd (realClMul (realClIota u) (realClIota v)) (realClMul (realClIota v) (realClIota u))
+     ≡ realClScal (mul (add oneR oneR) (realVecDot u v)) : (_ : I) → RealCl3} :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+  λ (+cu : RealVec3Cauchy u) → λ (+cv : RealVec3Cauchy v) →
+    transP RealCl3
+      (realClAdd (realClMul (realClIota u) (realClIota v)) (realClMul (realClIota v) (realClIota u)))
+      (rclScal Real EqCauchy realCommRingOps realEuclidForm
+        (rsMul Real realCommRingOps (rsTwo Real realCommRingOps)
+          (rsVecBilin Real realCommRingOps realEuclidForm (realVecToRVec u) (realVecToRVec v))))
+      (realClScal (mul (add oneR oneR) (realVecDot u v)))
+      (rclPolarization Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+        (realVecToRVec u) (realVecToRVec v))
+      (rclScal-eq Real EqCauchy realCommRingOps realEuclidForm
+        (rsMul Real realCommRingOps (rsTwo Real realCommRingOps)
+          (rsVecBilin Real realCommRingOps realEuclidForm (realVecToRVec u) (realVecToRVec v)))
+        (realToRScal (mul (add oneR oneR) (realVecDot u v)))
+        (eqCauchy-sym
+          (mul (add oneR oneR) (realVecDot u v))
+          (canonMul (crTwo Real realCommRingOps)
+            (rvecBilin Real realCommRingOps realEuclidForm (realVecToRVec u) (realVecToRVec v)))
+          (realMul-rel-canonMul
+            (add oneR oneR) (crTwo Real realCommRingOps)
+            (realVecDot u v)
+            (rvecBilin Real realCommRingOps realEuclidForm (realVecToRVec u) (realVecToRVec v))
+            (add-cauchy oneR oneR oneR-cauchy oneR-cauchy)
+            (realVecDot-cauchy u v cu cv)
+            (realAdd-rel-canonAdd oneR oneR oneR oneR oneR-cauchy oneR-cauchy
+              (eqCauchy-refl oneR) (eqCauchy-refl oneR))
+            (realVecDot-rel-rvecBilin u v cu cv))))
+
+def realClOrth-anticomm : evidence
+    Π (+u : RealVec3) → Π (+v : RealVec3) →
+    Π (+cu : RealVec3Cauchy u) → Π (+cv : RealVec3Cauchy v) →
+    EqReal (realVecDot u v) zeroR →
+    {realClMul (realClIota u) (realClIota v) ≡ realClNeg (realClMul (realClIota v) (realClIota u)) : (_ : I) → RealCl3} :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+  λ (+cu : RealVec3Cauchy u) → λ (+cv : RealVec3Cauchy v) →
+  λ (h : EqReal (realVecDot u v) zeroR) →
+    rclOrth-anticomm Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+      (realVecToRVec u) (realVecToRVec v)
+      (eqCauchy-trans
+        (rvecBilin Real realCommRingOps realEuclidForm (realVecToRVec u) (realVecToRVec v))
+        (realVecDot u v)
+        zeroR
+        (eqCauchy-sym
+          (realVecDot u v)
+          (rvecBilin Real realCommRingOps realEuclidForm (realVecToRVec u) (realVecToRVec v))
+          (realVecDot-rel-rvecBilin u v cu cv))
+        (eqReal-to-eqCauchy (realVecDot u v) zeroR
+          (realVecDot-cauchy u v cu cv) zeroR-cauchy h))
+
+def realClBasis-anticomm : evidence
+    Π (+i : Axis) → Π (+j : Axis) → AxisNeq i j →
+    {realClMul (realClAxis i) (realClAxis j) ≡ realClNeg (realClMul (realClAxis j) (realClAxis i)) : (_ : I) → RealCl3} :=
+  rclBasis-anticomm Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClE1-sq : evidence {realClMul realClE1 realClE1 ≡ realClOne : (_ : I) → RealCl3} :=
+  rclE1-sq Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClE2-sq : evidence {realClMul realClE2 realClE2 ≡ realClOne : (_ : I) → RealCl3} :=
+  rclE2-sq Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClE3-sq : evidence {realClMul realClE3 realClE3 ≡ realClOne : (_ : I) → RealCl3} :=
+  rclE3-sq Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realMvqPolarization : evidence
+    Π (+u : RealVec3) → Π (+v : RealVec3) →
+    Π (+cu : RealVec3Cauchy u) → Π (+cv : RealVec3Cauchy v) →
+    {realMvqAdd (realMvqMul (realMvqIota u) (realMvqIota v)) (realMvqMul (realMvqIota v) (realMvqIota u))
+     ≡ realMvqScal (mul (add oneR oneR) (realVecDot u v)) : (_ : I) → RealMVQ} :=
+  λ (+u : RealVec3) → λ (+v : RealVec3) →
+  λ (+cu : RealVec3Cauchy u) → λ (+cv : RealVec3Cauchy v) →
+    congP RealCl3 RealMVQ realClToBlade
+      (realClAdd (realClMul (realClIota u) (realClIota v)) (realClMul (realClIota v) (realClIota u)))
+      (realClScal (mul (add oneR oneR) (realVecDot u v)))
+      (realClPolarization u v cu cv)
+
+def realMvqBasis-anticomm : evidence
+    Π (+i : Axis) → Π (+j : Axis) → AxisNeq i j →
+    {realMvqMul (realMvqAxis i) (realMvqAxis j) ≡ realMvqNeg (realMvqMul (realMvqAxis j) (realMvqAxis i)) : (_ : I) → RealMVQ} :=
+  rmvqBasis-anticomm Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+
+def realClVec-rev-mul-norm : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    {realClMul (realClIota v) (realClRev (realClIota v)) ≡ realClScal (realVecQuadForm v) : (_ : I) → RealCl3} :=
+  realClSq
+
+def realClVec-gradeInv-mul-norm : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    {realClMul (realClIota v) (realClGradeInv (realClIota v))
+     ≡ realClScal (neg (realVecQuadForm v)) : (_ : I) → RealCl3} :=
+  λ (+v : RealVec3) → λ (+cv : RealVec3Cauchy v) →
+    transP RealCl3
+      (realClMul (realClIota v) (realClGradeInv (realClIota v)))
+      (rclScal Real EqCauchy realCommRingOps realEuclidForm
+        (rsNeg Real realCommRingOps (rsVecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))))
+      (realClScal (neg (realVecQuadForm v)))
+      (rclVec-gradeInv-mul-norm Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm (realVecToRVec v))
+      (rclScal-eq Real EqCauchy realCommRingOps realEuclidForm
+        (rsNeg Real realCommRingOps (rsVecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v)))
+        (realToRScal (neg (realVecQuadForm v)))
+        (eqCauchy-sym
+          (neg (realVecQuadForm v))
+          (canonNeg (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v)))
+          (realNeg-rel-canonNeg
+            (realVecQuadForm v)
+            (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+            (realVecQuadForm-cauchy v cv)
+            (realVecQuadForm-rel-rvecQuadForm v cv))))
+
+def realVecZero-to-mvVecNormSq-zero : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    RealVec3EqReal v realVecZero → EqReal (realMvVecNormSq v) zeroR :=
+  λ (+v : RealVec3) → λ (+cv : RealVec3Cauchy v) →
+  λ (hv : RealVec3EqReal v realVecZero) →
+    eqCauchy-to-eqReal
+      (realMvVecNormSq v) zeroR
+      (realMvVecNormSq-cauchy v cv) zeroR-cauchy
+      (eqCauchy-trans
+        (realMvVecNormSq v)
+        (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v))
+        zeroR
+        (eqCauchy-trans
+          (realMvVecNormSq v)
+          (realVecQuadForm v)
+          (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v))
+          (realMvVecNormSq-eqCauchy v cv)
+          (eqCauchy-trans
+            (realVecQuadForm v)
+            (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+            (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v))
+            (realVecQuadForm-rel-rvecQuadForm v cv)
+            (eqCauchy-sym
+              (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v))
+              (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+              (rmvVecNormSq-eq-quadForm Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+                (realVecToRVec v)))))
+        (rvecZero-to-rmvVecNormSq-zero Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+          (realVecToRVec v)
+          (realVecEqReal-to-eqCauchy v realVecZero cv realVecZero-cauchy hv)))
+
+def realMvVecNormSq-scale : evidence
+    Π (+r : Real) → Π (+v : RealVec3) →
+    Π (+cr : Cauchy r) → Π (+cv : RealVec3Cauchy v) →
+    EqReal (realMvVecNormSq (realVecScale r v)) (mul (mul r r) (realMvVecNormSq v)) :=
+  λ (+r : Real) → λ (+v : RealVec3) →
+  λ (+cr : Cauchy r) → λ (+cv : RealVec3Cauchy v) →
+    eqCauchy-to-eqReal
+      (realMvVecNormSq (realVecScale r v))
+      (mul (mul r r) (realMvVecNormSq v))
+      (realMvVecNormSq-cauchy (realVecScale r v) (realVecScale-cauchy r v cr cv))
+      (mul-cauchy (mul r r) (realMvVecNormSq v) (mul-cauchy r r cr cr) (realMvVecNormSq-cauchy v cv))
+      (eqCauchy-trans
+        (realMvVecNormSq (realVecScale r v))
+        (rmvVecNormSq Real realCommRingOps realEuclidForm
+          (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v)))
+        (mul (mul r r) (realMvVecNormSq v))
+        (eqCauchy-trans
+          (realMvVecNormSq (realVecScale r v))
+          (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec (realVecScale r v)))
+          (rmvVecNormSq Real realCommRingOps realEuclidForm
+            (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v)))
+          (eqCauchy-trans
+            (realMvVecNormSq (realVecScale r v))
+            (realVecQuadForm (realVecScale r v))
+            (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec (realVecScale r v)))
+            (realMvVecNormSq-eqCauchy (realVecScale r v) (realVecScale-cauchy r v cr cv))
+            (realVecQuadForm-rel-rvecQuadForm (realVecScale r v) (realVecScale-cauchy r v cr cv)))
+          (eqCauchy-trans
+            (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec (realVecScale r v)))
+            (rvecQuadForm Real realCommRingOps realEuclidForm
+              (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v)))
+            (rmvVecNormSq Real realCommRingOps realEuclidForm
+              (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v)))
+            (rvecQuadForm-eq Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+              (realVecToRVec (realVecScale r v))
+              (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v))
+              ((match v motive (λ (v1 : RealVec3) →
+                Π (+cv1 : RealVec3Cauchy v1) →
+                RVec3Eq Real EqCauchy
+                  (realVecToRVec (realVecScale r v1))
+                  (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v1)))
+                | realVec3 x y z =>
+                    λ (+cv1 : RealVec3Cauchy (realVec3 x y z)) →
+                      let (cx, cyz) = cv1 in let (cy, cz) = cyz in
+                      (realMul-rel-canonMul r r x x cr cx (eqCauchy-refl r) (eqCauchy-refl x),
+                        (realMul-rel-canonMul r r y y cr cy (eqCauchy-refl r) (eqCauchy-refl y),
+                          realMul-rel-canonMul r r z z cr cz (eqCauchy-refl r) (eqCauchy-refl z))))
+              cv))
+            (eqCauchy-sym
+              (rmvVecNormSq Real realCommRingOps realEuclidForm
+                (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v)))
+              (rvecQuadForm Real realCommRingOps realEuclidForm
+                (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v)))
+              (rmvVecNormSq-eq-quadForm Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+                (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v))))))
+        (eqCauchy-trans
+          (rmvVecNormSq Real realCommRingOps realEuclidForm
+            (rvecScale Real realCommRingOps (realToRScal r) (realVecToRVec v)))
+          (canonMul (canonMul r r) (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v)))
+          (mul (mul r r) (realMvVecNormSq v))
+          (rmvVecNormSq-scale Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+            (realToRScal r) (realVecToRVec v))
+          (eqCauchy-sym
+            (mul (mul r r) (realMvVecNormSq v))
+            (canonMul (canonMul r r) (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v)))
+            (realMul-rel-canonMul
+              (mul r r) (canonMul r r)
+              (realMvVecNormSq v)
+              (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v))
+              (mul-cauchy r r cr cr)
+              (realMvVecNormSq-cauchy v cv)
+              (realMul-rel-canonMul r r r r cr cr (eqCauchy-refl r) (eqCauchy-refl r))
+              (eqCauchy-trans
+                (realMvVecNormSq v)
+                (realVecQuadForm v)
+                (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v))
+                (realMvVecNormSq-eqCauchy v cv)
+                (eqCauchy-trans
+                  (realVecQuadForm v)
+                  (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+                  (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v))
+                  (realVecQuadForm-rel-rvecQuadForm v cv)
+                  (eqCauchy-sym
+                    (rmvVecNormSq Real realCommRingOps realEuclidForm (realVecToRVec v))
+                    (rvecQuadForm Real realCommRingOps realEuclidForm (realVecToRVec v))
+                    (rmvVecNormSq-eq-quadForm Real EqCauchy realCommRingOps realCommRingLaws realEuclidForm
+                      (realVecToRVec v)))))))))
+
+def RealCl3VecNormSpec : spec Type :=
+  (Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    {realClMul (realClIota v) (realClIota v) ≡ realClScal (realVecQuadForm v) : (_ : I) → RealCl3}) ×
+  ((Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+      {realClMul (realClIota v) (realClRev (realClIota v)) ≡ realClScal (realVecQuadForm v) : (_ : I) → RealCl3}) ×
+    ((Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+        {realClMul (realClIota v) (realClGradeInv (realClIota v)) ≡ realClScal (neg (realVecQuadForm v)) : (_ : I) → RealCl3}) ×
+      ((Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) → EqCauchy (realMvVecNormSq v) (realVecQuadForm v)) ×
+        ((Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) → EqReal (realMvVecNormSq v) (realVecQuadForm v)) ×
+          ((Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+              RealVec3EqReal v realVecZero → EqReal (realMvVecNormSq v) zeroR) ×
+            (Π (+r : Real) → Π (+v : RealVec3) → Π (+cr : Cauchy r) → Π (+cv : RealVec3Cauchy v) →
+              EqReal (realMvVecNormSq (realVecScale r v)) (mul (mul r r) (realMvVecNormSq v))))))))
+
+def realCl3-norm-sq-to-rev : evidence
+    Π (+v : RealVec3) →
+    ({realClMul (realClIota v) (realClIota v) ≡ realClScal (realVecQuadForm v) : (_ : I) → RealCl3}) →
+    {realClMul (realClIota v) (realClRev (realClIota v)) ≡ realClScal (realVecQuadForm v) : (_ : I) → RealCl3} :=
+  λ (+v : RealVec3) →
+  λ (h : {realClMul (realClIota v) (realClIota v) ≡ realClScal (realVecQuadForm v) : (_ : I) → RealCl3}) → h
+
+def realCl3-norm-eqCauchy-to-eqReal : evidence
+    Π (+v : RealVec3) → Π (+cv : RealVec3Cauchy v) →
+    EqCauchy (realMvVecNormSq v) (realVecQuadForm v) →
+    EqReal (realMvVecNormSq v) (realVecQuadForm v) :=
+  λ (+v : RealVec3) → λ (+cv : RealVec3Cauchy v) →
+  λ (h : EqCauchy (realMvVecNormSq v) (realVecQuadForm v)) →
+    eqCauchy-to-eqReal (realMvVecNormSq v) (realVecQuadForm v)
+      (realMvVecNormSq-cauchy v cv) (realVecQuadForm-cauchy v cv) h
+
+def realCl3VecNormSpec : evidence RealCl3VecNormSpec :=
+  (realClSq,
+    (realClVec-rev-mul-norm,
+      (realClVec-gradeInv-mul-norm,
+        (realMvVecNormSq-eqCauchy,
+          (realMvVecNormSq-eqReal,
+            (realVecZero-to-mvVecNormSq-zero, realMvVecNormSq-scale))))))
+
+-- 4f. General real diagonal signatures RealCl3Diag (d : RealDiag), covering
+--     Minkowski Cl(2,1), Cl(1,2), quaternion Cl(0,3), and degenerate Cl(2,0,1).
+def RealCl3Diag : spec Π (+d : RealDiag) → Type :=
+  λ (+d : RealDiag) → RCl3 Real EqCauchy realCommRingOps (realDiagToForm d)
+
+def realCl3DiagEquiv : evidence
+    Π (+d : RealDiag) →
+    RCl3EquivSpec Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d) :=
+  λ (+d : RealDiag) → rcl3Equiv Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d)
+
+def realCl3DiagGradeInvSpec : evidence
+    Π (+d : RealDiag) →
+    RCl3GradeInvSpec Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d) :=
+  λ (+d : RealDiag) → rcl3GradeInvSpec Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d)
+
+def realCl3DiagRevSpec : evidence
+    Π (+d : RealDiag) →
+    RCl3RevSpec Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d) :=
+  λ (+d : RealDiag) → rcl3RevSpec Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d)
+
+def realCl3DiagVecNormSpec : evidence
+    Π (+d : RealDiag) →
+    RCl3VecNormSpec Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d) :=
+  λ (+d : RealDiag) → rcl3VecNormSpec Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d)
+
+def realMvDiagToCl : evidence Π (+d : RealDiag) → Π (+m : RealMV) → RealCl3Diag d :=
+  λ (+d : RealDiag) → λ (+m : RealMV) →
+    rmvToCl Real EqCauchy realCommRingOps (realDiagToForm d) (realMvToRMV m)
+
+def realCl3DiagRunMulAgree : evidence
+    Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (+cd : RealDiagCauchy d) → Π (+ca : RealMVCauchy a) → Π (+cb : RealMVCauchy b) →
+    {realMvDiagToCl d (realMvMulDiag d a b)
+     ≡ rclMul Real EqCauchy realCommRingOps (realDiagToForm d)
+         (realMvDiagToCl d a) (realMvDiagToCl d b)
+     : (_ : I) → RealCl3Diag d} :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (+cd : RealDiagCauchy d) → λ (+ca : RealMVCauchy a) → λ (+cb : RealMVCauchy b) →
+    transP (RealCl3Diag d)
+      (realMvDiagToCl d (realMvMulDiag d a b))
+      (rmvToCl Real EqCauchy realCommRingOps (realDiagToForm d)
+        (rmvMul Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b)))
+      (rclMul Real EqCauchy realCommRingOps (realDiagToForm d)
+        (realMvDiagToCl d a) (realMvDiagToCl d b))
+      (rbladeToClRaw-cong Real EqCauchy realCommRingOps (realDiagToForm d)
+        (realMvToRMV (realMvMulDiag d a b))
+        (rmvMul Real realCommRingOps (realDiagToForm d) (realMvToRMV a) (realMvToRMV b))
+        (realMvToRMV-mulDiag d a b cd ca cb))
+      (rcl3MulAgree Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm d)
+        (realMvToRMV a) (realMvToRMV b))
+
+-- 4g. Closed kernel-checked regression equations on computable Real multivectors.
+def check-real-e1-e2-b3 : evidence
+    {realMvSeqBlade b3 (realMvMul realMvE1 realMvE2) 0 ≡ dyadPos 1 0 : Dyadic} := refl
+
+def check-real-e2-e1-b3 : evidence
+    {realMvSeqBlade b3 (realMvMul realMvE2 realMvE1) 0 ≡ dyadNeg 1 0 : Dyadic} := refl
+
+def check-real-e123-sq-b0 : evidence
+    {realMvSeqBlade b0 (realMvMul realMvE123 realMvE123) 0 ≡ dyadNeg 1 0 : Dyadic} := refl
+
+def check-real-cl21-e3-sq-b0 : evidence
+    {realMvSeqBlade b0 (realMvMulDiag realDiagCl21 realMvE3 realMvE3) 0 ≡ dyadNeg 1 0 : Dyadic} := refl
+
+def check-real-deg201-e3-sq-b0 : evidence
+    {realMvSeqBlade b0 (realMvMulDiag realDiagDeg201 realMvE3 realMvE3) 0 ≡ dyadPos 0 0 : Dyadic} := refl

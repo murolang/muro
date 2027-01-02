@@ -204,6 +204,33 @@ defmodule Muro.RealsTest do
               (qdAdd-comm a (qdNeg a))
               (qdAdd-neg-l a)))
           (qdAdd-zero-l b)
+
+    -- Constructive Cauchy multiplication and commutative ring laws on QDyad and (Real, EqCauchy).
+    def prodSample-cauchy : evidence Cauchy prodSample :=
+      mul-cauchy
+        (ofDyadic (dyadPos 3 1))
+        (ofDyadic (dyadNeg 5 2))
+        (ofDyadic-cauchy (dyadPos 3 1))
+        (ofDyadic-cauchy (dyadNeg 5 2))
+
+    def qdyad-mul-ring-check : evidence
+        Π (a : QDyad) → Π (b : QDyad) → Π (c : QDyad) →
+        {qdMul (qdMul a b) (qdAdd c qdZero) ≡ qdMul a (qdMul b c) : (_ : I) → QDyad} :=
+      λ (a : QDyad) → λ (b : QDyad) → λ (c : QDyad) →
+        transP QDyad
+          (qdMul (qdMul a b) (qdAdd c qdZero))
+          (qdMul (qdMul a b) c)
+          (qdMul a (qdMul b c))
+          (congP QDyad QDyad (qdMul (qdMul a b))
+            (qdAdd c qdZero) c
+            (transP QDyad (qdAdd c qdZero) (qdAdd qdZero c) c
+              (qdAdd-comm c qdZero) (qdAdd-zero-l c)))
+          (qdMul-assoc a b c)
+
+    def real-eqCauchy-dist-check : evidence
+        Π (+x : Real) → Π (+y : Real) → Π (+z : Real) →
+        EqCauchy (canonMul x (canonAdd y z)) (canonAdd (canonMul x y) (canonMul x z)) :=
+      canonMul-dist-l
     """)
 
     assert Muro.check_file(path) == :ok

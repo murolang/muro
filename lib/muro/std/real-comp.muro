@@ -8,8 +8,8 @@
 -- are at least mod k.
 --
 -- add, mul, neg, sub, ofDyadic, compare, and sqrt are run definitions.
--- Cauchy, EqReal, Nonneg, QDyad, and QReal live in spec and evidence and are
--- erased on emit.
+-- Cauchy (including mul-cauchy), EqReal, EqCauchy, Nonneg, QDyad, and QReal
+-- live in spec and evidence and are erased on emit.
 
 import "le.muro"
 import "path.muro"
@@ -3607,7 +3607,7 @@ def doubleReal : run Π (+ x : Real) → Real :=
   λ (+ x : Real) → add x x
 
 -- Power-of-two ceiling of floor(|seq (mod 0)|) + 1. mul stores a modulus
--- from this estimate. mul-cauchy is not proved.
+-- from this estimate, certified by dyadCeilExp-bound and mul-cauchy below.
 def dyadCeilExp : run internal Π (d : Dyadic) → Nat :=
   λ (d : Dyadic) →
     match d motive (λ _ → Nat)
@@ -4705,4 +4705,2909 @@ def compare-lt-closed : evidence {compare (dHalf 1) zeroR oneR ≡ lt : Near} :=
 def compare-gt-closed : evidence {compare (dHalf 1) oneR zeroR ≡ gt : Near} := refl
 
 def compare-close-closed : evidence {compare (dHalf 1) zeroR (ofDyadic (dHalf 2)) ≡ close : Near} := refl
+
+-- ===========================================================================
+-- Complete Dyadic / QDyad Commutative Ring Laws, mul-cauchy, Cauchy Real Ring
+-- Laws under EqReal, and Canonical Cauchy Regularization (Real, EqCauchy)
+-- ===========================================================================
+
+def times-zero-r : evidence Π (n : Nat) → {times n 0 ≡ 0 : Nat} :=
+  λ (_ : Nat) → refl
+
+def le-irrefl-suc : evidence Π (n : Nat) → Le (suc n) n → Empty :=
+  λ (n : Nat) →
+    match n motive (λ (k : Nat) → Le (suc k) k → Empty)
+      | 0 => λ (h : Empty) → h
+      | suc n1 => λ (h : Le (suc n1) n1) → le-irrefl-suc n1 h
+
+def leDyad-ltDyad-absurd : evidence Π (x : Dyadic) → Π (y : Dyadic) →
+                                    LeDyad x y → LtDyad y x → Empty :=
+  λ (x : Dyadic) → λ (y : Dyadic) →
+    match x motive (λ (u : Dyadic) → LeDyad u y → LtDyad y u → Empty)
+      | dyadic a e1 =>
+          (match y motive (λ (v : Dyadic) → LeDyad (dyadic a e1) v → LtDyad v (dyadic a e1) → Empty)
+            | dyadic b e2 =>
+                (match iScale (pow2 e2) a motive (λ (sa : Int) →
+                    LeInt sa (iScale (pow2 e1) b) → LtInt (iScale (pow2 e1) b) sa → Empty)
+                  | mkInt p1 n1 =>
+                      (match iScale (pow2 e1) b motive (λ (sb : Int) →
+                          LeInt (mkInt p1 n1) sb → LtInt sb (mkInt p1 n1) → Empty)
+                        | mkInt p2 n2 =>
+                            λ (hle : Le (plus p1 n2) (plus p2 n1)) →
+                            λ (hlt : Le (suc (plus p2 n1)) (plus p1 n2)) →
+                              le-irrefl-suc (plus p2 n1)
+                                (le-trans (suc (plus p2 n1)) (plus p1 n2) (plus p2 n1) hlt hle))))
+
+def ltDyad-to-le : evidence Π (x : Dyadic) → Π (y : Dyadic) → LtDyad x y → LeDyad x y :=
+  λ (x : Dyadic) → λ (y : Dyadic) →
+    match x motive (λ (u : Dyadic) → LtDyad u y → LeDyad u y)
+      | dyadic a e1 =>
+          (match y motive (λ (v : Dyadic) → LtDyad (dyadic a e1) v → LeDyad (dyadic a e1) v)
+            | dyadic b e2 =>
+                (match iScale (pow2 e2) a motive (λ (sa : Int) →
+                    LtInt sa (iScale (pow2 e1) b) → LeInt sa (iScale (pow2 e1) b))
+                  | mkInt p1 n1 =>
+                      (match iScale (pow2 e1) b motive (λ (sb : Int) →
+                          LtInt (mkInt p1 n1) sb → LeInt (mkInt p1 n1) sb)
+                        | mkInt p2 n2 =>
+                            λ (hlt : Le (suc (plus p1 n2)) (plus p2 n1)) →
+                              le-trans (plus p1 n2) (suc (plus p1 n2)) (plus p2 n1)
+                                (le-step (plus p1 n2)) hlt)))
+
+--Associativity and distributivity on Int, Dyadic, and QDyad.
+
+def natMul3Rearr : evidence
+    Π (+ x1 : Nat) → Π (+ y1 : Nat) → Π (+ x2 : Nat) → Π (+ y2 : Nat) →
+    Π (+ z1 : Nat) → Π (+ z2 : Nat) →
+    {plus (times (plus (times x1 x2) (times y1 y2)) z1)
+          (times (plus (times x1 y2) (times y1 x2)) z2) ≡
+     plus (times x1 (plus (times x2 z1) (times y2 z2)))
+          (times y1 (plus (times x2 z2) (times y2 z1))) : Nat} :=
+  λ (+ x1 : Nat) → λ (+ y1 : Nat) → λ (+ x2 : Nat) → λ (+ y2 : Nat) →
+  λ (+ z1 : Nat) → λ (+ z2 : Nat) →
+    rewrite (times-dist-r (times x1 x2) (times y1 y2) z1)
+      motive (λ w → {plus w (times (plus (times x1 y2) (times y1 x2)) z2) ≡
+                     plus (times x1 (plus (times x2 z1) (times y2 z2)))
+                          (times y1 (plus (times x2 z2) (times y2 z1))) : Nat})
+    in
+    rewrite (times-dist-r (times x1 y2) (times y1 x2) z2)
+      motive (λ w → {plus (plus (times (times x1 x2) z1) (times (times y1 y2) z1)) w ≡
+                     plus (times x1 (plus (times x2 z1) (times y2 z2)))
+                          (times y1 (plus (times x2 z2) (times y2 z1))) : Nat})
+    in
+    rewrite (times-assoc x1 x2 z1)
+      motive (λ w → {plus (plus w (times (times y1 y2) z1))
+                          (plus (times (times x1 y2) z2) (times (times y1 x2) z2)) ≡
+                     plus (times x1 (plus (times x2 z1) (times y2 z2)))
+                          (times y1 (plus (times x2 z2) (times y2 z1))) : Nat})
+    in
+    rewrite (times-assoc y1 y2 z1)
+      motive (λ w → {plus (plus (times x1 (times x2 z1)) w)
+                          (plus (times (times x1 y2) z2) (times (times y1 x2) z2)) ≡
+                     plus (times x1 (plus (times x2 z1) (times y2 z2)))
+                          (times y1 (plus (times x2 z2) (times y2 z1))) : Nat})
+    in
+    rewrite (times-assoc x1 y2 z2)
+      motive (λ w → {plus (plus (times x1 (times x2 z1)) (times y1 (times y2 z1)))
+                          (plus w (times (times y1 x2) z2)) ≡
+                     plus (times x1 (plus (times x2 z1) (times y2 z2)))
+                          (times y1 (plus (times x2 z2) (times y2 z1))) : Nat})
+    in
+    rewrite (times-assoc y1 x2 z2)
+      motive (λ w → {plus (plus (times x1 (times x2 z1)) (times y1 (times y2 z1)))
+                          (plus (times x1 (times y2 z2)) w) ≡
+                     plus (times x1 (plus (times x2 z1) (times y2 z2)))
+                          (times y1 (plus (times x2 z2) (times y2 z1))) : Nat})
+    in
+    rewrite (plus-four (times x1 (times x2 z1)) (times y1 (times y2 z1))
+                       (times x1 (times y2 z2)) (times y1 (times x2 z2)))
+      motive (λ w → {w ≡
+                     plus (times x1 (plus (times x2 z1) (times y2 z2)))
+                          (times y1 (plus (times x2 z2) (times y2 z1))) : Nat})
+    in
+    rewrite (plus-comm (times y1 (times y2 z1)) (times y1 (times x2 z2)))
+      motive (λ w → {plus (plus (times x1 (times x2 z1)) (times x1 (times y2 z2))) w ≡
+                     plus (times x1 (plus (times x2 z1) (times y2 z2)))
+                          (times y1 (plus (times x2 z2) (times y2 z1))) : Nat})
+    in
+    rewrite (times-dist x1 (times x2 z1) (times y2 z2))
+      motive (λ w → {plus (plus (times x1 (times x2 z1)) (times x1 (times y2 z2)))
+                          (plus (times y1 (times x2 z2)) (times y1 (times y2 z1))) ≡
+                     plus w (times y1 (plus (times x2 z2) (times y2 z1))) : Nat})
+    in
+    rewrite (times-dist y1 (times x2 z2) (times y2 z1))
+      motive (λ w → {plus (plus (times x1 (times x2 z1)) (times x1 (times y2 z2)))
+                          (plus (times y1 (times x2 z2)) (times y1 (times y2 z1))) ≡
+                     plus (plus (times x1 (times x2 z1)) (times x1 (times y2 z2))) w : Nat})
+    in refl
+
+def iMul-assoc : evidence Π (a : Int) → Π (b : Int) → Π (c : Int) →
+                          {iMul (iMul a b) c ≡ iMul a (iMul b c) : Int} :=
+  λ (a : Int) → λ (b : Int) → λ (c : Int) →
+    match a motive (λ (u : Int) → {iMul (iMul u b) c ≡ iMul u (iMul b c) : Int})
+      | mkInt p1 n1 =>
+          (match b motive (λ (v : Int) →
+                            {iMul (iMul (mkInt p1 n1) v) c ≡ iMul (mkInt p1 n1) (iMul v c) : Int})
+            | mkInt p2 n2 =>
+                (match c motive (λ (w : Int) →
+                                  {iMul (iMul (mkInt p1 n1) (mkInt p2 n2)) w ≡
+                                   iMul (mkInt p1 n1) (iMul (mkInt p2 n2) w) : Int})
+                  | mkInt p3 n3 =>
+                      rewrite (natMul3Rearr p1 n1 p2 n2 p3 n3)
+                        motive (λ pos →
+                          {mkInt pos
+                                 (plus (times (plus (times p1 p2) (times n1 n2)) n3)
+                                       (times (plus (times p1 n2) (times n1 p2)) p3)) ≡
+                           mkInt (plus (times p1 (plus (times p2 p3) (times n2 n3)))
+                                       (times n1 (plus (times p2 n3) (times n2 p3))))
+                                 (plus (times p1 (plus (times p2 n3) (times n2 p3)))
+                                       (times n1 (plus (times p2 p3) (times n2 n3)))) : Int})
+                      in
+                      rewrite (natMul3Rearr p1 n1 p2 n2 n3 p3)
+                        motive (λ negPart →
+                          {mkInt (plus (times p1 (plus (times p2 p3) (times n2 n3)))
+                                       (times n1 (plus (times p2 n3) (times n2 p3))))
+                                 negPart ≡
+                           mkInt (plus (times p1 (plus (times p2 p3) (times n2 n3)))
+                                       (times n1 (plus (times p2 n3) (times n2 p3))))
+                                 (plus (times p1 (plus (times p2 n3) (times n2 p3)))
+                                       (times n1 (plus (times p2 p3) (times n2 n3)))) : Int})
+                      in refl))
+
+def dMul-assoc-eq : evidence Π (x : Dyadic) → Π (y : Dyadic) → Π (z : Dyadic) →
+                             {dMul (dMul x y) z ≡ dMul x (dMul y z) : Dyadic} :=
+  λ (x : Dyadic) → λ (y : Dyadic) → λ (z : Dyadic) →
+    match x motive (λ (u : Dyadic) → {dMul (dMul u y) z ≡ dMul u (dMul y z) : Dyadic})
+      | dyadic a e1 =>
+          (match y motive (λ (v : Dyadic) →
+                            {dMul (dMul (dyadic a e1) v) z ≡ dMul (dyadic a e1) (dMul v z) : Dyadic})
+            | dyadic b e2 =>
+                (match z motive (λ (w : Dyadic) →
+                                  {dMul (dMul (dyadic a e1) (dyadic b e2)) w ≡
+                                   dMul (dyadic a e1) (dMul (dyadic b e2) w) : Dyadic})
+                  | dyadic c e3 =>
+                      rewrite (iMul-assoc a b c)
+                        motive (λ num → {dyadic num (plus (plus e1 e2) e3) ≡
+                                         dyadic (iMul a (iMul b c)) (plus e1 (plus e2 e3)) : Dyadic})
+                      in
+                      rewrite (plus-assoc e1 e2 e3)
+                        motive (λ e → {dyadic (iMul a (iMul b c)) e ≡
+                                       dyadic (iMul a (iMul b c)) (plus e1 (plus e2 e3)) : Dyadic})
+                      in refl))
+
+def dMul-assoc : evidence Π (x : Dyadic) → Π (y : Dyadic) → Π (z : Dyadic) →
+                          EqDyad (dMul (dMul x y) z) (dMul x (dMul y z)) :=
+  λ (x : Dyadic) → λ (y : Dyadic) → λ (z : Dyadic) →
+    rewrite (dMul-assoc-eq x y z) motive (λ w → EqDyad w (dMul x (dMul y z))) in
+    eqDyad-refl (dMul x (dMul y z))
+
+def natDistRearr : evidence
+    Π (+ p1 : Nat) → Π (+ n1 : Nat) → Π (+ u2 : Nat) → Π (+ u3 : Nat) →
+    Π (+ v2 : Nat) → Π (+ v3 : Nat) →
+    {plus (times p1 (plus u2 u3)) (times n1 (plus v2 v3)) ≡
+     plus (plus (times p1 u2) (times n1 v2)) (plus (times p1 u3) (times n1 v3)) : Nat} :=
+  λ (+ p1 : Nat) → λ (+ n1 : Nat) → λ (+ u2 : Nat) → λ (+ u3 : Nat) →
+  λ (+ v2 : Nat) → λ (+ v3 : Nat) →
+    rewrite (times-dist p1 u2 u3)
+      motive (λ w → {plus w (times n1 (plus v2 v3)) ≡
+                     plus (plus (times p1 u2) (times n1 v2)) (plus (times p1 u3) (times n1 v3)) : Nat})
+    in
+    rewrite (times-dist n1 v2 v3)
+      motive (λ w → {plus (plus (times p1 u2) (times p1 u3)) w ≡
+                     plus (plus (times p1 u2) (times n1 v2)) (plus (times p1 u3) (times n1 v3)) : Nat})
+    in
+    plus-four (times p1 u2) (times p1 u3) (times n1 v2) (times n1 v3)
+
+def iMul-dist-l : evidence Π (a : Int) → Π (b : Int) → Π (c : Int) →
+                           {iMul a (iAdd b c) ≡ iAdd (iMul a b) (iMul a c) : Int} :=
+  λ (a : Int) → λ (b : Int) → λ (c : Int) →
+    match a motive (λ (u : Int) → {iMul u (iAdd b c) ≡ iAdd (iMul u b) (iMul u c) : Int})
+      | mkInt p1 n1 =>
+          (match b motive (λ (v : Int) →
+                            {iMul (mkInt p1 n1) (iAdd v c) ≡
+                             iAdd (iMul (mkInt p1 n1) v) (iMul (mkInt p1 n1) c) : Int})
+            | mkInt p2 n2 =>
+                (match c motive (λ (w : Int) →
+                                  {iMul (mkInt p1 n1) (iAdd (mkInt p2 n2) w) ≡
+                                   iAdd (iMul (mkInt p1 n1) (mkInt p2 n2))
+                                        (iMul (mkInt p1 n1) w) : Int})
+                  | mkInt p3 n3 =>
+                      rewrite (natDistRearr p1 n1 p2 p3 n2 n3)
+                        motive (λ pos →
+                          {mkInt pos (plus (times p1 (plus n2 n3)) (times n1 (plus p2 p3))) ≡
+                           mkInt (plus (plus (times p1 p2) (times n1 n2))
+                                       (plus (times p1 p3) (times n1 n3)))
+                                 (plus (plus (times p1 n2) (times n1 p2))
+                                       (plus (times p1 n3) (times n1 p3))) : Int})
+                      in
+                      rewrite (natDistRearr p1 n1 n2 n3 p2 p3)
+                        motive (λ negPart →
+                          {mkInt (plus (plus (times p1 p2) (times n1 n2))
+                                       (plus (times p1 p3) (times n1 n3)))
+                                 negPart ≡
+                           mkInt (plus (plus (times p1 p2) (times n1 n2))
+                                       (plus (times p1 p3) (times n1 n3)))
+                                 (plus (plus (times p1 n2) (times n1 p2))
+                                       (plus (times p1 n3) (times n1 p3))) : Int})
+                      in refl))
+
+def iScale-mul-r : evidence Π (k : Nat) → Π (a : Int) → Π (b : Int) →
+                            {iMul a (iScale k b) ≡ iScale k (iMul a b) : Int} :=
+  λ (k : Nat) → λ (a : Int) → λ (b : Int) →
+    eq-trans Int
+      (iMul a (iScale k b))
+      (iMul (iScale k b) a)
+      (iScale k (iMul a b))
+      (iMul-comm a (iScale k b))
+      (eq-trans Int
+        (iMul (iScale k b) a)
+        (iScale k (iMul b a))
+        (iScale k (iMul a b))
+        (iScale-mul-l k b a)
+        (cong Int Int (λ (z : Int) → iScale k z) (iMul b a) (iMul a b) (iMul-comm b a)))
+
+def plus-dist-exp : evidence Π (+ e1 : Nat) → Π (+ e2 : Nat) → Π (+ e3 : Nat) →
+                             {plus (plus e1 e2) (plus e1 e3) ≡ plus e1 (plus e1 (plus e2 e3)) : Nat} :=
+  λ (+ e1 : Nat) → λ (+ e2 : Nat) → λ (+ e3 : Nat) →
+    eq-trans Nat
+      (plus (plus e1 e2) (plus e1 e3))
+      (plus (plus e1 e1) (plus e2 e3))
+      (plus e1 (plus e1 (plus e2 e3)))
+      (plus-four e1 e2 e1 e3)
+      (plus-assoc e1 e1 (plus e2 e3))
+
+def dMul-dist-raw : evidence Π (x : Dyadic) → Π (y : Dyadic) → Π (z : Dyadic) →
+                             EqDyad (dMul x (dAddRaw y z)) (dAddRaw (dMul x y) (dMul x z)) :=
+  λ (x : Dyadic) → λ (y : Dyadic) → λ (z : Dyadic) →
+    match x motive (λ (u : Dyadic) → EqDyad (dMul u (dAddRaw y z)) (dAddRaw (dMul u y) (dMul u z)))
+      | dyadic a e1 =>
+          (match y motive (λ (v : Dyadic) →
+                            EqDyad (dMul (dyadic a e1) (dAddRaw v z))
+                                   (dAddRaw (dMul (dyadic a e1) v) (dMul (dyadic a e1) z)))
+            | dyadic b e2 =>
+                (match z motive (λ (w : Dyadic) →
+                                  EqDyad (dMul (dyadic a e1) (dAddRaw (dyadic b e2) w))
+                                         (dAddRaw (dMul (dyadic a e1) (dyadic b e2))
+                                                  (dMul (dyadic a e1) w)))
+                  | dyadic c e3 =>
+                      rewrite (plus-dist-exp e1 e2 e3)
+                        motive (λ rhsE →
+                          EqInt (iScale (pow2 rhsE)
+                                  (iMul a (iAdd (iScale (pow2 e3) b) (iScale (pow2 e2) c))))
+                                (iScale (pow2 (plus e1 (plus e2 e3)))
+                                  (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                        (iScale (pow2 (plus e1 e2)) (iMul a c)))))
+                      in
+                      rewrite (pow2-plus e1 (plus e1 (plus e2 e3)))
+                        motive (λ p →
+                          EqInt (iScale p
+                                  (iMul a (iAdd (iScale (pow2 e3) b) (iScale (pow2 e2) c))))
+                                (iScale (pow2 (plus e1 (plus e2 e3)))
+                                  (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                        (iScale (pow2 (plus e1 e2)) (iMul a c)))))
+                      in
+                      rewrite (times-comm (pow2 e1) (pow2 (plus e1 (plus e2 e3))))
+                        motive (λ p →
+                          EqInt (iScale p
+                                  (iMul a (iAdd (iScale (pow2 e3) b) (iScale (pow2 e2) c))))
+                                (iScale (pow2 (plus e1 (plus e2 e3)))
+                                  (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                        (iScale (pow2 (plus e1 e2)) (iMul a c)))))
+                      in
+                      rewrite (sym Int
+                                (iScale (pow2 (plus e1 (plus e2 e3)))
+                                  (iScale (pow2 e1)
+                                    (iMul a (iAdd (iScale (pow2 e3) b) (iScale (pow2 e2) c)))))
+                                (iScale (times (pow2 (plus e1 (plus e2 e3))) (pow2 e1))
+                                  (iMul a (iAdd (iScale (pow2 e3) b) (iScale (pow2 e2) c))))
+                                (iScale-mul (pow2 (plus e1 (plus e2 e3))) (pow2 e1)
+                                  (iMul a (iAdd (iScale (pow2 e3) b) (iScale (pow2 e2) c)))))
+                        motive (λ lhs →
+                          EqInt lhs
+                                (iScale (pow2 (plus e1 (plus e2 e3)))
+                                  (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                        (iScale (pow2 (plus e1 e2)) (iMul a c)))))
+                      in
+                      iScale-eqInt (pow2 (plus e1 (plus e2 e3)))
+                        (iScale (pow2 e1) (iMul a (iAdd (iScale (pow2 e3) b) (iScale (pow2 e2) c))))
+                        (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                              (iScale (pow2 (plus e1 e2)) (iMul a c)))
+                        (rewrite (iMul-dist-l a (iScale (pow2 e3) b) (iScale (pow2 e2) c))
+                          motive (λ w →
+                            EqInt (iScale (pow2 e1) w)
+                                  (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                        (iScale (pow2 (plus e1 e2)) (iMul a c))))
+                         in
+                         rewrite (iScale-mul-r (pow2 e3) a b)
+                           motive (λ w →
+                             EqInt (iScale (pow2 e1) (iAdd w (iMul a (iScale (pow2 e2) c))))
+                                   (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                         (iScale (pow2 (plus e1 e2)) (iMul a c))))
+                         in
+                         rewrite (iScale-mul-r (pow2 e2) a c)
+                           motive (λ w →
+                             EqInt (iScale (pow2 e1) (iAdd (iScale (pow2 e3) (iMul a b)) w))
+                                   (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                         (iScale (pow2 (plus e1 e2)) (iMul a c))))
+                         in
+                         rewrite (iScale-add (pow2 e1)
+                                   (iScale (pow2 e3) (iMul a b))
+                                   (iScale (pow2 e2) (iMul a c)))
+                           motive (λ w →
+                             EqInt w
+                                   (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                         (iScale (pow2 (plus e1 e2)) (iMul a c))))
+                         in
+                         rewrite (iScale-mul (pow2 e1) (pow2 e3) (iMul a b))
+                           motive (λ w →
+                             EqInt (iAdd w (iScale (pow2 e1) (iScale (pow2 e2) (iMul a c))))
+                                   (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                         (iScale (pow2 (plus e1 e2)) (iMul a c))))
+                         in
+                         rewrite (iScale-mul (pow2 e1) (pow2 e2) (iMul a c))
+                           motive (λ w →
+                             EqInt (iAdd (iScale (times (pow2 e1) (pow2 e3)) (iMul a b)) w)
+                                   (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                         (iScale (pow2 (plus e1 e2)) (iMul a c))))
+                         in
+                         rewrite (sym Nat (pow2 (plus e1 e3)) (times (pow2 e1) (pow2 e3)) (pow2-plus e1 e3))
+                           motive (λ p13 →
+                             EqInt (iAdd (iScale p13 (iMul a b))
+                                         (iScale (times (pow2 e1) (pow2 e2)) (iMul a c)))
+                                   (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                         (iScale (pow2 (plus e1 e2)) (iMul a c))))
+                         in
+                         rewrite (sym Nat (pow2 (plus e1 e2)) (times (pow2 e1) (pow2 e2)) (pow2-plus e1 e2))
+                           motive (λ p12 →
+                             EqInt (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                         (iScale p12 (iMul a c)))
+                                   (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                         (iScale (pow2 (plus e1 e2)) (iMul a c))))
+                         in
+                         eqInt-refl
+                           (iAdd (iScale (pow2 (plus e1 e3)) (iMul a b))
+                                 (iScale (pow2 (plus e1 e2)) (iMul a c))))))
+
+def dMul-dist-l : evidence Π (+ x : Dyadic) → Π (+ y : Dyadic) → Π (+ z : Dyadic) →
+                           EqDyad (dMul x (dAdd y z)) (dAdd (dMul x y) (dMul x z)) :=
+  λ (+ x : Dyadic) → λ (+ y : Dyadic) → λ (+ z : Dyadic) →
+    eqDyad-trans
+      (dMul x (dAdd y z))
+      (dMul x (dAddRaw y z))
+      (dAdd (dMul x y) (dMul x z))
+      (dMul-cong-r x (dAdd y z) (dAddRaw y z) (dAdd-cross y z))
+      (eqDyad-trans
+        (dMul x (dAddRaw y z))
+        (dAddRaw (dMul x y) (dMul x z))
+        (dAdd (dMul x y) (dMul x z))
+        (dMul-dist-raw x y z)
+        (eqDyad-sym (dAdd (dMul x y) (dMul x z)) (dAddRaw (dMul x y) (dMul x z))
+          (dAdd-cross (dMul x y) (dMul x z))))
+
+def dMul-dist-r : evidence Π (+ x : Dyadic) → Π (+ y : Dyadic) → Π (+ z : Dyadic) →
+                           EqDyad (dMul (dAdd x y) z) (dAdd (dMul x z) (dMul y z)) :=
+  λ (+ x : Dyadic) → λ (+ y : Dyadic) → λ (+ z : Dyadic) →
+    eqDyad-trans
+      (dMul (dAdd x y) z)
+      (dMul z (dAdd x y))
+      (dAdd (dMul x z) (dMul y z))
+      (dMul-comm (dAdd x y) z)
+      (eqDyad-trans
+        (dMul z (dAdd x y))
+        (dAdd (dMul z x) (dMul z y))
+        (dAdd (dMul x z) (dMul y z))
+        (dMul-dist-l z x y)
+        (eqDyad-trans
+          (dAdd (dMul z x) (dMul z y))
+          (dAdd (dMul x z) (dMul z y))
+          (dAdd (dMul x z) (dMul y z))
+          (dAdd-cong-l (dMul z x) (dMul x z) (dMul z y) (dMul-comm z x))
+          (dAdd-cong-r (dMul x z) (dMul z y) (dMul y z) (dMul-comm z y))))
+
+def dMul-neg-r-eq : evidence Π (x : Dyadic) → Π (y : Dyadic) →
+                             {dMul x (dNeg y) ≡ dNeg (dMul x y) : Dyadic} :=
+  λ (x : Dyadic) → λ (y : Dyadic) →
+    match x motive (λ (u : Dyadic) → {dMul u (dNeg y) ≡ dNeg (dMul u y) : Dyadic})
+      | dyadic a e1 =>
+          (match y motive (λ (v : Dyadic) → {dMul (dyadic a e1) (dNeg v) ≡ dNeg (dMul (dyadic a e1) v) : Dyadic})
+            | dyadic b e2 =>
+                (match a motive (λ (ua : Int) → {dMul (dyadic ua e1) (dNeg (dyadic b e2)) ≡ dNeg (dMul (dyadic ua e1) (dyadic b e2)) : Dyadic})
+                  | mkInt p1 n1 =>
+                      (match b motive (λ (ub : Int) → {dMul (dyadic (mkInt p1 n1) e1) (dNeg (dyadic ub e2)) ≡ dNeg (dMul (dyadic (mkInt p1 n1) e1) (dyadic ub e2)) : Dyadic})
+                        | mkInt _ _ => refl)))
+
+def dMul-neg-l : evidence Π (+ x : Dyadic) → Π (+ y : Dyadic) →
+                          EqDyad (dMul (dNeg x) y) (dNeg (dMul x y)) :=
+  λ (+ x : Dyadic) → λ (+ y : Dyadic) →
+    eqDyad-trans
+      (dMul (dNeg x) y)
+      (dMul y (dNeg x))
+      (dNeg (dMul x y))
+      (dMul-comm (dNeg x) y)
+      (rewrite (dMul-neg-r-eq y x) motive (λ w → EqDyad w (dNeg (dMul x y))) in
+       dNeg-cong (dMul y x) (dMul x y) (dMul-comm y x))
+
+def qdMul-assoc : evidence Π (x : QDyad) → Π (y : QDyad) → Π (z : QDyad) →
+                           {qdMul (qdMul x y) z ≡ qdMul x (qdMul y z) : (_ : I) → QDyad} :=
+  λ (x : QDyad) → λ (y : QDyad) → λ (z : QDyad) →
+    quotIndPath3 Dyadic EqDyad QDyad (quotPathIsProp Dyadic EqDyad)
+      (λ (u : QDyad) → λ (v : QDyad) → λ (w : QDyad) → qdMul (qdMul u v) w)
+      (λ (u : QDyad) → λ (v : QDyad) → λ (w : QDyad) → qdMul u (qdMul v w))
+      (λ (a : Dyadic) → λ (b : Dyadic) → λ (c : Dyadic) →
+        qdEq (dMul (dMul a b) c) (dMul a (dMul b c)) (dMul-assoc a b c))
+      x y z
+
+def qdMul-dist-l : evidence Π (x : QDyad) → Π (y : QDyad) → Π (z : QDyad) →
+                            {qdMul x (qdAdd y z) ≡ qdAdd (qdMul x y) (qdMul x z) : (_ : I) → QDyad} :=
+  λ (x : QDyad) → λ (y : QDyad) → λ (z : QDyad) →
+    quotIndPath Dyadic EqDyad QDyad (quotPathIsProp Dyadic EqDyad)
+      (λ (u : QDyad) → qdMul u (qdAdd y z))
+      (λ (u : QDyad) → qdAdd (qdMul u y) (qdMul u z))
+      (λ (a : Dyadic) →
+        match a motive (λ (wa : Dyadic) →
+          {qdMul (qcls wa) (qdAdd y z) ≡ qdAdd (qdMul (qcls wa) y) (qdMul (qcls wa) z) : (_ : I) → QDyad})
+          | dyadic na ea =>
+              quotIndPath2 Dyadic EqDyad Dyadic EqDyad QDyad (quotPathIsProp Dyadic EqDyad)
+                (λ (v : QDyad) → λ (w : QDyad) → qdMul (qcls (dyadic na ea)) (qdAdd v w))
+                (λ (v : QDyad) → λ (w : QDyad) → qdAdd (qdMul (qcls (dyadic na ea)) v) (qdMul (qcls (dyadic na ea)) w))
+                (λ (b : Dyadic) → λ (c : Dyadic) →
+                  match b motive (λ (wb : Dyadic) →
+                    {qcls (dMul (dyadic na ea) (dAdd wb c)) ≡
+                     qcls (dAdd (dMul (dyadic na ea) wb) (dMul (dyadic na ea) c)) : (_ : I) → QDyad})
+                    | dyadic nb eb =>
+                        (match c motive (λ (wc : Dyadic) →
+                          {qcls (dMul (dyadic na ea) (dAdd (dyadic nb eb) wc)) ≡
+                           qcls (dAdd (dMul (dyadic na ea) (dyadic nb eb)) (dMul (dyadic na ea) wc)) : (_ : I) → QDyad})
+                          | dyadic nc ec =>
+                              qdEq
+                                (dMul (dyadic na ea) (dAdd (dyadic nb eb) (dyadic nc ec)))
+                                (dAdd (dMul (dyadic na ea) (dyadic nb eb)) (dMul (dyadic na ea) (dyadic nc ec)))
+                                (dMul-dist-l (dyadic na ea) (dyadic nb eb) (dyadic nc ec))))
+                y z)
+      x
+
+-- Constructive quot, log2Bound, and dyadCeilExp bounds for mul-cauchy.
+
+def quotStepZeroEq : evidence
+    Π (+ n1 : Nat) → Π (+ k : Nat) → Π (+ d1 : Nat) →
+    {plus (suc n1) (plus (times k (suc d1)) d1) ≡
+     plus n1 (plus (times (suc k) (suc d1)) 0) : Nat} :=
+  λ (+ n1 : Nat) → λ (+ k : Nat) → λ (+ d1 : Nat) →
+    eq-trans Nat
+      (plus (suc n1) (plus (times k (suc d1)) d1))
+      (plus n1 (suc (plus (times k (suc d1)) d1)))
+      (plus n1 (plus (times (suc k) (suc d1)) 0))
+      (sym Nat
+        (plus n1 (suc (plus (times k (suc d1)) d1)))
+        (suc (plus n1 (plus (times k (suc d1)) d1)))
+        (plus_suc n1 (plus (times k (suc d1)) d1)))
+      (cong Nat Nat (λ (z : Nat) → plus n1 z)
+        (suc (plus (times k (suc d1)) d1))
+        (plus (times (suc k) (suc d1)) 0)
+        (eq-trans Nat
+          (suc (plus (times k (suc d1)) d1))
+          (plus (times k (suc d1)) (suc d1))
+          (plus (times (suc k) (suc d1)) 0)
+          (sym Nat
+            (plus (times k (suc d1)) (suc d1))
+            (suc (plus (times k (suc d1)) d1))
+            (plus_suc (times k (suc d1)) d1))
+          (eq-trans Nat
+            (plus (times k (suc d1)) (suc d1))
+            (times (suc k) (suc d1))
+            (plus (times (suc k) (suc d1)) 0)
+            (eq-trans Nat
+              (plus (times k (suc d1)) (suc d1))
+              (plus (suc d1) (times k (suc d1)))
+              (times (suc k) (suc d1))
+              (plus-comm (times k (suc d1)) (suc d1))
+              (sym Nat
+                (times (suc k) (suc d1))
+                (plus (suc d1) (times k (suc d1)))
+                (times-suc-l k (suc d1))))
+            (sym Nat
+              (plus (times (suc k) (suc d1)) 0)
+              (times (suc k) (suc d1))
+              (plus-right-zero (times (suc k) (suc d1)))))))
+
+def quotStepSucEq : evidence
+    Π (+ n1 : Nat) → Π (+ k : Nat) → Π (+ d1 : Nat) → Π (+ c : Nat) →
+    {plus (suc n1) (plus (times k (suc d1)) c) ≡
+     plus n1 (plus (times k (suc d1)) (suc c)) : Nat} :=
+  λ (+ n1 : Nat) → λ (+ k : Nat) → λ (+ d1 : Nat) → λ (+ c : Nat) →
+    eq-trans Nat
+      (plus (suc n1) (plus (times k (suc d1)) c))
+      (plus n1 (suc (plus (times k (suc d1)) c)))
+      (plus n1 (plus (times k (suc d1)) (suc c)))
+      (sym Nat
+        (plus n1 (suc (plus (times k (suc d1)) c)))
+        (suc (plus n1 (plus (times k (suc d1)) c)))
+        (plus_suc n1 (plus (times k (suc d1)) c)))
+      (cong Nat Nat (λ (z : Nat) → plus n1 z)
+        (suc (plus (times k (suc d1)) c))
+        (plus (times k (suc d1)) (suc c))
+        (sym Nat
+          (plus (times k (suc d1)) (suc c))
+          (suc (plus (times k (suc d1)) c))
+          (plus_suc (times k (suc d1)) c)))
+
+def quotGo-upper : evidence
+    Π (n : Nat) → Π (+ d1 : Nat) → Π (+ k : Nat) → Π (+ c : Nat) → Π (+ j : Nat) →
+    {plus c j ≡ d1 : Nat} →
+    Le (suc (plus n (plus (times k (suc d1)) c)))
+       (times (suc (quotGo k d1 n j)) (suc d1)) :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) →
+      Π (+ d1 : Nat) → Π (+ k : Nat) → Π (+ c : Nat) → Π (+ j : Nat) →
+      {plus c j ≡ d1 : Nat} →
+      Le (suc (plus x (plus (times k (suc d1)) c)))
+         (times (suc (quotGo k d1 x j)) (suc d1)))
+      | 0 =>
+          λ (+ d1 : Nat) → λ (+ k : Nat) → λ (+ c : Nat) → λ (+ j : Nat) →
+          λ (hcj : {plus c j ≡ d1 : Nat}) →
+            le-cast-l
+              (suc (plus (times k (suc d1)) c))
+              (plus (times k (suc d1)) (suc c))
+              (times (suc k) (suc d1))
+              (sym Nat (plus (times k (suc d1)) (suc c)) (suc (plus (times k (suc d1)) c))
+                (plus_suc (times k (suc d1)) c))
+              (le-cast-r
+                (plus (times k (suc d1)) (suc c))
+                (plus (times k (suc d1)) (suc d1))
+                (times (suc k) (suc d1))
+                (eq-trans Nat
+                  (plus (times k (suc d1)) (suc d1))
+                  (plus (suc d1) (times k (suc d1)))
+                  (times (suc k) (suc d1))
+                  (plus-comm (times k (suc d1)) (suc d1))
+                  (sym Nat (times (suc k) (suc d1)) (plus (suc d1) (times k (suc d1)))
+                    (times-suc-l k (suc d1))))
+                (plus-mono-right (suc c) (suc d1) (times k (suc d1))
+                  (le-cast-r c (plus c j) d1 hcj (le-plus-left c j))))
+      | suc n1 =>
+          λ (+ d1 : Nat) → λ (+ k : Nat) → λ (+ c : Nat) → λ (+ j : Nat) →
+            (match j motive (λ (y : Nat) →
+                {plus c y ≡ d1 : Nat} →
+                Le (suc (plus (suc n1) (plus (times k (suc d1)) c)))
+                   (times (suc (quotGo k d1 (suc n1) y)) (suc d1)))
+              | 0 =>
+                  λ (hc0 : {plus c 0 ≡ d1 : Nat}) →
+                    rewrite (eq-trans Nat c (plus c 0) d1
+                              (sym Nat (plus c 0) c (plus-right-zero c)) hc0)
+                      motive (λ z →
+                        Le (suc (plus (suc n1) (plus (times k (suc d1)) z)))
+                           (times (suc (quotGo (suc k) d1 n1 d1)) (suc d1)))
+                    in
+                    rewrite (quotStepZeroEq n1 k d1)
+                      motive (λ z →
+                        Le (suc z) (times (suc (quotGo (suc k) d1 n1 d1)) (suc d1)))
+                    in
+                    quotGo-upper n1 d1 (suc k) 0 d1 refl
+              | suc j1 =>
+                  λ (hcj : {plus c (suc j1) ≡ d1 : Nat}) →
+                    rewrite (quotStepSucEq n1 k d1 c)
+                      motive (λ z →
+                        Le (suc z) (times (suc (quotGo k d1 n1 j1)) (suc d1)))
+                    in
+                    quotGo-upper n1 d1 k (suc c) j1
+                      (eq-trans Nat (plus (suc c) j1) (plus c (suc j1)) d1
+                        (sym Nat (plus c (suc j1)) (suc (plus c j1)) (plus_suc c j1))
+                        hcj))
+
+def quot-upper : evidence Π (+ n : Nat) → Π (+ d1 : Nat) →
+                          Le (suc n) (times (suc (quot n (suc d1))) (suc d1)) :=
+  λ (+ n : Nat) → λ (+ d1 : Nat) →
+    le-cast-l
+      (suc n)
+      (suc (plus n (plus (times 0 (suc d1)) 0)))
+      (times (suc (quotGo 0 d1 n d1)) (suc d1))
+      (cong Nat Nat (λ (z : Nat) → suc z)
+        n
+        (plus n (plus (times 0 (suc d1)) 0))
+        (eq-trans Nat
+          n
+          (plus n 0)
+          (plus n (plus (times 0 (suc d1)) 0))
+          (sym Nat (plus n 0) n (plus-right-zero n))
+          (cong Nat Nat (λ (z : Nat) → plus n (plus z 0))
+            0 (times 0 (suc d1))
+            (sym Nat (times 0 (suc d1)) 0 (times-zero-l (suc d1))))))
+      (quotGo-upper n d1 0 0 d1 refl)
+
+def quot-pos-upper : evidence Π (+ n : Nat) → Π (+ p : Nat) → Le 1 p →
+                              Le (suc n) (times (suc (quot n p)) p) :=
+  λ (+ n : Nat) → λ (+ p : Nat) →
+    match p motive (λ (w : Nat) → Le 1 w → Le (suc n) (times (suc (quot n w)) w))
+      | 0 => λ (bad : Empty) → matchEmpty bad motive (λ _ → Le (suc n) (times (suc (quot n 0)) 0))
+      | suc d1 => λ (_ : Unit) → quot-upper n d1
+
+def quotGo-lower : evidence
+    Π (n : Nat) → Π (+ d1 : Nat) → Π (+ k : Nat) → Π (+ c : Nat) → Π (+ j : Nat) →
+    {plus c j ≡ d1 : Nat} →
+    Le (times (quotGo k d1 n j) (suc d1))
+       (plus n (plus (times k (suc d1)) c)) :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) →
+      Π (+ d1 : Nat) → Π (+ k : Nat) → Π (+ c : Nat) → Π (+ j : Nat) →
+      {plus c j ≡ d1 : Nat} →
+      Le (times (quotGo k d1 x j) (suc d1))
+         (plus x (plus (times k (suc d1)) c)))
+      | 0 =>
+          λ (+ d1 : Nat) → λ (+ k : Nat) → λ (+ c : Nat) → λ (+ j : Nat) →
+          λ (_ : {plus c j ≡ d1 : Nat}) →
+            le-plus-left (times k (suc d1)) c
+      | suc n1 =>
+          λ (+ d1 : Nat) → λ (+ k : Nat) → λ (+ c : Nat) → λ (+ j : Nat) →
+            (match j motive (λ (y : Nat) →
+                {plus c y ≡ d1 : Nat} →
+                Le (times (quotGo k d1 (suc n1) y) (suc d1))
+                   (plus (suc n1) (plus (times k (suc d1)) c)))
+              | 0 =>
+                  λ (hc0 : {plus c 0 ≡ d1 : Nat}) →
+                    rewrite (eq-trans Nat c (plus c 0) d1
+                              (sym Nat (plus c 0) c (plus-right-zero c)) hc0)
+                      motive (λ z →
+                        Le (times (quotGo (suc k) d1 n1 d1) (suc d1))
+                           (plus (suc n1) (plus (times k (suc d1)) z)))
+                    in
+                    rewrite (quotStepZeroEq n1 k d1)
+                      motive (λ z → Le (times (quotGo (suc k) d1 n1 d1) (suc d1)) z)
+                    in
+                    quotGo-lower n1 d1 (suc k) 0 d1 refl
+              | suc j1 =>
+                  λ (hcj : {plus c (suc j1) ≡ d1 : Nat}) →
+                    rewrite (quotStepSucEq n1 k d1 c)
+                      motive (λ z → Le (times (quotGo k d1 n1 j1) (suc d1)) z)
+                    in
+                    quotGo-lower n1 d1 k (suc c) j1
+                      (eq-trans Nat (plus (suc c) j1) (plus c (suc j1)) d1
+                        (sym Nat (plus c (suc j1)) (suc (plus c j1)) (plus_suc c j1))
+                        hcj))
+
+def quot2-lower : evidence Π (+ n : Nat) → Le (times (quot n 2) 2) n :=
+  λ (+ n : Nat) →
+    le-cast-r
+      (times (quotGo 0 1 n 1) 2)
+      (plus n (plus (times 0 2) 0))
+      n
+      (plus-right-zero n)
+      (quotGo-lower n 1 0 0 1 refl)
+
+def le-add-suc2 : evidence Π (a : Nat) → Π (b : Nat) → Le (suc a) (plus a (suc b)) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Le (suc x) (plus x (suc b)))
+      | 0 => λ (_ : Nat) → tt
+      | suc a1 => λ (b : Nat) → le-add-suc2 a1 b
+
+def le-pred-times2 : evidence Π (+ q : Nat) →
+                              Le (suc (suc (pred q))) (times (suc (pred q)) 2) :=
+  λ (+ q : Nat) → le-add-suc2 (pred q) (plus (pred q) 0)
+
+def quot2-cancel : evidence Π (+ q : Nat) → Π (+ v1 : Nat) →
+                            Le (times q 2) (suc v1) → Le q v1 :=
+  λ (+ q : Nat) → λ (+ v1 : Nat) →
+    (match q motive (λ (w : Nat) →
+        Le (suc (suc (pred w))) (times (suc (pred w)) 2) →
+        Le (times w 2) (suc v1) → Le w v1)
+      | 0 =>
+          λ (_ : Le 2 2) → λ (_ : Le 0 (suc v1)) → tt
+      | suc q1 =>
+          λ (h2 : Le (suc (suc q1)) (times (suc q1) 2)) →
+          λ (hq : Le (times (suc q1) 2) (suc v1)) →
+            le-trans (suc (suc q1)) (times (suc q1) 2) (suc v1) h2 hq)
+      (le-pred-times2 q)
+
+def quot2-suc-le : evidence Π (+ v1 : Nat) → Le (quot (suc v1) 2) v1 :=
+  λ (+ v1 : Nat) →
+    quot2-cancel (quot (suc v1) 2) v1 (quot2-lower (suc v1))
+
+def log2Go-bound : evidence Π (fuel : Nat) → Π (+ v : Nat) →
+                            Le v fuel → Le (suc v) (pow2 (log2Go fuel v)) :=
+  λ (fuel : Nat) →
+    match fuel motive (λ (f : Nat) → Π (+ v : Nat) →
+                        Le v f → Le (suc v) (pow2 (log2Go f v)))
+      | 0 =>
+          λ (+ v : Nat) →
+            (match v motive (λ (w : Nat) → Le w 0 → Le (suc w) (pow2 (log2Go 0 w)))
+              | 0 => λ (_ : Unit) → tt
+              | suc v1 => λ (bad : Empty) → matchEmpty bad motive (λ _ → Le (suc (suc v1)) (pow2 (suc v1))))
+      | suc f1 =>
+          λ (+ v : Nat) →
+            (match v motive (λ (w : Nat) → Le w (suc f1) → Le (suc w) (pow2 (log2Go (suc f1) w)))
+              | 0 => λ (_ : Unit) → tt
+              | suc v1 =>
+                  λ (hvf : Le v1 f1) →
+                    le-trans
+                      (suc (suc v1))
+                      (times 2 (suc (quot (suc v1) 2)))
+                      (times 2 (pow2 (log2Go f1 (quot (suc v1) 2))))
+                      (le-cast-r
+                        (suc (suc v1))
+                        (times (suc (quot (suc v1) 2)) 2)
+                        (times 2 (suc (quot (suc v1) 2)))
+                        (times-comm (suc (quot (suc v1) 2)) 2)
+                        (quot-upper (suc v1) 1))
+                      (times-mono-r 2 (suc (quot (suc v1) 2)) (pow2 (log2Go f1 (quot (suc v1) 2)))
+                        (log2Go-bound f1 (quot (suc v1) 2)
+                          (le-trans (quot (suc v1) 2) v1 f1 (quot2-suc-le v1) hvf))))
+
+def log2Bound-bound : evidence Π (+ v : Nat) → Le (suc v) (pow2 (log2Bound v)) :=
+  λ (+ v : Nat) → log2Go-bound v v (le-refl v)
+
+def dyadCeilExp-nat-bound : evidence
+    Π (+ a : Nat) → Π (+ e : Nat) →
+    Le (plus a (pow2 e))
+       (times (pow2 e) (pow2 (log2Bound (suc (quot a (pow2 e)))))) :=
+  λ (+ a : Nat) → λ (+ e : Nat) →
+    le-cast-r
+      (plus a (pow2 e))
+      (times (pow2 (log2Bound (suc (quot a (pow2 e))))) (pow2 e))
+      (times (pow2 e) (pow2 (log2Bound (suc (quot a (pow2 e))))))
+      (times-comm (pow2 (log2Bound (suc (quot a (pow2 e))))) (pow2 e))
+      (le-trans
+        (plus a (pow2 e))
+        (times (suc (suc (quot a (pow2 e)))) (pow2 e))
+        (times (pow2 (log2Bound (suc (quot a (pow2 e))))) (pow2 e))
+        (le-cast-r
+          (plus a (pow2 e))
+          (plus (pow2 e) (times (suc (quot a (pow2 e))) (pow2 e)))
+          (times (suc (suc (quot a (pow2 e)))) (pow2 e))
+          (sym Nat
+            (times (suc (suc (quot a (pow2 e)))) (pow2 e))
+            (plus (pow2 e) (times (suc (quot a (pow2 e))) (pow2 e)))
+            (times-suc-l (suc (quot a (pow2 e))) (pow2 e)))
+          (le-cast-l
+            (plus a (pow2 e))
+            (plus (pow2 e) a)
+            (plus (pow2 e) (times (suc (quot a (pow2 e))) (pow2 e)))
+            (plus-comm a (pow2 e))
+            (plus-mono-right a (times (suc (quot a (pow2 e))) (pow2 e)) (pow2 e)
+              (le-trans a (suc a) (times (suc (quot a (pow2 e))) (pow2 e))
+                (le-step a)
+                (quot-pos-upper a (pow2 e) (pow2-pos e))))))
+        (times-mono-l
+          (suc (suc (quot a (pow2 e))))
+          (pow2 (log2Bound (suc (quot a (pow2 e)))))
+          (pow2 e)
+          (log2Bound-bound (suc (quot a (pow2 e))))))
+
+def dyadCeilExp-bound : evidence
+    Π (+ d : Dyadic) →
+    LeDyad (dAdd (dAbs d) dOne) (dyadPos (pow2 (dyadCeilExp d)) 0) :=
+  λ (+ d : Dyadic) →
+    match d motive (λ (u : Dyadic) →
+      LeDyad (dAdd (dAbs u) dOne) (dyadPos (pow2 (dyadCeilExp u)) 0))
+      | dyadic num exp =>
+          leDyad-eq-l
+            (dAdd (dyadPos (iAbs num) exp) dOne)
+            (dyadPos (plus (iAbs num) (pow2 exp)) exp)
+            (dyadPos (pow2 (log2Bound (suc (quot (iAbs num) (pow2 exp))))) 0)
+            (eqDyad-trans
+              (dAdd (dyadPos (iAbs num) exp) dOne)
+              (dAdd (dyadPos (iAbs num) exp) (toExp exp dOne))
+              (dyadPos (plus (iAbs num) (pow2 exp)) exp)
+              (dAdd-cong-r (dyadPos (iAbs num) exp) dOne (toExp exp dOne)
+                (eqDyad-sym (toExp exp dOne) dOne (toExp-eq exp dOne tt)))
+              (rewrite (times-one-r (pow2 exp))
+                motive (λ w → EqDyad (dAdd (dyadPos (iAbs num) exp) (dyadic (mkInt w 0) exp))
+                                     (dyadPos (plus (iAbs num) (pow2 exp)) exp))
+               in
+               dAdd-same-eq (mkInt (iAbs num) 0) (mkInt (pow2 exp) 0) exp))
+            (le-cast-l
+              (plus (times 1 (plus (iAbs num) (pow2 exp))) 0)
+              (plus (iAbs num) (pow2 exp))
+              (plus (times (pow2 exp) (pow2 (log2Bound (suc (quot (iAbs num) (pow2 exp)))))) 0)
+              (eq-trans Nat
+                (plus (times 1 (plus (iAbs num) (pow2 exp))) 0)
+                (times 1 (plus (iAbs num) (pow2 exp)))
+                (plus (iAbs num) (pow2 exp))
+                (plus-right-zero (times 1 (plus (iAbs num) (pow2 exp))))
+                (times-one-l (plus (iAbs num) (pow2 exp))))
+              (le-cast-r
+                (plus (iAbs num) (pow2 exp))
+                (times (pow2 exp) (pow2 (log2Bound (suc (quot (iAbs num) (pow2 exp))))))
+                (plus (times (pow2 exp) (pow2 (log2Bound (suc (quot (iAbs num) (pow2 exp)))))) 0)
+                (sym Nat
+                  (plus (times (pow2 exp) (pow2 (log2Bound (suc (quot (iAbs num) (pow2 exp)))))) 0)
+                  (times (pow2 exp) (pow2 (log2Bound (suc (quot (iAbs num) (pow2 exp))))))
+                  (plus-right-zero (times (pow2 exp) (pow2 (log2Bound (suc (quot (iAbs num) (pow2 exp))))))))
+                (dyadCeilExp-nat-bound (iAbs num) exp)))
+
+def dAbsDiff-zero-r : evidence Π (+ x : Dyadic) → EqDyad (dAbsDiff x dZero) (dAbs x) :=
+  λ (+ x : Dyadic) →
+    dAbs-cong (dSub x dZero) x
+      (eqDyad-trans
+        (dAdd x dZero)
+        (dAdd dZero x)
+        x
+        (dAdd-comm x dZero)
+        (dAdd-zero-l x))
+
+def cauchy-sample-bound : evidence
+    Π (+ sx : Π (+ n : Nat) → Dyadic) → Π (+ mx : Π (+ k : Nat) → Nat) →
+    Cauchy (mk sx mx) →
+    Π (+ m : Nat) → Le (mx 0) m →
+    LeDyad (dAbs (sx m)) (dyadPos (pow2 (dyadCeilExp (sx (mx 0)))) 0) :=
+  λ (+ sx : Π (+ n : Nat) → Dyadic) → λ (+ mx : Π (+ k : Nat) → Nat) →
+  λ (cx : Cauchy (mk sx mx)) →
+  λ (+ m : Nat) → λ (hm : Le (mx 0) m) →
+    leDyad-eq-l
+      (dAbs (sx m))
+      (dAbsDiff (sx m) dZero)
+      (dyadPos (pow2 (dyadCeilExp (sx (mx 0)))) 0)
+      (eqDyad-sym (dAbsDiff (sx m) dZero) (dAbs (sx m)) (dAbsDiff-zero-r (sx m)))
+      (leDyad-trans
+        (dAbsDiff (sx m) dZero)
+        (dAdd (dAbsDiff (sx m) (sx (mx 0))) (dAbsDiff (sx (mx 0)) dZero))
+        (dyadPos (pow2 (dyadCeilExp (sx (mx 0)))) 0)
+        (dAbsDiff-tri (sx m) (sx (mx 0)) dZero)
+        (leDyad-trans
+          (dAdd (dAbsDiff (sx m) (sx (mx 0))) (dAbsDiff (sx (mx 0)) dZero))
+          (dAdd dOne (dAbs (sx (mx 0))))
+          (dyadPos (pow2 (dyadCeilExp (sx (mx 0)))) 0)
+          (dAdd-le-mono
+            (dAbsDiff (sx m) (sx (mx 0))) dOne
+            (dAbsDiff (sx (mx 0)) dZero) (dAbs (sx (mx 0)))
+            (cx 0 m (mx 0) hm (le-refl (mx 0)))
+            (eqDyad-to-le (dAbsDiff (sx (mx 0)) dZero) (dAbs (sx (mx 0)))
+              (dAbsDiff-zero-r (sx (mx 0)))))
+          (leDyad-eq-l
+            (dAdd dOne (dAbs (sx (mx 0))))
+            (dAdd (dAbs (sx (mx 0))) dOne)
+            (dyadPos (pow2 (dyadCeilExp (sx (mx 0)))) 0)
+            (dAdd-comm dOne (dAbs (sx (mx 0))))
+            (dyadCeilExp-bound (sx (mx 0))))))
+
+-- Absolute value of Int / Dyadic products and dyadic product inequalities.
+
+def iAbs-pos : evidence Π (+ k : Nat) → {iAbs (mkInt k 0) ≡ k : Nat} :=
+  λ (+ k : Nat) →
+    eq-trans Nat
+      (plus k (minus 0 k))
+      (plus k 0)
+      k
+      (cong Nat Nat (λ (z : Nat) → plus k z) (minus 0 k) 0 (minus-zero-l k))
+      (plus-right-zero k)
+
+def iAbs-neg-nat : evidence Π (+ k : Nat) → {iAbs (mkInt 0 k) ≡ k : Nat} :=
+  λ (+ k : Nat) →
+    cong Nat Nat (λ (z : Nat) → plus z k) (minus 0 k) 0 (minus-zero-l k)
+
+def iMul-pos-pos-eq : evidence Π (+ u : Nat) → Π (+ v : Nat) →
+                               {iMul (mkInt u 0) (mkInt v 0) ≡ mkInt (times u v) 0 : Int} :=
+  λ (+ u : Nat) → λ (+ v : Nat) →
+    rewrite (times-zero-l v)
+      motive (λ z → {mkInt (plus (times u v) 0) (plus (times u 0) z) ≡ mkInt (times u v) 0 : Int})
+    in
+    rewrite (plus-right-zero (times u v))
+      motive (λ pos → {mkInt pos 0 ≡ mkInt (times u v) 0 : Int})
+    in refl
+
+def iMul-pos-neg-eq : evidence Π (+ u : Nat) → Π (+ v : Nat) →
+                               {iMul (mkInt u 0) (mkInt 0 v) ≡ mkInt 0 (times u v) : Int} :=
+  λ (+ u : Nat) → λ (+ v : Nat) →
+    rewrite (times-zero-l v)
+      motive (λ z → {mkInt (plus 0 z) (plus (times u v) 0) ≡ mkInt 0 (times u v) : Int})
+    in
+    rewrite (plus-right-zero (times u v))
+      motive (λ negPart → {mkInt 0 negPart ≡ mkInt 0 (times u v) : Int})
+    in refl
+
+def iMul-neg-pos-eq : evidence Π (+ u : Nat) → Π (+ v : Nat) →
+                               {iMul (mkInt 0 u) (mkInt v 0) ≡ mkInt 0 (times u v) : Int} :=
+  λ (+ u : Nat) → λ (+ v : Nat) →
+    rewrite (times-zero-l v)
+      motive (λ z → {mkInt (plus z 0) (plus 0 (times u v)) ≡ mkInt 0 (times u v) : Int})
+    in refl
+
+def iMul-neg-neg-eq : evidence Π (+ u : Nat) → Π (+ v : Nat) →
+                               {iMul (mkInt 0 u) (mkInt 0 v) ≡ mkInt (times u v) 0 : Int} :=
+  λ (+ u : Nat) → λ (+ v : Nat) →
+    rewrite (times-zero-l v)
+      motive (λ z → {mkInt (plus 0 (times u v)) (plus z 0) ≡ mkInt (times u v) 0 : Int})
+    in refl
+
+def int-norm-ge : evidence Π (+ p : Nat) → Π (+ n : Nat) → Le n p →
+                           EqInt (mkInt p n) (mkInt (minus p n) 0) :=
+  λ (+ p : Nat) → λ (+ n : Nat) → λ (hnp : Le n p) →
+    eq-trans Nat
+      (plus p 0)
+      p
+      (plus (minus p n) n)
+      (plus-right-zero p)
+      (sym Nat (plus (minus p n) n) p (minus-plus-cancel n p hnp))
+
+def int-norm-le : evidence Π (+ p : Nat) → Π (+ n : Nat) → Le p n →
+                           EqInt (mkInt p n) (mkInt 0 (minus n p)) :=
+  λ (+ p : Nat) → λ (+ n : Nat) → λ (hpn : Le p n) →
+    eq-trans Nat
+      (plus p (minus n p))
+      (plus (minus n p) p)
+      n
+      (plus-comm p (minus n p))
+      (minus-plus-cancel p n hpn)
+
+def iAbs-mul-pos-l : evidence Π (+ u : Nat) → Π (+ b : Int) →
+                              {iAbs (iMul (mkInt u 0) b) ≡ times u (iAbs b) : Nat} :=
+  λ (+ u : Nat) → λ (+ b : Int) →
+    match b motive (λ (y : Int) → {iAbs (iMul (mkInt u 0) y) ≡ times u (iAbs y) : Nat})
+      | mkInt p2 n2 =>
+          (match cmpNat p2 n2 motive (λ (o : CmpOrder) →
+              CmpNatAt p2 n2 o →
+              {iAbs (iMul (mkInt u 0) (mkInt p2 n2)) ≡ times u (iAbs (mkInt p2 n2)) : Nat})
+            | ordLt =>
+                λ (hlt : Le (suc p2) n2) →
+                  eq-trans Nat
+                    (iAbs (iMul (mkInt u 0) (mkInt p2 n2)))
+                    (iAbs (iMul (mkInt u 0) (mkInt 0 (minus n2 p2))))
+                    (times u (iAbs (mkInt p2 n2)))
+                    (iAbs-eqInt
+                      (iMul (mkInt u 0) (mkInt p2 n2))
+                      (iMul (mkInt u 0) (mkInt 0 (minus n2 p2)))
+                      (iMul-eqInt-r (mkInt u 0) (mkInt p2 n2) (mkInt 0 (minus n2 p2))
+                        (int-norm-le p2 n2 (le-trans p2 (suc p2) n2 (le-step p2) hlt))))
+                    (eq-trans Nat
+                      (iAbs (iMul (mkInt u 0) (mkInt 0 (minus n2 p2))))
+                      (times u (minus n2 p2))
+                      (times u (iAbs (mkInt p2 n2)))
+                      (rewrite (iMul-pos-neg-eq u (minus n2 p2))
+                        motive (λ w → {iAbs w ≡ times u (minus n2 p2) : Nat})
+                       in iAbs-neg-nat (times u (minus n2 p2)))
+                      (cong Nat Nat (λ (z : Nat) → times u z)
+                        (minus n2 p2)
+                        (iAbs (mkInt p2 n2))
+                        (eq-trans Nat
+                          (minus n2 p2)
+                          (iAbs (mkInt 0 (minus n2 p2)))
+                          (iAbs (mkInt p2 n2))
+                          (sym Nat (iAbs (mkInt 0 (minus n2 p2))) (minus n2 p2)
+                            (iAbs-neg-nat (minus n2 p2)))
+                          (iAbs-eqInt (mkInt 0 (minus n2 p2)) (mkInt p2 n2)
+                            (eqInt-sym (mkInt p2 n2) (mkInt 0 (minus n2 p2))
+                              (int-norm-le p2 n2 (le-trans p2 (suc p2) n2 (le-step p2) hlt)))))))
+            | ordEq =>
+                λ (heq : {p2 ≡ n2 : Nat}) →
+                  rewrite heq
+                    motive (λ w → {iAbs (iMul (mkInt u 0) (mkInt w n2)) ≡ times u (iAbs (mkInt w n2)) : Nat})
+                  in
+                  eq-trans Nat
+                    (iAbs (iMul (mkInt u 0) (mkInt n2 n2)))
+                    (iAbs (iMul (mkInt u 0) iZero))
+                    (times u (iAbs (mkInt n2 n2)))
+                    (iAbs-eqInt (iMul (mkInt u 0) (mkInt n2 n2)) (iMul (mkInt u 0) iZero)
+                      (iMul-eqInt-r (mkInt u 0) (mkInt n2 n2) iZero
+                        (plus-right-zero n2)))
+                    (rewrite (iMul-pos-pos-eq u 0)
+                      motive (λ w → {iAbs w ≡ times u (iAbs (mkInt n2 n2)) : Nat})
+                     in
+                     rewrite (iAbs-sub-self (mkInt n2 0))
+                       motive (λ _ → {0 ≡ times u (plus (minus n2 n2) (minus n2 n2)) : Nat})
+                     in
+                     rewrite (minus-self n2)
+                       motive (λ z → {0 ≡ times u (plus z z) : Nat})
+                     in refl)
+            | ordGt =>
+                λ (hgt : Le (suc n2) p2) →
+                  eq-trans Nat
+                    (iAbs (iMul (mkInt u 0) (mkInt p2 n2)))
+                    (iAbs (iMul (mkInt u 0) (mkInt (minus p2 n2) 0)))
+                    (times u (iAbs (mkInt p2 n2)))
+                    (iAbs-eqInt
+                      (iMul (mkInt u 0) (mkInt p2 n2))
+                      (iMul (mkInt u 0) (mkInt (minus p2 n2) 0))
+                      (iMul-eqInt-r (mkInt u 0) (mkInt p2 n2) (mkInt (minus p2 n2) 0)
+                        (int-norm-ge p2 n2 (le-trans n2 (suc n2) p2 (le-step n2) hgt))))
+                    (eq-trans Nat
+                      (iAbs (iMul (mkInt u 0) (mkInt (minus p2 n2) 0)))
+                      (times u (minus p2 n2))
+                      (times u (iAbs (mkInt p2 n2)))
+                      (rewrite (iMul-pos-pos-eq u (minus p2 n2))
+                        motive (λ w → {iAbs w ≡ times u (minus p2 n2) : Nat})
+                       in iAbs-pos (times u (minus p2 n2)))
+                      (cong Nat Nat (λ (z : Nat) → times u z)
+                        (minus p2 n2)
+                        (iAbs (mkInt p2 n2))
+                        (eq-trans Nat
+                          (minus p2 n2)
+                          (iAbs (mkInt (minus p2 n2) 0))
+                          (iAbs (mkInt p2 n2))
+                          (sym Nat (iAbs (mkInt (minus p2 n2) 0)) (minus p2 n2)
+                            (iAbs-pos (minus p2 n2)))
+                          (iAbs-eqInt (mkInt (minus p2 n2) 0) (mkInt p2 n2)
+                            (eqInt-sym (mkInt p2 n2) (mkInt (minus p2 n2) 0)
+                              (int-norm-ge p2 n2 (le-trans n2 (suc n2) p2 (le-step n2) hgt))))))))
+            (cmpNat-sound p2 n2)
+
+def iMul-neg-l-eq : evidence Π (a : Int) → Π (b : Int) →
+                             {iMul (iNeg a) b ≡ iNeg (iMul a b) : Int} :=
+  λ (a : Int) → λ (b : Int) →
+    match a motive (λ (ua : Int) → {iMul (iNeg ua) b ≡ iNeg (iMul ua b) : Int})
+      | mkInt p1 n1 =>
+          (match b motive (λ (ub : Int) → {iMul (mkInt n1 p1) ub ≡ iNeg (iMul (mkInt p1 n1) ub) : Int})
+            | mkInt p2 n2 =>
+                rewrite (plus-comm (times n1 p2) (times p1 n2))
+                  motive (λ pos → {mkInt pos (plus (times n1 n2) (times p1 p2)) ≡
+                                   mkInt (plus (times p1 n2) (times n1 p2))
+                                         (plus (times p1 p2) (times n1 n2)) : Int})
+                in
+                rewrite (plus-comm (times n1 n2) (times p1 p2))
+                  motive (λ negPart → {mkInt (plus (times p1 n2) (times n1 p2)) negPart ≡
+                                       mkInt (plus (times p1 n2) (times n1 p2))
+                                             (plus (times p1 p2) (times n1 n2)) : Int})
+                in refl)
+
+def iAbs-mul-neg-l : evidence Π (+ u : Nat) → Π (+ b : Int) →
+                              {iAbs (iMul (mkInt 0 u) b) ≡ times u (iAbs b) : Nat} :=
+  λ (+ u : Nat) → λ (+ b : Int) →
+    eq-trans Nat
+      (iAbs (iMul (iNeg (mkInt u 0)) b))
+      (iAbs (iNeg (iMul (mkInt u 0) b)))
+      (times u (iAbs b))
+      (cong Int Nat iAbs (iMul (iNeg (mkInt u 0)) b) (iNeg (iMul (mkInt u 0) b))
+        (iMul-neg-l-eq (mkInt u 0) b))
+      (eq-trans Nat
+        (iAbs (iNeg (iMul (mkInt u 0) b)))
+        (iAbs (iMul (mkInt u 0) b))
+        (times u (iAbs b))
+        (iAbs-neg (iMul (mkInt u 0) b))
+        (iAbs-mul-pos-l u b))
+
+def iAbs-mul : evidence Π (+ a : Int) → Π (+ b : Int) →
+                        {iAbs (iMul a b) ≡ times (iAbs a) (iAbs b) : Nat} :=
+  λ (+ a : Int) → λ (+ b : Int) →
+    match a motive (λ (x : Int) → {iAbs (iMul x b) ≡ times (iAbs x) (iAbs b) : Nat})
+      | mkInt p1 n1 =>
+          (match cmpNat p1 n1 motive (λ (o : CmpOrder) →
+              CmpNatAt p1 n1 o →
+              {iAbs (iMul (mkInt p1 n1) b) ≡ times (iAbs (mkInt p1 n1)) (iAbs b) : Nat})
+            | ordLt =>
+                λ (hlt : Le (suc p1) n1) →
+                  eq-trans Nat
+                    (iAbs (iMul (mkInt p1 n1) b))
+                    (iAbs (iMul (mkInt 0 (minus n1 p1)) b))
+                    (times (iAbs (mkInt p1 n1)) (iAbs b))
+                    (iAbs-eqInt (iMul (mkInt p1 n1) b) (iMul (mkInt 0 (minus n1 p1)) b)
+                      (iMul-eqInt-l (mkInt p1 n1) (mkInt 0 (minus n1 p1)) b
+                        (int-norm-le p1 n1 (le-trans p1 (suc p1) n1 (le-step p1) hlt))))
+                    (eq-trans Nat
+                      (iAbs (iMul (mkInt 0 (minus n1 p1)) b))
+                      (times (minus n1 p1) (iAbs b))
+                      (times (iAbs (mkInt p1 n1)) (iAbs b))
+                      (iAbs-mul-neg-l (minus n1 p1) b)
+                      (cong Nat Nat (λ (z : Nat) → times z (iAbs b))
+                        (minus n1 p1)
+                        (iAbs (mkInt p1 n1))
+                        (eq-trans Nat
+                          (minus n1 p1)
+                          (iAbs (mkInt 0 (minus n1 p1)))
+                          (iAbs (mkInt p1 n1))
+                          (sym Nat (iAbs (mkInt 0 (minus n1 p1))) (minus n1 p1)
+                            (iAbs-neg-nat (minus n1 p1)))
+                          (iAbs-eqInt (mkInt 0 (minus n1 p1)) (mkInt p1 n1)
+                            (eqInt-sym (mkInt p1 n1) (mkInt 0 (minus n1 p1))
+                              (int-norm-le p1 n1 (le-trans p1 (suc p1) n1 (le-step p1) hlt)))))))
+            | ordEq =>
+                λ (heq : {p1 ≡ n1 : Nat}) →
+                  rewrite heq
+                    motive (λ w → {iAbs (iMul (mkInt w n1) b) ≡ times (iAbs (mkInt w n1)) (iAbs b) : Nat})
+                  in
+                  eq-trans Nat
+                    (iAbs (iMul (mkInt n1 n1) b))
+                    (iAbs (iMul iZero b))
+                    (times (iAbs (mkInt n1 n1)) (iAbs b))
+                    (iAbs-eqInt (iMul (mkInt n1 n1) b) (iMul iZero b)
+                      (iMul-eqInt-l (mkInt n1 n1) iZero b (plus-right-zero n1)))
+                    (eq-trans Nat
+                      (iAbs (iMul iZero b))
+                      (times 0 (iAbs b))
+                      (times (iAbs (mkInt n1 n1)) (iAbs b))
+                      (iAbs-mul-pos-l 0 b)
+                      (rewrite (minus-self n1)
+                        motive (λ z → {times 0 (iAbs b) ≡ times (plus z z) (iAbs b) : Nat})
+                       in refl))
+            | ordGt =>
+                λ (hgt : Le (suc n1) p1) →
+                  eq-trans Nat
+                    (iAbs (iMul (mkInt p1 n1) b))
+                    (iAbs (iMul (mkInt (minus p1 n1) 0) b))
+                    (times (iAbs (mkInt p1 n1)) (iAbs b))
+                    (iAbs-eqInt (iMul (mkInt p1 n1) b) (iMul (mkInt (minus p1 n1) 0) b)
+                      (iMul-eqInt-l (mkInt p1 n1) (mkInt (minus p1 n1) 0) b
+                        (int-norm-ge p1 n1 (le-trans n1 (suc n1) p1 (le-step n1) hgt))))
+                    (eq-trans Nat
+                      (iAbs (iMul (mkInt (minus p1 n1) 0) b))
+                      (times (minus p1 n1) (iAbs b))
+                      (times (iAbs (mkInt p1 n1)) (iAbs b))
+                      (iAbs-mul-pos-l (minus p1 n1) b)
+                      (cong Nat Nat (λ (z : Nat) → times z (iAbs b))
+                        (minus p1 n1)
+                        (iAbs (mkInt p1 n1))
+                        (eq-trans Nat
+                          (minus p1 n1)
+                          (iAbs (mkInt (minus p1 n1) 0))
+                          (iAbs (mkInt p1 n1))
+                          (sym Nat (iAbs (mkInt (minus p1 n1) 0)) (minus p1 n1)
+                            (iAbs-pos (minus p1 n1)))
+                          (iAbs-eqInt (mkInt (minus p1 n1) 0) (mkInt p1 n1)
+                            (eqInt-sym (mkInt p1 n1) (mkInt (minus p1 n1) 0)
+                              (int-norm-ge p1 n1 (le-trans n1 (suc n1) p1 (le-step n1) hgt))))))))
+            (cmpNat-sound p1 n1)
+
+def dAbs-mul-eq : evidence Π (+ x : Dyadic) → Π (+ y : Dyadic) →
+                           {dAbs (dMul x y) ≡ dMul (dAbs x) (dAbs y) : Dyadic} :=
+  λ (+ x : Dyadic) → λ (+ y : Dyadic) →
+    match x motive (λ (u : Dyadic) → {dAbs (dMul u y) ≡ dMul (dAbs u) (dAbs y) : Dyadic})
+      | dyadic a e1 =>
+          (match y motive (λ (v : Dyadic) →
+                            {dAbs (dMul (dyadic a e1) v) ≡ dMul (dAbs (dyadic a e1)) (dAbs v) : Dyadic})
+            | dyadic b e2 =>
+                rewrite (iAbs-mul a b)
+                  motive (λ w → {dyadic (mkInt w 0) (plus e1 e2) ≡
+                                 dMul (dyadic (mkInt (iAbs a) 0) e1) (dyadic (mkInt (iAbs b) 0) e2) : Dyadic})
+                in
+                rewrite (iMul-pos-pos-eq (iAbs a) (iAbs b))
+                  motive (λ w → {dyadic (mkInt (times (iAbs a) (iAbs b)) 0) (plus e1 e2) ≡
+                                 dyadic w (plus e1 e2) : Dyadic})
+                in refl)
+
+def dAbsDiff-mul-l : evidence Π (+ a : Dyadic) → Π (+ b1 : Dyadic) → Π (+ b2 : Dyadic) →
+                              EqDyad (dAbsDiff (dMul a b1) (dMul a b2))
+                                     (dMul (dAbs a) (dAbsDiff b1 b2)) :=
+  λ (+ a : Dyadic) → λ (+ b1 : Dyadic) → λ (+ b2 : Dyadic) →
+    rewrite (sym Dyadic (dAbs (dMul a (dSub b1 b2))) (dMul (dAbs a) (dAbsDiff b1 b2))
+              (dAbs-mul-eq a (dSub b1 b2)))
+      motive (λ w → EqDyad (dAbsDiff (dMul a b1) (dMul a b2)) w)
+    in
+    dAbs-cong (dSub (dMul a b1) (dMul a b2)) (dMul a (dSub b1 b2))
+      (rewrite (sym Dyadic (dMul a (dNeg b2)) (dNeg (dMul a b2)) (dMul-neg-r-eq a b2))
+        motive (λ w → EqDyad (dAdd (dMul a b1) w) (dMul a (dAdd b1 (dNeg b2))))
+       in
+       eqDyad-sym (dMul a (dAdd b1 (dNeg b2))) (dAdd (dMul a b1) (dMul a (dNeg b2)))
+         (dMul-dist-l a b1 (dNeg b2)))
+
+def dAbsDiff-mul-r : evidence Π (+ a1 : Dyadic) → Π (+ a2 : Dyadic) → Π (+ b : Dyadic) →
+                              EqDyad (dAbsDiff (dMul a1 b) (dMul a2 b))
+                                     (dMul (dAbsDiff a1 a2) (dAbs b)) :=
+  λ (+ a1 : Dyadic) → λ (+ a2 : Dyadic) → λ (+ b : Dyadic) →
+    eqDyad-trans
+      (dAbsDiff (dMul a1 b) (dMul a2 b))
+      (dAbsDiff (dMul b a1) (dMul b a2))
+      (dMul (dAbsDiff a1 a2) (dAbs b))
+      (dAbsDiff-cong (dMul a1 b) (dMul b a1) (dMul a2 b) (dMul b a2)
+        (dMul-comm a1 b) (dMul-comm a2 b))
+      (eqDyad-trans
+        (dAbsDiff (dMul b a1) (dMul b a2))
+        (dMul (dAbs b) (dAbsDiff a1 a2))
+        (dMul (dAbsDiff a1 a2) (dAbs b))
+        (dAbsDiff-mul-l b a1 a2)
+        (dMul-comm (dAbs b) (dAbsDiff a1 a2)))
+
+def dAbsDiff-mul : evidence
+    Π (+ a1 : Dyadic) → Π (+ b1 : Dyadic) → Π (+ a2 : Dyadic) → Π (+ b2 : Dyadic) →
+    LeDyad (dAbsDiff (dMul a1 b1) (dMul a2 b2))
+           (dAdd (dMul (dAbsDiff a1 a2) (dAbs b1))
+                 (dMul (dAbs a2) (dAbsDiff b1 b2))) :=
+  λ (+ a1 : Dyadic) → λ (+ b1 : Dyadic) → λ (+ a2 : Dyadic) → λ (+ b2 : Dyadic) →
+    leDyad-trans
+      (dAbsDiff (dMul a1 b1) (dMul a2 b2))
+      (dAdd (dAbsDiff (dMul a1 b1) (dMul a2 b1))
+            (dAbsDiff (dMul a2 b1) (dMul a2 b2)))
+      (dAdd (dMul (dAbsDiff a1 a2) (dAbs b1))
+            (dMul (dAbs a2) (dAbsDiff b1 b2)))
+      (dAbsDiff-tri (dMul a1 b1) (dMul a2 b1) (dMul a2 b2))
+      (dAdd-le-mono
+        (dAbsDiff (dMul a1 b1) (dMul a2 b1))
+        (dMul (dAbsDiff a1 a2) (dAbs b1))
+        (dAbsDiff (dMul a2 b1) (dMul a2 b2))
+        (dMul (dAbs a2) (dAbsDiff b1 b2))
+        (eqDyad-to-le (dAbsDiff (dMul a1 b1) (dMul a2 b1)) (dMul (dAbsDiff a1 a2) (dAbs b1))
+          (dAbsDiff-mul-r a1 a2 b1))
+        (eqDyad-to-le (dAbsDiff (dMul a2 b1) (dMul a2 b2)) (dMul (dAbs a2) (dAbsDiff b1 b2))
+          (dAbsDiff-mul-l a2 b1 b2)))
+
+def times-mono : evidence Π (+ a1 : Nat) → Π (+ a2 : Nat) → Π (+ b1 : Nat) → Π (+ b2 : Nat) →
+                          Le a1 a2 → Le b1 b2 → Le (times a1 b1) (times a2 b2) :=
+  λ (+ a1 : Nat) → λ (+ a2 : Nat) → λ (+ b1 : Nat) → λ (+ b2 : Nat) →
+  λ (ha : Le a1 a2) → λ (hb : Le b1 b2) →
+    le-trans (times a1 b1) (times a2 b1) (times a2 b2)
+      (times-mono-l a1 a2 b1 ha)
+      (times-mono-r a2 b1 b2 hb)
+
+def times-four-rearr : evidence
+    Π (+ p1 : Nat) → Π (+ a1 : Nat) → Π (+ p2 : Nat) → Π (+ b1 : Nat) →
+    {times (times p1 a1) (times p2 b1) ≡ times (times p1 p2) (times a1 b1) : Nat} :=
+  λ (+ p1 : Nat) → λ (+ a1 : Nat) → λ (+ p2 : Nat) → λ (+ b1 : Nat) →
+    eq-trans Nat
+      (times (times p1 a1) (times p2 b1))
+      (times p1 (times a1 (times p2 b1)))
+      (times (times p1 p2) (times a1 b1))
+      (times-assoc p1 a1 (times p2 b1))
+      (eq-trans Nat
+        (times p1 (times a1 (times p2 b1)))
+        (times p1 (times p2 (times a1 b1)))
+        (times (times p1 p2) (times a1 b1))
+        (cong Nat Nat (λ (z : Nat) → times p1 z)
+          (times a1 (times p2 b1))
+          (times p2 (times a1 b1))
+          (eq-trans Nat
+            (times a1 (times p2 b1))
+            (times (times a1 p2) b1)
+            (times p2 (times a1 b1))
+            (sym Nat (times (times a1 p2) b1) (times a1 (times p2 b1)) (times-assoc a1 p2 b1))
+            (eq-trans Nat
+              (times (times a1 p2) b1)
+              (times (times p2 a1) b1)
+              (times p2 (times a1 b1))
+              (cong Nat Nat (λ (z : Nat) → times z b1) (times a1 p2) (times p2 a1) (times-comm a1 p2))
+              (times-assoc p2 a1 b1))))
+        (sym Nat (times (times p1 p2) (times a1 b1)) (times p1 (times p2 (times a1 b1)))
+          (times-assoc p1 p2 (times a1 b1))))
+
+def leDyad-dyadPos-to-nat : evidence
+    Π (+ a1 : Nat) → Π (+ e1 : Nat) → Π (+ a2 : Nat) → Π (+ e2 : Nat) →
+    LeDyad (dyadPos a1 e1) (dyadPos a2 e2) →
+    Le (times (pow2 e2) a1) (times (pow2 e1) a2) :=
+  λ (+ a1 : Nat) → λ (+ e1 : Nat) → λ (+ a2 : Nat) → λ (+ e2 : Nat) →
+  λ (h : Le (plus (times (pow2 e2) a1) 0) (plus (times (pow2 e1) a2) 0)) →
+    le-cast-l (times (pow2 e2) a1) (plus (times (pow2 e2) a1) 0) (times (pow2 e1) a2)
+      (sym Nat (plus (times (pow2 e2) a1) 0) (times (pow2 e2) a1)
+        (plus-right-zero (times (pow2 e2) a1)))
+      (le-cast-r (plus (times (pow2 e2) a1) 0) (plus (times (pow2 e1) a2) 0) (times (pow2 e1) a2)
+        (plus-right-zero (times (pow2 e1) a2))
+        h)
+
+def dMul-dyadPos-le : evidence
+    Π (+ a1 : Nat) → Π (+ e1 : Nat) → Π (+ a2 : Nat) → Π (+ e2 : Nat) →
+    Π (+ b1 : Nat) → Π (+ f1 : Nat) → Π (+ b2 : Nat) → Π (+ f2 : Nat) →
+    LeDyad (dyadPos a1 e1) (dyadPos a2 e2) →
+    LeDyad (dyadPos b1 f1) (dyadPos b2 f2) →
+    LeDyad (dMul (dyadPos a1 e1) (dyadPos b1 f1))
+           (dMul (dyadPos a2 e2) (dyadPos b2 f2)) :=
+  λ (+ a1 : Nat) → λ (+ e1 : Nat) → λ (+ a2 : Nat) → λ (+ e2 : Nat) →
+  λ (+ b1 : Nat) → λ (+ f1 : Nat) → λ (+ b2 : Nat) → λ (+ f2 : Nat) →
+  λ (ha : LeDyad (dyadPos a1 e1) (dyadPos a2 e2)) →
+  λ (hb : LeDyad (dyadPos b1 f1) (dyadPos b2 f2)) →
+    rewrite (iMul-pos-pos-eq a1 b1)
+      motive (λ u → LeDyad (dyadic u (plus e1 f1)) (dMul (dyadPos a2 e2) (dyadPos b2 f2)))
+    in
+    rewrite (iMul-pos-pos-eq a2 b2)
+      motive (λ v → LeDyad (dyadPos (times a1 b1) (plus e1 f1)) (dyadic v (plus e2 f2)))
+    in
+    le-cast-l
+      (plus (times (pow2 (plus e2 f2)) (times a1 b1)) 0)
+      (times (times (pow2 e2) a1) (times (pow2 f2) b1))
+      (plus (times (pow2 (plus e1 f1)) (times a2 b2)) 0)
+      (eq-trans Nat
+        (plus (times (pow2 (plus e2 f2)) (times a1 b1)) 0)
+        (times (pow2 (plus e2 f2)) (times a1 b1))
+        (times (times (pow2 e2) a1) (times (pow2 f2) b1))
+        (plus-right-zero (times (pow2 (plus e2 f2)) (times a1 b1)))
+        (eq-trans Nat
+          (times (pow2 (plus e2 f2)) (times a1 b1))
+          (times (times (pow2 e2) (pow2 f2)) (times a1 b1))
+          (times (times (pow2 e2) a1) (times (pow2 f2) b1))
+          (cong Nat Nat (λ (z : Nat) → times z (times a1 b1))
+            (pow2 (plus e2 f2)) (times (pow2 e2) (pow2 f2)) (pow2-plus e2 f2))
+          (sym Nat
+            (times (times (pow2 e2) a1) (times (pow2 f2) b1))
+            (times (times (pow2 e2) (pow2 f2)) (times a1 b1))
+            (times-four-rearr (pow2 e2) a1 (pow2 f2) b1))))
+      (le-cast-r
+        (times (times (pow2 e2) a1) (times (pow2 f2) b1))
+        (times (times (pow2 e1) a2) (times (pow2 f1) b2))
+        (plus (times (pow2 (plus e1 f1)) (times a2 b2)) 0)
+        (eq-trans Nat
+          (times (times (pow2 e1) a2) (times (pow2 f1) b2))
+          (times (pow2 (plus e1 f1)) (times a2 b2))
+          (plus (times (pow2 (plus e1 f1)) (times a2 b2)) 0)
+          (eq-trans Nat
+            (times (times (pow2 e1) a2) (times (pow2 f1) b2))
+            (times (times (pow2 e1) (pow2 f1)) (times a2 b2))
+            (times (pow2 (plus e1 f1)) (times a2 b2))
+            (times-four-rearr (pow2 e1) a2 (pow2 f1) b2)
+            (cong Nat Nat (λ (z : Nat) → times z (times a2 b2))
+              (times (pow2 e1) (pow2 f1)) (pow2 (plus e1 f1))
+              (sym Nat (pow2 (plus e1 f1)) (times (pow2 e1) (pow2 f1)) (pow2-plus e1 f1))))
+          (sym Nat
+            (plus (times (pow2 (plus e1 f1)) (times a2 b2)) 0)
+            (times (pow2 (plus e1 f1)) (times a2 b2))
+            (plus-right-zero (times (pow2 (plus e1 f1)) (times a2 b2)))))
+        (times-mono
+          (times (pow2 e2) a1) (times (pow2 e1) a2)
+          (times (pow2 f2) b1) (times (pow2 f1) b2)
+          (leDyad-dyadPos-to-nat a1 e1 a2 e2 ha)
+          (leDyad-dyadPos-to-nat b1 f1 b2 f2 hb)))
+
+def dMul-dAbs-le : evidence
+    Π (+ u : Dyadic) → Π (+ v : Dyadic) →
+    Π (+ a2 : Nat) → Π (+ e2 : Nat) → Π (+ b2 : Nat) → Π (+ f2 : Nat) →
+    LeDyad (dAbs u) (dyadPos a2 e2) →
+    LeDyad (dAbs v) (dyadPos b2 f2) →
+    LeDyad (dMul (dAbs u) (dAbs v)) (dMul (dyadPos a2 e2) (dyadPos b2 f2)) :=
+  λ (+ u : Dyadic) → λ (+ v : Dyadic) →
+  λ (+ a2 : Nat) → λ (+ e2 : Nat) → λ (+ b2 : Nat) → λ (+ f2 : Nat) →
+    match u motive (λ (wu : Dyadic) →
+      LeDyad (dAbs wu) (dyadPos a2 e2) →
+      LeDyad (dAbs v) (dyadPos b2 f2) →
+      LeDyad (dMul (dAbs wu) (dAbs v)) (dMul (dyadPos a2 e2) (dyadPos b2 f2)))
+      | dyadic au eu =>
+          (match v motive (λ (wv : Dyadic) →
+            LeDyad (dyadPos (iAbs au) eu) (dyadPos a2 e2) →
+            LeDyad (dAbs wv) (dyadPos b2 f2) →
+            LeDyad (dMul (dyadPos (iAbs au) eu) (dAbs wv)) (dMul (dyadPos a2 e2) (dyadPos b2 f2)))
+            | dyadic av ev =>
+                λ (hu : LeDyad (dyadPos (iAbs au) eu) (dyadPos a2 e2)) →
+                λ (hv : LeDyad (dyadPos (iAbs av) ev) (dyadPos b2 f2)) →
+                  dMul-dyadPos-le (iAbs au) eu a2 e2 (iAbs av) ev b2 f2 hu hv)
+
+def dMul-scale-pow2-cancel : evidence
+    Π (+ m : Nat) → Π (+ k : Nat) → Π (+ b : Nat) →
+    EqDyad (dMul (dyadPos m (plus k b)) (dyadPos (pow2 b) 0))
+           (dyadPos m k) :=
+  λ (+ m : Nat) → λ (+ k : Nat) → λ (+ b : Nat) →
+    rewrite (iMul-pos-pos-eq m (pow2 b))
+      motive (λ u → EqDyad (dyadic u (plus (plus k b) 0)) (dyadPos m k))
+    in
+    rewrite (plus-right-zero (plus k b))
+      motive (λ e → EqDyad (dyadPos (times m (pow2 b)) e) (dyadPos m k))
+    in
+    eq-trans Nat
+      (plus (times (pow2 k) (times m (pow2 b))) 0)
+      (times (pow2 (plus k b)) m)
+      (plus (times (pow2 (plus k b)) m) 0)
+      (eq-trans Nat
+        (plus (times (pow2 k) (times m (pow2 b))) 0)
+        (times (pow2 k) (times m (pow2 b)))
+        (times (pow2 (plus k b)) m)
+        (plus-right-zero (times (pow2 k) (times m (pow2 b))))
+        (eq-trans Nat
+          (times (pow2 k) (times m (pow2 b)))
+          (times (times (pow2 k) (pow2 b)) m)
+          (times (pow2 (plus k b)) m)
+          (eq-trans Nat
+            (times (pow2 k) (times m (pow2 b)))
+            (times (pow2 k) (times (pow2 b) m))
+            (times (times (pow2 k) (pow2 b)) m)
+            (cong Nat Nat (λ (z : Nat) → times (pow2 k) z)
+              (times m (pow2 b)) (times (pow2 b) m) (times-comm m (pow2 b)))
+            (sym Nat (times (times (pow2 k) (pow2 b)) m) (times (pow2 k) (times (pow2 b) m))
+              (times-assoc (pow2 k) (pow2 b) m)))
+          (cong Nat Nat (λ (z : Nat) → times z m)
+            (times (pow2 k) (pow2 b)) (pow2 (plus k b))
+            (sym Nat (pow2 (plus k b)) (times (pow2 k) (pow2 b)) (pow2-plus k b)))))
+      (sym Nat (plus (times (pow2 (plus k b)) m) 0) (times (pow2 (plus k b)) m)
+        (plus-right-zero (times (pow2 (plus k b)) m)))
+
+def mul-cauchy : evidence Π (+ x : Real) → Π (+ y : Real) →
+                          Cauchy x → Cauchy y → Cauchy (mul x y) :=
+  λ (+ x : Real) → λ (+ y : Real) →
+    match x motive (λ (u : Real) → Cauchy u → Cauchy y → Cauchy (mul u y))
+      | mk sx mx =>
+          (match y motive (λ (v : Real) →
+                            Cauchy (mk sx mx) → Cauchy v → Cauchy (mul (mk sx mx) v))
+            | mk sy my =>
+                λ (cx : Cauchy (mk sx mx)) → λ (cy : Cauchy (mk sy my)) →
+                λ (+ k : Nat) → λ (+ m : Nat) → λ (+ n : Nat) →
+                λ (hm : Le (max
+                             (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                             (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))) m) →
+                λ (hn : Le (max
+                             (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                             (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))) n) →
+                  leDyad-trans
+                    (dAbsDiff (dMul (sx m) (sy m)) (dMul (sx n) (sy n)))
+                    (dAdd (dMul (dAbsDiff (sx m) (sx n)) (dAbs (sy m)))
+                          (dMul (dAbs (sx n)) (dAbsDiff (sy m) (sy n))))
+                    (dHalf k)
+                    (dAbsDiff-mul (sx m) (sy m) (sx n) (sy n))
+                    (leDyad-eq-r
+                      (dAdd (dMul (dAbsDiff (sx m) (sx n)) (dAbs (sy m)))
+                            (dMul (dAbs (sx n)) (dAbsDiff (sy m) (sy n))))
+                      (dAdd (dHalf (suc k)) (dHalf (suc k)))
+                      (dHalf k)
+                      (dHalf-split k)
+                      (dAdd-le-mono
+                        (dMul (dAbsDiff (sx m) (sx n)) (dAbs (sy m)))
+                        (dHalf (suc k))
+                        (dMul (dAbs (sx n)) (dAbsDiff (sy m) (sy n)))
+                        (dHalf (suc k))
+                        (leDyad-eq-r
+                          (dMul (dAbsDiff (sx m) (sx n)) (dAbs (sy m)))
+                          (dMul (dyadPos 1 (plus (suc k) (dyadCeilExp (sy (my 0)))))
+                                (dyadPos (pow2 (dyadCeilExp (sy (my 0)))) 0))
+                          (dHalf (suc k))
+                          (dMul-scale-pow2-cancel 1 (suc k) (dyadCeilExp (sy (my 0))))
+                          (dMul-dAbs-le (dSub (sx m) (sx n)) (sy m)
+                            1 (plus (suc k) (dyadCeilExp (sy (my 0))))
+                            (pow2 (dyadCeilExp (sy (my 0)))) 0
+                            (cx (plus (suc k) (dyadCeilExp (sy (my 0)))) m n
+                              (le-trans
+                                (mx (plus (suc k) (dyadCeilExp (sy (my 0)))))
+                                (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                m
+                                (le-max-right (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                (le-trans
+                                  (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                  (max
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  m
+                                  (le-max-left
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  hm))
+                              (le-trans
+                                (mx (plus (suc k) (dyadCeilExp (sy (my 0)))))
+                                (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                n
+                                (le-max-right (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                (le-trans
+                                  (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                  (max
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  n
+                                  (le-max-left
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  hn)))
+                            (cauchy-sample-bound sy my cy m
+                              (le-trans
+                                (my 0)
+                                (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                                m
+                                (le-max-left (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                                (le-trans
+                                  (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                                  (max
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  m
+                                  (le-max-right
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  hm)))))
+                        (leDyad-eq-r
+                          (dMul (dAbs (sx n)) (dAbsDiff (sy m) (sy n)))
+                          (dMul (dyadPos (pow2 (dyadCeilExp (sx (mx 0)))) 0)
+                                (dyadPos 1 (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                          (dHalf (suc k))
+                          (eqDyad-trans
+                            (dMul (dyadPos (pow2 (dyadCeilExp (sx (mx 0)))) 0)
+                                  (dyadPos 1 (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                            (dMul (dyadPos 1 (plus (suc k) (dyadCeilExp (sx (mx 0)))))
+                                  (dyadPos (pow2 (dyadCeilExp (sx (mx 0)))) 0))
+                            (dHalf (suc k))
+                            (dMul-comm
+                              (dyadPos (pow2 (dyadCeilExp (sx (mx 0)))) 0)
+                              (dyadPos 1 (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                            (dMul-scale-pow2-cancel 1 (suc k) (dyadCeilExp (sx (mx 0)))))
+                          (dMul-dAbs-le (sx n) (dSub (sy m) (sy n))
+                            (pow2 (dyadCeilExp (sx (mx 0)))) 0
+                            1 (plus (suc k) (dyadCeilExp (sx (mx 0))))
+                            (cauchy-sample-bound sx mx cx n
+                              (le-trans
+                                (mx 0)
+                                (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                n
+                                (le-max-left (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                (le-trans
+                                  (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                  (max
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  n
+                                  (le-max-left
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  hn)))
+                            (cy (plus (suc k) (dyadCeilExp (sx (mx 0)))) m n
+                              (le-trans
+                                (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))
+                                (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                                m
+                                (le-max-right (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                                (le-trans
+                                  (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                                  (max
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  m
+                                  (le-max-right
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  hm))
+                              (le-trans
+                                (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))
+                                (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                                n
+                                (le-max-right (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                                (le-trans
+                                  (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0))))))
+                                  (max
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  n
+                                  (le-max-right
+                                    (max (mx 0) (mx (plus (suc k) (dyadCeilExp (sy (my 0))))))
+                                    (max (my 0) (my (plus (suc k) (dyadCeilExp (sx (mx 0)))))))
+                                  hn))))))))
+
+-- Pointwise EqReal lift and full Cauchy Real commutative ring laws under EqReal.
+
+def eqReal-pointwise : evidence
+    Π (+ u : Real) → Π (+ v : Real) →
+    Cauchy u → Cauchy v →
+    (Π (+ n : Nat) → EqDyad (seqOf u n) (seqOf v n)) →
+    EqReal u v :=
+  λ (+ u : Real) → λ (+ v : Real) →
+    match u motive (λ (wu : Real) →
+      Cauchy wu → Cauchy v →
+      (Π (+ n : Nat) → EqDyad (seqOf wu n) (seqOf v n)) →
+      EqReal wu v)
+      | mk su mu =>
+          (match v motive (λ (wv : Real) →
+            Cauchy (mk su mu) → Cauchy wv →
+            (Π (+ n : Nat) → EqDyad (su n) (seqOf wv n)) →
+            EqReal (mk su mu) wv)
+            | mk sv mv =>
+                λ (cu : Cauchy (mk su mu)) →
+                λ (cv : Cauchy (mk sv mv)) →
+                λ (hpw : Π (+ n : Nat) → EqDyad (su n) (sv n)) →
+                λ (+ k : Nat) →
+                  leDyad-trans
+                    (dAbsDiff (su (mu k)) (sv (mv k)))
+                    (dAdd (dAbsDiff (su (mu k)) (su (max (mu k) (mv k))))
+                          (dAbsDiff (su (max (mu k) (mv k))) (sv (mv k))))
+                    (twoHalf k)
+                    (dAbsDiff-tri (su (mu k)) (su (max (mu k) (mv k))) (sv (mv k)))
+                    (leDyad-eq-r
+                      (dAdd (dAbsDiff (su (mu k)) (su (max (mu k) (mv k))))
+                            (dAbsDiff (su (max (mu k) (mv k))) (sv (mv k))))
+                      (dAdd (dHalf k) (dHalf k))
+                      (twoHalf k)
+                      (twoHalf-from-halves k)
+                      (dAdd-le-mono
+                        (dAbsDiff (su (mu k)) (su (max (mu k) (mv k))))
+                        (dHalf k)
+                        (dAbsDiff (su (max (mu k) (mv k))) (sv (mv k)))
+                        (dHalf k)
+                        (cu k (mu k) (max (mu k) (mv k))
+                          (le-refl (mu k)) (le-max-left (mu k) (mv k)))
+                        (leDyad-eq-l
+                          (dAbsDiff (su (max (mu k) (mv k))) (sv (mv k)))
+                          (dAbsDiff (sv (max (mu k) (mv k))) (sv (mv k)))
+                          (dHalf k)
+                          (dAbsDiff-cong
+                            (su (max (mu k) (mv k))) (sv (max (mu k) (mv k)))
+                            (sv (mv k)) (sv (mv k))
+                            (hpw (max (mu k) (mv k)))
+                            (eqDyad-refl (sv (mv k))))
+                          (cv k (max (mu k) (mv k)) (mv k)
+                            (le-max-right (mu k) (mv k)) (le-refl (mv k)))))))
+
+def add-assoc-eqReal : evidence
+    Π (+ x : Real) → Π (+ y : Real) → Π (+ z : Real) →
+    Cauchy x → Cauchy y → Cauchy z →
+    EqReal (add (add x y) z) (add x (add y z)) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (+ z : Real) →
+    match x motive (λ (ux : Real) →
+      Cauchy ux → Cauchy y → Cauchy z →
+      EqReal (add (add ux y) z) (add ux (add y z)))
+      | mk sx mx =>
+          (match y motive (λ (uy : Real) →
+            Cauchy (mk sx mx) → Cauchy uy → Cauchy z →
+            EqReal (add (add (mk sx mx) uy) z) (add (mk sx mx) (add uy z)))
+            | mk sy my =>
+                (match z motive (λ (uz : Real) →
+                  Cauchy (mk sx mx) → Cauchy (mk sy my) → Cauchy uz →
+                  EqReal (add (add (mk sx mx) (mk sy my)) uz) (add (mk sx mx) (add (mk sy my) uz)))
+                  | mk sz mz =>
+                      λ (cx : Cauchy (mk sx mx)) →
+                      λ (cy : Cauchy (mk sy my)) →
+                      λ (cz : Cauchy (mk sz mz)) →
+                        eqReal-pointwise
+                          (add (add (mk sx mx) (mk sy my)) (mk sz mz))
+                          (add (mk sx mx) (add (mk sy my) (mk sz mz)))
+                          (add-cauchy (add (mk sx mx) (mk sy my)) (mk sz mz)
+                            (add-cauchy (mk sx mx) (mk sy my) cx cy) cz)
+                          (add-cauchy (mk sx mx) (add (mk sy my) (mk sz mz))
+                            cx (add-cauchy (mk sy my) (mk sz mz) cy cz))
+                          (λ (+ n : Nat) → dAdd-assoc (sx n) (sy n) (sz n))))
+
+def add-zero-l-eqReal : evidence
+    Π (+ x : Real) → Cauchy x → EqReal (add zeroR x) x :=
+  λ (+ x : Real) →
+    match x motive (λ (ux : Real) → Cauchy ux → EqReal (add zeroR ux) ux)
+      | mk sx mx =>
+          λ (cx : Cauchy (mk sx mx)) →
+            eqReal-pointwise
+              (add zeroR (mk sx mx)) (mk sx mx)
+              (add-cauchy zeroR (mk sx mx) (ofDyadic-cauchy dZero) cx) cx
+              (λ (+ n : Nat) → dAdd-zero-l (sx n))
+
+def add-neg-l-eqReal : evidence
+    Π (+ x : Real) → Cauchy x → EqReal (add (neg x) x) zeroR :=
+  λ (+ x : Real) →
+    match x motive (λ (ux : Real) → Cauchy ux → EqReal (add (neg ux) ux) zeroR)
+      | mk sx mx =>
+          λ (cx : Cauchy (mk sx mx)) →
+            eqReal-pointwise
+              (add (neg (mk sx mx)) (mk sx mx)) zeroR
+              (add-cauchy (neg (mk sx mx)) (mk sx mx) (neg-cauchy (mk sx mx) cx) cx)
+              (ofDyadic-cauchy dZero)
+              (λ (+ n : Nat) → dAdd-neg-l (sx n))
+
+def mul-assoc-eqReal : evidence
+    Π (+ x : Real) → Π (+ y : Real) → Π (+ z : Real) →
+    Cauchy x → Cauchy y → Cauchy z →
+    EqReal (mul (mul x y) z) (mul x (mul y z)) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (+ z : Real) →
+    match x motive (λ (ux : Real) →
+      Cauchy ux → Cauchy y → Cauchy z →
+      EqReal (mul (mul ux y) z) (mul ux (mul y z)))
+      | mk sx mx =>
+          (match y motive (λ (uy : Real) →
+            Cauchy (mk sx mx) → Cauchy uy → Cauchy z →
+            EqReal (mul (mul (mk sx mx) uy) z) (mul (mk sx mx) (mul uy z)))
+            | mk sy my =>
+                (match z motive (λ (uz : Real) →
+                  Cauchy (mk sx mx) → Cauchy (mk sy my) → Cauchy uz →
+                  EqReal (mul (mul (mk sx mx) (mk sy my)) uz) (mul (mk sx mx) (mul (mk sy my) uz)))
+                  | mk sz mz =>
+                      λ (cx : Cauchy (mk sx mx)) →
+                      λ (cy : Cauchy (mk sy my)) →
+                      λ (cz : Cauchy (mk sz mz)) →
+                        eqReal-pointwise
+                          (mul (mul (mk sx mx) (mk sy my)) (mk sz mz))
+                          (mul (mk sx mx) (mul (mk sy my) (mk sz mz)))
+                          (mul-cauchy (mul (mk sx mx) (mk sy my)) (mk sz mz)
+                            (mul-cauchy (mk sx mx) (mk sy my) cx cy) cz)
+                          (mul-cauchy (mk sx mx) (mul (mk sy my) (mk sz mz))
+                            cx (mul-cauchy (mk sy my) (mk sz mz) cy cz))
+                          (λ (+ n : Nat) → dMul-assoc (sx n) (sy n) (sz n))))
+
+def mul-comm-eqReal : evidence
+    Π (+ x : Real) → Π (+ y : Real) →
+    Cauchy x → Cauchy y →
+    EqReal (mul x y) (mul y x) :=
+  λ (+ x : Real) → λ (+ y : Real) →
+    match x motive (λ (ux : Real) → Cauchy ux → Cauchy y → EqReal (mul ux y) (mul y ux))
+      | mk sx mx =>
+          (match y motive (λ (uy : Real) →
+            Cauchy (mk sx mx) → Cauchy uy → EqReal (mul (mk sx mx) uy) (mul uy (mk sx mx)))
+            | mk sy my =>
+                λ (cx : Cauchy (mk sx mx)) → λ (cy : Cauchy (mk sy my)) →
+                  eqReal-pointwise
+                    (mul (mk sx mx) (mk sy my))
+                    (mul (mk sy my) (mk sx mx))
+                    (mul-cauchy (mk sx mx) (mk sy my) cx cy)
+                    (mul-cauchy (mk sy my) (mk sx mx) cy cx)
+                    (λ (+ n : Nat) → dMul-comm (sx n) (sy n)))
+
+def mul-one-l-eqReal : evidence
+    Π (+ x : Real) → Cauchy x → EqReal (mul oneR x) x :=
+  λ (+ x : Real) →
+    match x motive (λ (ux : Real) → Cauchy ux → EqReal (mul oneR ux) ux)
+      | mk sx mx =>
+          λ (cx : Cauchy (mk sx mx)) →
+            eqReal-pointwise
+              (mul oneR (mk sx mx)) (mk sx mx)
+              (mul-cauchy oneR (mk sx mx) (ofDyadic-cauchy dOne) cx) cx
+              (λ (+ n : Nat) → dMul-one-l (sx n))
+
+def mul-dist-l-eqReal : evidence
+    Π (+ x : Real) → Π (+ y : Real) → Π (+ z : Real) →
+    Cauchy x → Cauchy y → Cauchy z →
+    EqReal (mul x (add y z)) (add (mul x y) (mul x z)) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (+ z : Real) →
+    match x motive (λ (ux : Real) →
+      Cauchy ux → Cauchy y → Cauchy z →
+      EqReal (mul ux (add y z)) (add (mul ux y) (mul ux z)))
+      | mk sx mx =>
+          (match y motive (λ (uy : Real) →
+            Cauchy (mk sx mx) → Cauchy uy → Cauchy z →
+            EqReal (mul (mk sx mx) (add uy z)) (add (mul (mk sx mx) uy) (mul (mk sx mx) z)))
+            | mk sy my =>
+                (match z motive (λ (uz : Real) →
+                  Cauchy (mk sx mx) → Cauchy (mk sy my) → Cauchy uz →
+                  EqReal (mul (mk sx mx) (add (mk sy my) uz))
+                         (add (mul (mk sx mx) (mk sy my)) (mul (mk sx mx) uz)))
+                  | mk sz mz =>
+                      λ (cx : Cauchy (mk sx mx)) →
+                      λ (cy : Cauchy (mk sy my)) →
+                      λ (cz : Cauchy (mk sz mz)) →
+                        eqReal-pointwise
+                          (mul (mk sx mx) (add (mk sy my) (mk sz mz)))
+                          (add (mul (mk sx mx) (mk sy my)) (mul (mk sx mx) (mk sz mz)))
+                          (mul-cauchy (mk sx mx) (add (mk sy my) (mk sz mz))
+                            cx (add-cauchy (mk sy my) (mk sz mz) cy cz))
+                          (add-cauchy (mul (mk sx mx) (mk sy my)) (mul (mk sx mx) (mk sz mz))
+                            (mul-cauchy (mk sx mx) (mk sy my) cx cy)
+                            (mul-cauchy (mk sx mx) (mk sz mz) cx cz))
+                          (λ (+ n : Nat) → dMul-dist-l (sx n) (sy n) (sz n))))
+
+-- Congruence of add and mul on Cauchy reals under EqReal.
+
+def four-slack-sum : evidence
+    Π (+ j : Nat) →
+    EqDyad (dAdd (dHalf j) (dAdd (twoHalf j) (dHalf j))) (dyadPos 4 j) :=
+  λ (+ j : Nat) →
+    eqDyad-trans
+      (dAdd (dHalf j) (dAdd (twoHalf j) (dHalf j)))
+      (dAdd (dHalf j) (dyadPos 3 j))
+      (dyadPos 4 j)
+      (dAdd-cong-r (dHalf j) (dAdd (twoHalf j) (dHalf j)) (dyadPos 3 j)
+        (dAdd-same-eq (mkInt 2 0) (mkInt 1 0) j))
+      (dAdd-same-eq (mkInt 1 0) (mkInt 3 0) j)
+
+def cauchy-eqReal-at : evidence
+    Π (+ sx1 : Π (+ n : Nat) → Dyadic) → Π (+ mx1 : Π (+ k : Nat) → Nat) →
+    Π (+ sx2 : Π (+ n : Nat) → Dyadic) → Π (+ mx2 : Π (+ k : Nat) → Nat) →
+    Cauchy (mk sx1 mx1) → Cauchy (mk sx2 mx2) →
+    EqReal (mk sx1 mx1) (mk sx2 mx2) →
+    Π (+ j : Nat) → Π (+ n : Nat) →
+    Le (mx1 j) n → Le (mx2 j) n →
+    LeDyad (dAbsDiff (sx1 n) (sx2 n)) (dyadPos 4 j) :=
+  λ (+ sx1 : Π (+ n : Nat) → Dyadic) → λ (+ mx1 : Π (+ k : Nat) → Nat) →
+  λ (+ sx2 : Π (+ n : Nat) → Dyadic) → λ (+ mx2 : Π (+ k : Nat) → Nat) →
+  λ (cx1 : Cauchy (mk sx1 mx1)) → λ (cx2 : Cauchy (mk sx2 mx2)) →
+  λ (hx : EqReal (mk sx1 mx1) (mk sx2 mx2)) →
+  λ (+ j : Nat) → λ (+ n : Nat) →
+  λ (hn1 : Le (mx1 j) n) → λ (hn2 : Le (mx2 j) n) →
+    leDyad-eq-r
+      (dAbsDiff (sx1 n) (sx2 n))
+      (dAdd (dHalf j) (dAdd (twoHalf j) (dHalf j)))
+      (dyadPos 4 j)
+      (four-slack-sum j)
+      (leDyad-trans
+        (dAbsDiff (sx1 n) (sx2 n))
+        (dAdd (dAbsDiff (sx1 n) (sx1 (mx1 j)))
+              (dAbsDiff (sx1 (mx1 j)) (sx2 n)))
+        (dAdd (dHalf j) (dAdd (twoHalf j) (dHalf j)))
+        (dAbsDiff-tri (sx1 n) (sx1 (mx1 j)) (sx2 n))
+        (dAdd-le-mono
+          (dAbsDiff (sx1 n) (sx1 (mx1 j)))
+          (dHalf j)
+          (dAbsDiff (sx1 (mx1 j)) (sx2 n))
+          (dAdd (twoHalf j) (dHalf j))
+          (cx1 j n (mx1 j) hn1 (le-refl (mx1 j)))
+          (leDyad-trans
+            (dAbsDiff (sx1 (mx1 j)) (sx2 n))
+            (dAdd (dAbsDiff (sx1 (mx1 j)) (sx2 (mx2 j)))
+                  (dAbsDiff (sx2 (mx2 j)) (sx2 n)))
+            (dAdd (twoHalf j) (dHalf j))
+            (dAbsDiff-tri (sx1 (mx1 j)) (sx2 (mx2 j)) (sx2 n))
+            (dAdd-le-mono
+              (dAbsDiff (sx1 (mx1 j)) (sx2 (mx2 j)))
+              (twoHalf j)
+              (dAbsDiff (sx2 (mx2 j)) (sx2 n))
+              (dHalf j)
+              (hx j)
+              (cx2 j (mx2 j) n (le-refl (mx2 j)) hn2)))))
+
+def rearrange-slack-six : evidence
+    Π (+ k : Nat) → Π (+ j : Nat) →
+    EqDyad (dAdd (dAdd (dHalf k) (dyadPos 6 j)) (dHalf k))
+           (dAdd (twoHalf k) (dyadPos 6 j)) :=
+  λ (+ k : Nat) → λ (+ j : Nat) →
+    eqDyad-trans
+      (dAdd (dAdd (dHalf k) (dyadPos 6 j)) (dHalf k))
+      (dAdd (dHalf k) (dAdd (dyadPos 6 j) (dHalf k)))
+      (dAdd (twoHalf k) (dyadPos 6 j))
+      (dAdd-assoc (dHalf k) (dyadPos 6 j) (dHalf k))
+      (eqDyad-trans
+        (dAdd (dHalf k) (dAdd (dyadPos 6 j) (dHalf k)))
+        (dAdd (dHalf k) (dAdd (dHalf k) (dyadPos 6 j)))
+        (dAdd (twoHalf k) (dyadPos 6 j))
+        (dAdd-cong-r (dHalf k) (dAdd (dyadPos 6 j) (dHalf k)) (dAdd (dHalf k) (dyadPos 6 j))
+          (dAdd-comm (dyadPos 6 j) (dHalf k)))
+        (eqDyad-trans
+          (dAdd (dHalf k) (dAdd (dHalf k) (dyadPos 6 j)))
+          (dAdd (dAdd (dHalf k) (dHalf k)) (dyadPos 6 j))
+          (dAdd (twoHalf k) (dyadPos 6 j))
+          (eqDyad-sym (dAdd (dAdd (dHalf k) (dHalf k)) (dyadPos 6 j))
+            (dAdd (dHalf k) (dAdd (dHalf k) (dyadPos 6 j)))
+            (dAdd-assoc (dHalf k) (dHalf k) (dyadPos 6 j)))
+          (dAdd-cong-l (dAdd (dHalf k) (dHalf k)) (twoHalf k) (dyadPos 6 j)
+            (twoHalf-from-halves k))))
+
+def eqReal-from-common : evidence
+    Π (+ u : Real) → Π (+ v : Real) →
+    Cauchy u → Cauchy v →
+    Π (+ pickN : Π (+ k : Nat) → Π (+ j : Nat) → Nat) →
+    (Π (+ k : Nat) → Π (+ j : Nat) → Le (modOf u k) (pickN k j)) →
+    (Π (+ k : Nat) → Π (+ j : Nat) → Le (modOf v k) (pickN k j)) →
+    (Π (+ k : Nat) → Π (+ j : Nat) →
+      LeDyad (dAbsDiff (seqOf u (pickN k j)) (seqOf v (pickN k j))) (dyadPos 6 j)) →
+    EqReal u v :=
+  λ (+ u : Real) → λ (+ v : Real) →
+    match u motive (λ (wu : Real) →
+      Cauchy wu → Cauchy v →
+      Π (+ pickN : Π (+ k : Nat) → Π (+ j : Nat) → Nat) →
+      (Π (+ k : Nat) → Π (+ j : Nat) → Le (modOf wu k) (pickN k j)) →
+      (Π (+ k : Nat) → Π (+ j : Nat) → Le (modOf v k) (pickN k j)) →
+      (Π (+ k : Nat) → Π (+ j : Nat) →
+        LeDyad (dAbsDiff (seqOf wu (pickN k j)) (seqOf v (pickN k j))) (dyadPos 6 j)) →
+      EqReal wu v)
+      | mk su mu =>
+          (match v motive (λ (wv : Real) →
+            Cauchy (mk su mu) → Cauchy wv →
+            Π (+ pickN : Π (+ k : Nat) → Π (+ j : Nat) → Nat) →
+            (Π (+ k : Nat) → Π (+ j : Nat) → Le (mu k) (pickN k j)) →
+            (Π (+ k : Nat) → Π (+ j : Nat) → Le (modOf wv k) (pickN k j)) →
+            (Π (+ k : Nat) → Π (+ j : Nat) →
+              LeDyad (dAbsDiff (su (pickN k j)) (seqOf wv (pickN k j))) (dyadPos 6 j)) →
+            EqReal (mk su mu) wv)
+            | mk sv mv =>
+                λ (cu : Cauchy (mk su mu)) →
+                λ (cv : Cauchy (mk sv mv)) →
+                λ (+ pickN : Π (+ k : Nat) → Π (+ j : Nat) → Nat) →
+                λ (hnu : Π (+ k : Nat) → Π (+ j : Nat) → Le (mu k) (pickN k j)) →
+                λ (hnv : Π (+ k : Nat) → Π (+ j : Nat) → Le (mv k) (pickN k j)) →
+                λ (hmid : Π (+ k : Nat) → Π (+ j : Nat) →
+                    LeDyad (dAbsDiff (su (pickN k j)) (sv (pickN k j))) (dyadPos 6 j)) →
+                λ (+ k : Nat) →
+                  leDyad-from-slack
+                    (dAbsDiff (su (mu k)) (sv (mv k)))
+                    (twoHalf k)
+                    (λ (+ j : Nat) →
+                      leDyad-eq-r
+                        (dAbsDiff (su (mu k)) (sv (mv k)))
+                        (dAdd (dAdd (dHalf k) (dyadPos 6 j)) (dHalf k))
+                        (dAdd (twoHalf k) (dyadPos 6 j))
+                        (rearrange-slack-six k j)
+                        (leDyad-trans
+                          (dAbsDiff (su (mu k)) (sv (mv k)))
+                          (dAdd (dAbsDiff (su (mu k)) (sv (pickN k j)))
+                                (dAbsDiff (sv (pickN k j)) (sv (mv k))))
+                          (dAdd (dAdd (dHalf k) (dyadPos 6 j)) (dHalf k))
+                          (dAbsDiff-tri (su (mu k)) (sv (pickN k j)) (sv (mv k)))
+                          (dAdd-le-mono
+                            (dAbsDiff (su (mu k)) (sv (pickN k j)))
+                            (dAdd (dHalf k) (dyadPos 6 j))
+                            (dAbsDiff (sv (pickN k j)) (sv (mv k)))
+                            (dHalf k)
+                            (leDyad-trans
+                              (dAbsDiff (su (mu k)) (sv (pickN k j)))
+                              (dAdd (dAbsDiff (su (mu k)) (su (pickN k j)))
+                                    (dAbsDiff (su (pickN k j)) (sv (pickN k j))))
+                              (dAdd (dHalf k) (dyadPos 6 j))
+                              (dAbsDiff-tri (su (mu k)) (su (pickN k j)) (sv (pickN k j)))
+                              (dAdd-le-mono
+                                (dAbsDiff (su (mu k)) (su (pickN k j)))
+                                (dHalf k)
+                                (dAbsDiff (su (pickN k j)) (sv (pickN k j)))
+                                (dyadPos 6 j)
+                                (cu k (mu k) (pickN k j) (le-refl (mu k)) (hnu k j))
+                                (hmid k j)))
+                            (cv k (pickN k j) (mv k) (hnv k j) (le-refl (mv k)))))))
+
+def add-eqReal-l : evidence
+    Π (+ x1 : Real) → Π (+ x2 : Real) → Π (+ y : Real) →
+    Cauchy x1 → Cauchy x2 → Cauchy y →
+    EqReal x1 x2 → EqReal (add x1 y) (add x2 y) :=
+  λ (+ x1 : Real) → λ (+ x2 : Real) → λ (+ y : Real) →
+    match x1 motive (λ (ux1 : Real) →
+      Cauchy ux1 → Cauchy x2 → Cauchy y → EqReal ux1 x2 → EqReal (add ux1 y) (add x2 y))
+      | mk sx1 mx1 =>
+          (match x2 motive (λ (ux2 : Real) →
+            Cauchy (mk sx1 mx1) → Cauchy ux2 → Cauchy y →
+            EqReal (mk sx1 mx1) ux2 → EqReal (add (mk sx1 mx1) y) (add ux2 y))
+            | mk sx2 mx2 =>
+                (match y motive (λ (uy : Real) →
+                  Cauchy (mk sx1 mx1) → Cauchy (mk sx2 mx2) → Cauchy uy →
+                  EqReal (mk sx1 mx1) (mk sx2 mx2) →
+                  EqReal (add (mk sx1 mx1) uy) (add (mk sx2 mx2) uy))
+                  | mk sy my =>
+                      λ (cx1 : Cauchy (mk sx1 mx1)) →
+                      λ (cx2 : Cauchy (mk sx2 mx2)) →
+                      λ (cy : Cauchy (mk sy my)) →
+                      λ (hx : EqReal (mk sx1 mx1) (mk sx2 mx2)) →
+                        eqReal-from-common
+                          (add (mk sx1 mx1) (mk sy my))
+                          (add (mk sx2 mx2) (mk sy my))
+                          (add-cauchy (mk sx1 mx1) (mk sy my) cx1 cy)
+                          (add-cauchy (mk sx2 mx2) (mk sy my) cx2 cy)
+                          (λ (+ k : Nat) → λ (+ j : Nat) →
+                            max
+                              (max (max (mx1 (suc k)) (my (suc k)))
+                                   (max (mx2 (suc k)) (my (suc k))))
+                              (max (mx1 j) (mx2 j)))
+                          (λ (+ k : Nat) → λ (+ j : Nat) →
+                            le-trans
+                              (max (mx1 (suc k)) (my (suc k)))
+                              (max (max (mx1 (suc k)) (my (suc k)))
+                                   (max (mx2 (suc k)) (my (suc k))))
+                              (max
+                                (max (max (mx1 (suc k)) (my (suc k)))
+                                     (max (mx2 (suc k)) (my (suc k))))
+                                (max (mx1 j) (mx2 j)))
+                              (le-max-left (max (mx1 (suc k)) (my (suc k)))
+                                           (max (mx2 (suc k)) (my (suc k))))
+                              (le-max-left
+                                (max (max (mx1 (suc k)) (my (suc k)))
+                                     (max (mx2 (suc k)) (my (suc k))))
+                                (max (mx1 j) (mx2 j))))
+                          (λ (+ k : Nat) → λ (+ j : Nat) →
+                            le-trans
+                              (max (mx2 (suc k)) (my (suc k)))
+                              (max (max (mx1 (suc k)) (my (suc k)))
+                                   (max (mx2 (suc k)) (my (suc k))))
+                              (max
+                                (max (max (mx1 (suc k)) (my (suc k)))
+                                     (max (mx2 (suc k)) (my (suc k))))
+                                (max (mx1 j) (mx2 j)))
+                              (le-max-right (max (mx1 (suc k)) (my (suc k)))
+                                            (max (mx2 (suc k)) (my (suc k))))
+                              (le-max-left
+                                (max (max (mx1 (suc k)) (my (suc k)))
+                                     (max (mx2 (suc k)) (my (suc k))))
+                                (max (mx1 j) (mx2 j))))
+                          (λ (+ k : Nat) → λ (+ j : Nat) →
+                            leDyad-trans
+                              (dAbsDiff
+                                (dAdd (sx1 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                      (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))))
+                                (dAdd (sx2 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                      (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))))
+                              (dAdd (dyadPos 4 j) (dHalf j))
+                              (dyadPos 6 j)
+                              (leDyad-trans
+                                (dAbsDiff
+                                  (dAdd (sx1 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                        (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))))
+                                  (dAdd (sx2 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                        (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))))
+                                (dAdd
+                                  (dAbsDiff (sx1 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                            (sx2 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))))
+                                  (dAbsDiff (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                            (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))))
+                                (dAdd (dyadPos 4 j) (dHalf j))
+                                (dAbsDiff-add
+                                  (sx1 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                  (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                  (sx2 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                  (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))))
+                                (dAdd-le-mono
+                                  (dAbsDiff (sx1 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                            (sx2 (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))))
+                                  (dyadPos 4 j)
+                                  (dAbsDiff (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                            (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))))
+                                  (dHalf j)
+                                  (cauchy-eqReal-at sx1 mx1 sx2 mx2 cx1 cx2 hx j
+                                    (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))
+                                    (le-trans (mx1 j) (max (mx1 j) (mx2 j))
+                                      (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))
+                                      (le-max-left (mx1 j) (mx2 j))
+                                      (le-max-right (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j))))
+                                    (le-trans (mx2 j) (max (mx1 j) (mx2 j))
+                                      (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))
+                                      (le-max-right (mx1 j) (mx2 j))
+                                      (le-max-right (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))))
+                                  (dAbsDiff-self-le (sy (max (max (max (mx1 (suc k)) (my (suc k))) (max (mx2 (suc k)) (my (suc k)))) (max (mx1 j) (mx2 j)))) j)))
+                              (leDyad-eq-l
+                                (dAdd (dyadPos 4 j) (dHalf j))
+                                (dyadPos 5 j)
+                                (dyadPos 6 j)
+                                (dAdd-same-eq (mkInt 4 0) (mkInt 1 0) j)
+                                (leDyad-same-nat 5 6 j tt)))))
+
+def add-eqReal-r : evidence
+    Π (+ x : Real) → Π (+ y1 : Real) → Π (+ y2 : Real) →
+    Cauchy x → Cauchy y1 → Cauchy y2 →
+    EqReal y1 y2 → EqReal (add x y1) (add x y2) :=
+  λ (+ x : Real) → λ (+ y1 : Real) → λ (+ y2 : Real) →
+  λ (cx : Cauchy x) → λ (cy1 : Cauchy y1) → λ (cy2 : Cauchy y2) →
+  λ (hy : EqReal y1 y2) →
+    eqReal-trans
+      (add x y1) (add y1 x) (add x y2)
+      (add-cauchy x y1 cx cy1) (add-cauchy y1 x cy1 cx) (add-cauchy x y2 cx cy2)
+      (add-comm-eqReal x y1)
+      (eqReal-trans
+        (add y1 x) (add y2 x) (add x y2)
+        (add-cauchy y1 x cy1 cx) (add-cauchy y2 x cy2 cx) (add-cauchy x y2 cx cy2)
+        (add-eqReal-l y1 y2 x cy1 cy2 cx hy)
+        (add-comm-eqReal y2 x))
+
+def mulPickN : evidence
+    Π (+ u : Real) → Π (+ v : Real) →
+    Π (+ mx1 : Π (+ k : Nat) → Nat) → Π (+ mx2 : Π (+ k : Nat) → Nat) →
+    Π (+ my0 : Nat) → Π (+ by : Nat) →
+    Π (+ k : Nat) → Π (+ j : Nat) → Nat :=
+  λ (+ u : Real) → λ (+ v : Real) →
+  λ (+ mx1 : Π (+ k : Nat) → Nat) → λ (+ mx2 : Π (+ k : Nat) → Nat) →
+  λ (+ my0 : Nat) → λ (+ by : Nat) →
+  λ (+ k : Nat) → λ (+ j : Nat) →
+    max (max (modOf u k) (modOf v k))
+        (max (max (mx1 (plus j by)) (mx2 (plus j by))) my0)
+
+def mul-eqReal-l-at : evidence
+    Π (+ sx1 : Π (+ n : Nat) → Dyadic) → Π (+ mx1 : Π (+ k : Nat) → Nat) →
+    Π (+ sx2 : Π (+ n : Nat) → Dyadic) → Π (+ mx2 : Π (+ k : Nat) → Nat) →
+    Π (+ sy : Π (+ n : Nat) → Dyadic) → Π (+ my : Π (+ k : Nat) → Nat) →
+    Cauchy (mk sx1 mx1) → Cauchy (mk sx2 mx2) → Cauchy (mk sy my) →
+    EqReal (mk sx1 mx1) (mk sx2 mx2) →
+    Π (+ j : Nat) → Π (+ n : Nat) →
+    Le (mx1 (plus j (dyadCeilExp (sy (my 0))))) n →
+    Le (mx2 (plus j (dyadCeilExp (sy (my 0))))) n →
+    Le (my 0) n →
+    LeDyad (dAbsDiff (dMul (sx1 n) (sy n)) (dMul (sx2 n) (sy n))) (dyadPos 6 j) :=
+  λ (+ sx1 : Π (+ n : Nat) → Dyadic) → λ (+ mx1 : Π (+ k : Nat) → Nat) →
+  λ (+ sx2 : Π (+ n : Nat) → Dyadic) → λ (+ mx2 : Π (+ k : Nat) → Nat) →
+  λ (+ sy : Π (+ n : Nat) → Dyadic) → λ (+ my : Π (+ k : Nat) → Nat) →
+  λ (cx1 : Cauchy (mk sx1 mx1)) → λ (cx2 : Cauchy (mk sx2 mx2)) → λ (cy : Cauchy (mk sy my)) →
+  λ (hx : EqReal (mk sx1 mx1) (mk sx2 mx2)) →
+  λ (+ j : Nat) → λ (+ n : Nat) →
+  λ (hn1 : Le (mx1 (plus j (dyadCeilExp (sy (my 0))))) n) →
+  λ (hn2 : Le (mx2 (plus j (dyadCeilExp (sy (my 0))))) n) →
+  λ (hny : Le (my 0) n) →
+    leDyad-trans
+      (dAbsDiff (dMul (sx1 n) (sy n)) (dMul (sx2 n) (sy n)))
+      (dyadPos 4 j)
+      (dyadPos 6 j)
+      (leDyad-eq-l
+        (dAbsDiff (dMul (sx1 n) (sy n)) (dMul (sx2 n) (sy n)))
+        (dMul (dAbsDiff (sx1 n) (sx2 n)) (dAbs (sy n)))
+        (dyadPos 4 j)
+        (dAbsDiff-mul-r (sx1 n) (sx2 n) (sy n))
+        (leDyad-eq-r
+          (dMul (dAbsDiff (sx1 n) (sx2 n)) (dAbs (sy n)))
+          (dMul (dyadPos 4 (plus j (dyadCeilExp (sy (my 0)))))
+                (dyadPos (pow2 (dyadCeilExp (sy (my 0)))) 0))
+          (dyadPos 4 j)
+          (dMul-scale-pow2-cancel 4 j (dyadCeilExp (sy (my 0))))
+          (dMul-dAbs-le (dSub (sx1 n) (sx2 n)) (sy n)
+            4 (plus j (dyadCeilExp (sy (my 0))))
+            (pow2 (dyadCeilExp (sy (my 0)))) 0
+            (cauchy-eqReal-at sx1 mx1 sx2 mx2 cx1 cx2 hx
+              (plus j (dyadCeilExp (sy (my 0)))) n hn1 hn2)
+            (cauchy-sample-bound sy my cy n hny))))
+      (leDyad-same-nat 4 6 j tt)
+
+def mul-eqReal-l : evidence
+    Π (+ x1 : Real) → Π (+ x2 : Real) → Π (+ y : Real) →
+    Cauchy x1 → Cauchy x2 → Cauchy y →
+    EqReal x1 x2 → EqReal (mul x1 y) (mul x2 y) :=
+  λ (+ x1 : Real) → λ (+ x2 : Real) → λ (+ y : Real) →
+    match x1 motive (λ (ux1 : Real) →
+      Cauchy ux1 → Cauchy x2 → Cauchy y → EqReal ux1 x2 → EqReal (mul ux1 y) (mul x2 y))
+      | mk sx1 mx1 =>
+          (match x2 motive (λ (ux2 : Real) →
+            Cauchy (mk sx1 mx1) → Cauchy ux2 → Cauchy y →
+            EqReal (mk sx1 mx1) ux2 → EqReal (mul (mk sx1 mx1) y) (mul ux2 y))
+            | mk sx2 mx2 =>
+                (match y motive (λ (uy : Real) →
+                  Cauchy (mk sx1 mx1) → Cauchy (mk sx2 mx2) → Cauchy uy →
+                  EqReal (mk sx1 mx1) (mk sx2 mx2) →
+                  EqReal (mul (mk sx1 mx1) uy) (mul (mk sx2 mx2) uy))
+                  | mk sy my =>
+                      λ (cx1 : Cauchy (mk sx1 mx1)) →
+                      λ (cx2 : Cauchy (mk sx2 mx2)) →
+                      λ (cy : Cauchy (mk sy my)) →
+                      λ (hx : EqReal (mk sx1 mx1) (mk sx2 mx2)) →
+                        eqReal-from-common
+                          (mul (mk sx1 mx1) (mk sy my))
+                          (mul (mk sx2 mx2) (mk sy my))
+                          (mul-cauchy (mk sx1 mx1) (mk sy my) cx1 cy)
+                          (mul-cauchy (mk sx2 mx2) (mk sy my) cx2 cy)
+                          (mulPickN
+                            (mul (mk sx1 mx1) (mk sy my))
+                            (mul (mk sx2 mx2) (mk sy my))
+                            mx1 mx2 (my 0) (dyadCeilExp (sy (my 0))))
+                          (λ (+ k : Nat) → λ (+ j : Nat) →
+                            le-trans
+                              (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                              (max (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                                   (modOf (mul (mk sx2 mx2) (mk sy my)) k))
+                              (mulPickN
+                                (mul (mk sx1 mx1) (mk sy my))
+                                (mul (mk sx2 mx2) (mk sy my))
+                                mx1 mx2 (my 0) (dyadCeilExp (sy (my 0))) k j)
+                              (le-max-left
+                                (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                                (modOf (mul (mk sx2 mx2) (mk sy my)) k))
+                              (le-max-left
+                                (max (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                                     (modOf (mul (mk sx2 mx2) (mk sy my)) k))
+                                (max (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                          (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                     (my 0))))
+                          (λ (+ k : Nat) → λ (+ j : Nat) →
+                            le-trans
+                              (modOf (mul (mk sx2 mx2) (mk sy my)) k)
+                              (max (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                                   (modOf (mul (mk sx2 mx2) (mk sy my)) k))
+                              (mulPickN
+                                (mul (mk sx1 mx1) (mk sy my))
+                                (mul (mk sx2 mx2) (mk sy my))
+                                mx1 mx2 (my 0) (dyadCeilExp (sy (my 0))) k j)
+                              (le-max-right
+                                (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                                (modOf (mul (mk sx2 mx2) (mk sy my)) k))
+                              (le-max-left
+                                (max (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                                     (modOf (mul (mk sx2 mx2) (mk sy my)) k))
+                                (max (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                          (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                     (my 0))))
+                          (λ (+ k : Nat) → λ (+ j : Nat) →
+                            mul-eqReal-l-at sx1 mx1 sx2 mx2 sy my cx1 cx2 cy hx j
+                              (mulPickN
+                                (mul (mk sx1 mx1) (mk sy my))
+                                (mul (mk sx2 mx2) (mk sy my))
+                                mx1 mx2 (my 0) (dyadCeilExp (sy (my 0))) k j)
+                              (le-trans
+                                (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                     (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                (mulPickN
+                                  (mul (mk sx1 mx1) (mk sy my))
+                                  (mul (mk sx2 mx2) (mk sy my))
+                                  mx1 mx2 (my 0) (dyadCeilExp (sy (my 0))) k j)
+                                (le-max-left
+                                  (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                  (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                (le-trans
+                                  (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                       (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                  (max (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                            (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                       (my 0))
+                                  (mulPickN
+                                    (mul (mk sx1 mx1) (mk sy my))
+                                    (mul (mk sx2 mx2) (mk sy my))
+                                    mx1 mx2 (my 0) (dyadCeilExp (sy (my 0))) k j)
+                                  (le-max-left
+                                    (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                         (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                    (my 0))
+                                  (le-max-right
+                                    (max (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                                         (modOf (mul (mk sx2 mx2) (mk sy my)) k))
+                                    (max (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                              (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                         (my 0)))))
+                              (le-trans
+                                (mx2 (plus j (dyadCeilExp (sy (my 0)))))
+                                (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                     (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                (mulPickN
+                                  (mul (mk sx1 mx1) (mk sy my))
+                                  (mul (mk sx2 mx2) (mk sy my))
+                                  mx1 mx2 (my 0) (dyadCeilExp (sy (my 0))) k j)
+                                (le-max-right
+                                  (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                  (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                (le-trans
+                                  (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                       (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                  (max (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                            (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                       (my 0))
+                                  (mulPickN
+                                    (mul (mk sx1 mx1) (mk sy my))
+                                    (mul (mk sx2 mx2) (mk sy my))
+                                    mx1 mx2 (my 0) (dyadCeilExp (sy (my 0))) k j)
+                                  (le-max-left
+                                    (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                         (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                    (my 0))
+                                  (le-max-right
+                                    (max (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                                         (modOf (mul (mk sx2 mx2) (mk sy my)) k))
+                                    (max (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                              (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                         (my 0)))))
+                              (le-trans
+                                (my 0)
+                                (max (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                          (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                     (my 0))
+                                (mulPickN
+                                  (mul (mk sx1 mx1) (mk sy my))
+                                  (mul (mk sx2 mx2) (mk sy my))
+                                  mx1 mx2 (my 0) (dyadCeilExp (sy (my 0))) k j)
+                                (le-max-right
+                                  (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                       (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                  (my 0))
+                                (le-max-right
+                                  (max (modOf (mul (mk sx1 mx1) (mk sy my)) k)
+                                       (modOf (mul (mk sx2 mx2) (mk sy my)) k))
+                                  (max (max (mx1 (plus j (dyadCeilExp (sy (my 0)))))
+                                            (mx2 (plus j (dyadCeilExp (sy (my 0))))))
+                                       (my 0)))))))
+
+def mul-eqReal-r : evidence
+    Π (+ x : Real) → Π (+ y1 : Real) → Π (+ y2 : Real) →
+    Cauchy x → Cauchy y1 → Cauchy y2 →
+    EqReal y1 y2 → EqReal (mul x y1) (mul x y2) :=
+  λ (+ x : Real) → λ (+ y1 : Real) → λ (+ y2 : Real) →
+  λ (cx : Cauchy x) → λ (cy1 : Cauchy y1) → λ (cy2 : Cauchy y2) →
+  λ (hy : EqReal y1 y2) →
+    eqReal-trans
+      (mul x y1) (mul y1 x) (mul x y2)
+      (mul-cauchy x y1 cx cy1) (mul-cauchy y1 x cy1 cx) (mul-cauchy x y2 cx cy2)
+      (mul-comm-eqReal x y1 cx cy1)
+      (eqReal-trans
+        (mul y1 x) (mul y2 x) (mul x y2)
+        (mul-cauchy y1 x cy1 cx) (mul-cauchy y2 x cy2 cx) (mul-cauchy x y2 cx cy2)
+        (mul-eqReal-l y1 y2 x cy1 cy2 cx hy)
+        (mul-comm-eqReal y2 x cy2 cx))
+
+-- Canonical Cauchy regularization canonReal in evidence and setoid (Real, EqCauchy).
+
+def pow2-mono : evidence Π (a : Nat) → Π (b : Nat) → Le a b → Le (pow2 a) (pow2 b) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Le x b → Le (pow2 x) (pow2 b))
+      | 0 =>
+          λ (b : Nat) → λ (_ : Le 0 b) → pow2-pos b
+      | suc a1 =>
+          λ (b : Nat) →
+            (match b motive (λ (y : Nat) → Le (suc a1) y → Le (times 2 (pow2 a1)) (pow2 y))
+              | 0 => λ (bad : Empty) → matchEmpty bad motive (λ _ → Le (times 2 (pow2 a1)) 1)
+              | suc b1 =>
+                  λ (hab : Le a1 b1) →
+                    times-mono-r 2 (pow2 a1) (pow2 b1) (pow2-mono a1 b1 hab))
+
+def dHalf-mono : evidence Π (+ a : Nat) → Π (+ b : Nat) → Le a b → LeDyad (dHalf b) (dHalf a) :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (hab : Le a b) →
+    le-cast-l
+      (plus (times (pow2 a) 1) 0)
+      (pow2 a)
+      (plus (times (pow2 b) 1) 0)
+      (eq-trans Nat
+        (plus (times (pow2 a) 1) 0)
+        (times (pow2 a) 1)
+        (pow2 a)
+        (plus-right-zero (times (pow2 a) 1))
+        (times-one-r (pow2 a)))
+      (le-cast-r
+        (pow2 a)
+        (pow2 b)
+        (plus (times (pow2 b) 1) 0)
+        (sym Nat
+          (plus (times (pow2 b) 1) 0)
+          (pow2 b)
+          (eq-trans Nat
+            (plus (times (pow2 b) 1) 0)
+            (times (pow2 b) 1)
+            (pow2 b)
+            (plus-right-zero (times (pow2 b) 1))
+            (times-one-r (pow2 b))))
+        (pow2-mono a b hab))
+
+def stepClamp : evidence Π (+ c : Dyadic) → Π (+ a : Dyadic) → Π (+ r : Dyadic) → Dyadic :=
+  λ (+ c : Dyadic) → λ (+ a : Dyadic) → λ (+ r : Dyadic) →
+    match dCmp (dAbsDiff a c) r motive (λ _ → Dyadic)
+      | ordLt => a
+      | ordEq => a
+      | ordGt => c
+
+def stepClamp-le : evidence
+    Π (+ c : Dyadic) → Π (+ a : Dyadic) → Π (+ m : Nat) →
+    LeDyad (dAbsDiff c (stepClamp c a (dHalf m))) (dHalf m) :=
+  λ (+ c : Dyadic) → λ (+ a : Dyadic) → λ (+ m : Nat) →
+    (match dCmp (dAbsDiff a c) (dHalf m) motive (λ (o : CmpOrder) →
+        CmpDyadAt (dAbsDiff a c) (dHalf m) o →
+        LeDyad (dAbsDiff c (match o motive (λ _ → Dyadic) | ordLt => a | ordEq => a | ordGt => c)) (dHalf m))
+      | ordLt =>
+          λ (hlt : LtDyad (dAbsDiff a c) (dHalf m)) →
+            leDyad-eq-l (dAbsDiff c a) (dAbsDiff a c) (dHalf m)
+              (dAbsDiff-sym c a)
+              (ltDyad-to-le (dAbsDiff a c) (dHalf m) hlt)
+      | ordEq =>
+          λ (heq : EqDyad (dAbsDiff a c) (dHalf m)) →
+            leDyad-eq-l (dAbsDiff c a) (dAbsDiff a c) (dHalf m)
+              (dAbsDiff-sym c a)
+              (eqDyad-to-le (dAbsDiff a c) (dHalf m) heq)
+      | ordGt =>
+          λ (_ : LtDyad (dHalf m) (dAbsDiff a c)) →
+            dAbsDiff-self-le c m)
+      (dCmp-sound (dAbsDiff a c) (dHalf m))
+
+def stepClamp-id : evidence
+    Π (+ c : Dyadic) → Π (+ a : Dyadic) → Π (+ r : Dyadic) →
+    LeDyad (dAbsDiff a c) r →
+    {stepClamp c a r ≡ a : Dyadic} :=
+  λ (+ c : Dyadic) → λ (+ a : Dyadic) → λ (+ r : Dyadic) →
+  λ (hle : LeDyad (dAbsDiff a c) r) →
+    (match dCmp (dAbsDiff a c) r motive (λ (o : CmpOrder) →
+        CmpDyadAt (dAbsDiff a c) r o →
+        {(match o motive (λ _ → Dyadic) | ordLt => a | ordEq => a | ordGt => c) ≡ a : Dyadic})
+      | ordLt => λ (_ : LtDyad (dAbsDiff a c) r) → refl
+      | ordEq => λ (_ : EqDyad (dAbsDiff a c) r) → refl
+      | ordGt =>
+          λ (hgt : LtDyad r (dAbsDiff a c)) →
+            matchEmpty (leDyad-ltDyad-absurd (dAbsDiff a c) r hle hgt)
+              motive (λ _ → {c ≡ a : Dyadic}))
+      (dCmp-sound (dAbsDiff a c) r)
+
+def canonSeq : evidence
+    Π (+ sx : Π (+ n : Nat) → Dyadic) → Π (+ mx : Π (+ k : Nat) → Nat) →
+    Π (n : Nat) → Dyadic :=
+  λ (+ sx : Π (+ n : Nat) → Dyadic) → λ (+ mx : Π (+ k : Nat) → Nat) →
+  λ (n : Nat) →
+    match n motive (λ _ → Dyadic)
+      | 0 => sx (mx 3)
+      | suc n1 =>
+          stepClamp
+            (canonSeq sx mx n1)
+            (sx (mx (suc (suc (suc (suc n1))))))
+            (dHalf (suc (suc n1)))
+
+def canonReal : evidence Π (+ x : Real) → Real :=
+  λ (+ x : Real) →
+    match x motive (λ _ → Real)
+      | mk sx mx =>
+          mk (λ (+ n : Nat) → canonSeq sx mx n) (λ (+ k : Nat) → k)
+
+def canonSeq-tail : evidence
+    Π (s : Nat) →
+    Π (+ sx : Π (+ n : Nat) → Dyadic) → Π (+ mx : Π (+ k : Nat) → Nat) →
+    Π (+ base : Nat) →
+    LeDyad (dAbsDiff (canonSeq sx mx base) (canonSeq sx mx (plus base s))) (dHalf (suc base)) :=
+  λ (s : Nat) →
+    match s motive (λ (u : Nat) →
+      Π (+ sx : Π (+ n : Nat) → Dyadic) → Π (+ mx : Π (+ k : Nat) → Nat) →
+      Π (+ base : Nat) →
+      LeDyad (dAbsDiff (canonSeq sx mx base) (canonSeq sx mx (plus base u))) (dHalf (suc base)))
+      | 0 =>
+          λ (+ sx : Π (+ n : Nat) → Dyadic) → λ (+ mx : Π (+ k : Nat) → Nat) →
+          λ (+ base : Nat) →
+            rewrite (plus-right-zero base)
+              motive (λ w → LeDyad (dAbsDiff (canonSeq sx mx base) (canonSeq sx mx w)) (dHalf (suc base)))
+            in
+            dAbsDiff-self-le (canonSeq sx mx base) (suc base)
+      | suc s1 =>
+          λ (+ sx : Π (+ n : Nat) → Dyadic) → λ (+ mx : Π (+ k : Nat) → Nat) →
+          λ (+ base : Nat) →
+            rewrite (plus_suc base s1)
+              motive (λ w → LeDyad (dAbsDiff (canonSeq sx mx base) (canonSeq sx mx w)) (dHalf (suc base)))
+            in
+            leDyad-trans
+              (dAbsDiff (canonSeq sx mx base) (canonSeq sx mx (plus (suc base) s1)))
+              (dAdd (dAbsDiff (canonSeq sx mx base) (canonSeq sx mx (suc base)))
+                    (dAbsDiff (canonSeq sx mx (suc base)) (canonSeq sx mx (plus (suc base) s1))))
+              (dHalf (suc base))
+              (dAbsDiff-tri
+                (canonSeq sx mx base)
+                (canonSeq sx mx (suc base))
+                (canonSeq sx mx (plus (suc base) s1)))
+              (leDyad-eq-r
+                (dAdd (dAbsDiff (canonSeq sx mx base) (canonSeq sx mx (suc base)))
+                      (dAbsDiff (canonSeq sx mx (suc base)) (canonSeq sx mx (plus (suc base) s1))))
+                (dAdd (dHalf (suc (suc base))) (dHalf (suc (suc base))))
+                (dHalf (suc base))
+                (dHalf-split (suc base))
+                (dAdd-le-mono
+                  (dAbsDiff (canonSeq sx mx base) (canonSeq sx mx (suc base)))
+                  (dHalf (suc (suc base)))
+                  (dAbsDiff (canonSeq sx mx (suc base)) (canonSeq sx mx (plus (suc base) s1)))
+                  (dHalf (suc (suc base)))
+                  (stepClamp-le (canonSeq sx mx base) (sx (mx (suc (suc (suc (suc base)))))) (suc (suc base)))
+                  (canonSeq-tail s1 sx mx (suc base))))
+
+def canonReal-cauchy : evidence Π (+ x : Real) → Cauchy (canonReal x) :=
+  λ (+ x : Real) →
+    match x motive (λ (u : Real) → Cauchy (canonReal u))
+      | mk sx mx =>
+          λ (+ k : Nat) → λ (+ m : Nat) → λ (+ n : Nat) →
+          λ (hm : Le k m) → λ (hn : Le k n) →
+            leDyad-trans
+              (dAbsDiff (canonSeq sx mx m) (canonSeq sx mx n))
+              (dAdd (dAbsDiff (canonSeq sx mx m) (canonSeq sx mx k))
+                    (dAbsDiff (canonSeq sx mx k) (canonSeq sx mx n)))
+              (dHalf k)
+              (dAbsDiff-tri (canonSeq sx mx m) (canonSeq sx mx k) (canonSeq sx mx n))
+              (leDyad-eq-r
+                (dAdd (dAbsDiff (canonSeq sx mx m) (canonSeq sx mx k))
+                      (dAbsDiff (canonSeq sx mx k) (canonSeq sx mx n)))
+                (dAdd (dHalf (suc k)) (dHalf (suc k)))
+                (dHalf k)
+                (dHalf-split k)
+                (dAdd-le-mono
+                  (dAbsDiff (canonSeq sx mx m) (canonSeq sx mx k))
+                  (dHalf (suc k))
+                  (dAbsDiff (canonSeq sx mx k) (canonSeq sx mx n))
+                  (dHalf (suc k))
+                  (leDyad-eq-l
+                    (dAbsDiff (canonSeq sx mx m) (canonSeq sx mx k))
+                    (dAbsDiff (canonSeq sx mx k) (canonSeq sx mx m))
+                    (dHalf (suc k))
+                    (dAbsDiff-sym (canonSeq sx mx m) (canonSeq sx mx k))
+                    (rewrite (sym Nat (plus k (minus m k)) m
+                               (eq-trans Nat (plus k (minus m k)) (plus (minus m k) k) m
+                                 (plus-comm k (minus m k))
+                                 (minus-plus-cancel k m hm)))
+                      motive (λ w → LeDyad (dAbsDiff (canonSeq sx mx k) (canonSeq sx mx w)) (dHalf (suc k)))
+                     in
+                     canonSeq-tail (minus m k) sx mx k))
+                  (rewrite (sym Nat (plus k (minus n k)) n
+                             (eq-trans Nat (plus k (minus n k)) (plus (minus n k) k) n
+                               (plus-comm k (minus n k))
+                               (minus-plus-cancel k n hn)))
+                    motive (λ w → LeDyad (dAbsDiff (canonSeq sx mx k) (canonSeq sx mx w)) (dHalf (suc k)))
+                   in
+                   canonSeq-tail (minus n k) sx mx k)))
+
+def canonSeq-cauchy-eq : evidence
+    Π (+ sx : Π (+ n : Nat) → Dyadic) → Π (+ mx : Π (+ k : Nat) → Nat) →
+    Π (+ cx : Cauchy (mk sx mx)) →
+    Π (+ n : Nat) → {canonSeq sx mx n ≡ sx (mx (suc (suc (suc n)))) : Dyadic} :=
+  λ (+ sx : Π (+ n : Nat) → Dyadic) → λ (+ mx : Π (+ k : Nat) → Nat) →
+  λ (+ cx : Cauchy (mk sx mx)) →
+  λ (+ n : Nat) →
+    match n motive (λ (u : Nat) → {canonSeq sx mx u ≡ sx (mx (suc (suc (suc u)))) : Dyadic})
+      | 0 => refl
+      | suc n1 =>
+          rewrite (canonSeq-cauchy-eq sx mx cx n1)
+            motive (λ c → {stepClamp c (sx (mx (suc (suc (suc (suc n1)))))) (dHalf (suc (suc n1)))
+                           ≡ sx (mx (suc (suc (suc (suc n1))))) : Dyadic})
+          in
+          stepClamp-id
+            (sx (mx (suc (suc (suc n1)))))
+            (sx (mx (suc (suc (suc (suc n1))))))
+            (dHalf (suc (suc n1)))
+            (leDyad-trans
+              (dAbsDiff (sx (mx (suc (suc (suc (suc n1)))))) (sx (mx (suc (suc (suc n1))))))
+              (dAdd (dAbsDiff (sx (mx (suc (suc (suc (suc n1))))))
+                              (sx (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1))))))))
+                    (dAbsDiff (sx (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1)))))))
+                              (sx (mx (suc (suc (suc n1)))))))
+              (dHalf (suc (suc n1)))
+              (dAbsDiff-tri
+                (sx (mx (suc (suc (suc (suc n1))))))
+                (sx (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1)))))))
+                (sx (mx (suc (suc (suc n1))))))
+              (leDyad-eq-r
+                (dAdd (dAbsDiff (sx (mx (suc (suc (suc (suc n1))))))
+                                (sx (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1))))))))
+                      (dAbsDiff (sx (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1)))))))
+                                (sx (mx (suc (suc (suc n1)))))))
+                (dAdd (dHalf (suc (suc (suc n1)))) (dHalf (suc (suc (suc n1)))))
+                (dHalf (suc (suc n1)))
+                (dHalf-split (suc (suc n1)))
+                (dAdd-le-mono
+                  (dAbsDiff (sx (mx (suc (suc (suc (suc n1))))))
+                            (sx (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1))))))))
+                  (dHalf (suc (suc (suc n1))))
+                  (dAbsDiff (sx (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1)))))))
+                            (sx (mx (suc (suc (suc n1))))))
+                  (dHalf (suc (suc (suc n1))))
+                  (leDyad-trans
+                    (dAbsDiff (sx (mx (suc (suc (suc (suc n1))))))
+                              (sx (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1))))))))
+                    (dHalf (suc (suc (suc (suc n1)))))
+                    (dHalf (suc (suc (suc n1))))
+                    (cx (suc (suc (suc (suc n1))))
+                      (mx (suc (suc (suc (suc n1)))))
+                      (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1))))))
+                      (le-refl (mx (suc (suc (suc (suc n1))))))
+                      (le-max-right (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1)))))))
+                    (dHalf-mono (suc (suc (suc n1))) (suc (suc (suc (suc n1))))
+                      (le-step (suc (suc (suc n1))))))
+                  (cx (suc (suc (suc n1)))
+                    (max (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1))))))
+                    (mx (suc (suc (suc n1))))
+                    (le-max-left (mx (suc (suc (suc n1)))) (mx (suc (suc (suc (suc n1))))))
+                    (le-refl (mx (suc (suc (suc n1)))))))))
+
+def canonReal-id-eqReal : evidence Π (+ x : Real) → Π (+ cx : Cauchy x) → EqReal (canonReal x) x :=
+  λ (+ x : Real) →
+    match x motive (λ (u : Real) → Π (+ cx : Cauchy u) → EqReal (canonReal u) u)
+      | mk sx mx =>
+          λ (+ cx : Cauchy (mk sx mx)) →
+          λ (+ k : Nat) →
+            rewrite (canonSeq-cauchy-eq sx mx cx k)
+              motive (λ w → LeDyad (dAbsDiff w (sx (mx k))) (twoHalf k))
+            in
+            leDyad-trans
+              (dAbsDiff (sx (mx (suc (suc (suc k))))) (sx (mx k)))
+              (dAdd (dAbsDiff (sx (mx (suc (suc (suc k)))))
+                              (sx (max (mx (suc (suc (suc k)))) (mx k))))
+                    (dAbsDiff (sx (max (mx (suc (suc (suc k)))) (mx k)))
+                              (sx (mx k))))
+              (twoHalf k)
+              (dAbsDiff-tri
+                (sx (mx (suc (suc (suc k)))))
+                (sx (max (mx (suc (suc (suc k)))) (mx k)))
+                (sx (mx k)))
+              (leDyad-eq-r
+                (dAdd (dAbsDiff (sx (mx (suc (suc (suc k)))))
+                                (sx (max (mx (suc (suc (suc k)))) (mx k))))
+                      (dAbsDiff (sx (max (mx (suc (suc (suc k)))) (mx k)))
+                                (sx (mx k))))
+                (dAdd (dHalf k) (dHalf k))
+                (twoHalf k)
+                (twoHalf-from-halves k)
+                (dAdd-le-mono
+                  (dAbsDiff (sx (mx (suc (suc (suc k)))))
+                            (sx (max (mx (suc (suc (suc k)))) (mx k))))
+                  (dHalf k)
+                  (dAbsDiff (sx (max (mx (suc (suc (suc k)))) (mx k)))
+                            (sx (mx k)))
+                  (dHalf k)
+                  (leDyad-trans
+                    (dAbsDiff (sx (mx (suc (suc (suc k)))))
+                              (sx (max (mx (suc (suc (suc k)))) (mx k))))
+                    (dHalf (suc (suc (suc k))))
+                    (dHalf k)
+                    (cx (suc (suc (suc k)))
+                      (mx (suc (suc (suc k))))
+                      (max (mx (suc (suc (suc k)))) (mx k))
+                      (le-refl (mx (suc (suc (suc k)))))
+                      (le-max-left (mx (suc (suc (suc k)))) (mx k)))
+                    (dHalf-mono k (suc (suc (suc k)))
+                      (le-trans k (suc k) (suc (suc (suc k)))
+                        (le-step k)
+                        (le-trans (suc k) (suc (suc k)) (suc (suc (suc k)))
+                          (le-step (suc k))
+                          (le-step (suc (suc k)))))))
+                  (cx k
+                    (max (mx (suc (suc (suc k)))) (mx k))
+                    (mx k)
+                    (le-max-right (mx (suc (suc (suc k)))) (mx k))
+                    (le-refl (mx k)))))
+
+-- Total commutative ring setoid (Real, EqCauchy) agreeing with (Real, EqReal) on Cauchy reals.
+
+def EqCauchy : spec Π (x : Real) → Π (y : Real) → Type :=
+  λ (x : Real) → λ (y : Real) → EqReal (canonReal x) (canonReal y)
+
+def eqCauchy-refl : evidence Π (+ x : Real) → EqCauchy x x :=
+  λ (+ x : Real) → eqReal-refl (canonReal x)
+
+def eqCauchy-sym : evidence Π (+ x : Real) → Π (+ y : Real) → EqCauchy x y → EqCauchy y x :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (h : EqCauchy x y) →
+    eqReal-sym (canonReal x) (canonReal y) h
+
+def eqCauchy-trans : evidence Π (+ x : Real) → Π (+ y : Real) → Π (+ z : Real) →
+                              EqCauchy x y → EqCauchy y z → EqCauchy x z :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (+ z : Real) →
+  λ (xy : EqCauchy x y) → λ (yz : EqCauchy y z) →
+    eqReal-trans
+      (canonReal x) (canonReal y) (canonReal z)
+      (canonReal-cauchy x) (canonReal-cauchy y) (canonReal-cauchy z)
+      xy yz
+
+def eqReal-to-eqCauchy : evidence
+    Π (+ x : Real) → Π (+ y : Real) →
+    Π (+ cx : Cauchy x) → Π (+ cy : Cauchy y) → EqReal x y → EqCauchy x y :=
+  λ (+ x : Real) → λ (+ y : Real) →
+  λ (+ cx : Cauchy x) → λ (+ cy : Cauchy y) → λ (h : EqReal x y) →
+    eqReal-trans
+      (canonReal x) x (canonReal y)
+      (canonReal-cauchy x) cx (canonReal-cauchy y)
+      (canonReal-id-eqReal x cx)
+      (eqReal-trans
+        x y (canonReal y)
+        cx cy (canonReal-cauchy y)
+        h
+        (eqReal-sym (canonReal y) y (canonReal-id-eqReal y cy)))
+
+def eqCauchy-to-eqReal : evidence
+    Π (+ x : Real) → Π (+ y : Real) →
+    Π (+ cx : Cauchy x) → Π (+ cy : Cauchy y) → EqCauchy x y → EqReal x y :=
+  λ (+ x : Real) → λ (+ y : Real) →
+  λ (+ cx : Cauchy x) → λ (+ cy : Cauchy y) → λ (h : EqCauchy x y) →
+    eqReal-trans
+      x (canonReal x) y
+      cx (canonReal-cauchy x) cy
+      (eqReal-sym (canonReal x) x (canonReal-id-eqReal x cx))
+      (eqReal-trans
+        (canonReal x) (canonReal y) y
+        (canonReal-cauchy x) (canonReal-cauchy y) cy
+        h
+        (canonReal-id-eqReal y cy))
+
+def canonReal-idem : evidence Π (+ x : Real) → EqCauchy (canonReal x) x :=
+  λ (+ x : Real) → canonReal-id-eqReal (canonReal x) (canonReal-cauchy x)
+
+def canonNeg : evidence Π (+ x : Real) → Real :=
+  λ (+ x : Real) → neg (canonReal x)
+
+def canonAdd : evidence Π (+ x : Real) → Π (+ y : Real) → Real :=
+  λ (+ x : Real) → λ (+ y : Real) → add (canonReal x) (canonReal y)
+
+def canonMul : evidence Π (+ x : Real) → Π (+ y : Real) → Real :=
+  λ (+ x : Real) → λ (+ y : Real) → mul (canonReal x) (canonReal y)
+
+def canonNeg-cauchy : evidence Π (+ x : Real) → Cauchy (canonNeg x) :=
+  λ (+ x : Real) → neg-cauchy (canonReal x) (canonReal-cauchy x)
+
+def canonAdd-cauchy : evidence Π (+ x : Real) → Π (+ y : Real) → Cauchy (canonAdd x y) :=
+  λ (+ x : Real) → λ (+ y : Real) →
+    add-cauchy (canonReal x) (canonReal y) (canonReal-cauchy x) (canonReal-cauchy y)
+
+def canonMul-cauchy : evidence Π (+ x : Real) → Π (+ y : Real) → Cauchy (canonMul x y) :=
+  λ (+ x : Real) → λ (+ y : Real) →
+    mul-cauchy (canonReal x) (canonReal y) (canonReal-cauchy x) (canonReal-cauchy y)
+
+def canonNeg-agree : evidence Π (+ x : Real) → Π (+ cx : Cauchy x) → EqReal (canonNeg x) (neg x) :=
+  λ (+ x : Real) → λ (+ cx : Cauchy x) →
+    neg-eqReal (canonReal x) x (canonReal-id-eqReal x cx)
+
+def canonAdd-agree : evidence Π (+ x : Real) → Π (+ y : Real) →
+                              Π (+ cx : Cauchy x) → Π (+ cy : Cauchy y) → EqReal (canonAdd x y) (add x y) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (+ cx : Cauchy x) → λ (+ cy : Cauchy y) →
+    eqReal-trans
+      (add (canonReal x) (canonReal y))
+      (add x (canonReal y))
+      (add x y)
+      (canonAdd-cauchy x y)
+      (add-cauchy x (canonReal y) cx (canonReal-cauchy y))
+      (add-cauchy x y cx cy)
+      (add-eqReal-l (canonReal x) x (canonReal y) (canonReal-cauchy x) cx (canonReal-cauchy y)
+        (canonReal-id-eqReal x cx))
+      (add-eqReal-r x (canonReal y) y cx (canonReal-cauchy y) cy
+        (canonReal-id-eqReal y cy))
+
+def canonMul-agree : evidence Π (+ x : Real) → Π (+ y : Real) →
+                              Π (+ cx : Cauchy x) → Π (+ cy : Cauchy y) → EqReal (canonMul x y) (mul x y) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (+ cx : Cauchy x) → λ (+ cy : Cauchy y) →
+    eqReal-trans
+      (mul (canonReal x) (canonReal y))
+      (mul x (canonReal y))
+      (mul x y)
+      (canonMul-cauchy x y)
+      (mul-cauchy x (canonReal y) cx (canonReal-cauchy y))
+      (mul-cauchy x y cx cy)
+      (mul-eqReal-l (canonReal x) x (canonReal y) (canonReal-cauchy x) cx (canonReal-cauchy y)
+        (canonReal-id-eqReal x cx))
+      (mul-eqReal-r x (canonReal y) y cx (canonReal-cauchy y) cy
+        (canonReal-id-eqReal y cy))
+
+def canonNeg-cong : evidence Π (+ x : Real) → Π (+ y : Real) →
+                             EqCauchy x y → EqCauchy (canonNeg x) (canonNeg y) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (h : EqCauchy x y) →
+    eqReal-to-eqCauchy (canonNeg x) (canonNeg y)
+      (canonNeg-cauchy x) (canonNeg-cauchy y)
+      (neg-eqReal (canonReal x) (canonReal y) h)
+
+def canonAdd-cong-l : evidence Π (+ x1 : Real) → Π (+ x2 : Real) → Π (+ y : Real) →
+                               EqCauchy x1 x2 → EqCauchy (canonAdd x1 y) (canonAdd x2 y) :=
+  λ (+ x1 : Real) → λ (+ x2 : Real) → λ (+ y : Real) → λ (hx : EqCauchy x1 x2) →
+    eqReal-to-eqCauchy (canonAdd x1 y) (canonAdd x2 y)
+      (canonAdd-cauchy x1 y) (canonAdd-cauchy x2 y)
+      (add-eqReal-l (canonReal x1) (canonReal x2) (canonReal y)
+        (canonReal-cauchy x1) (canonReal-cauchy x2) (canonReal-cauchy y) hx)
+
+def canonAdd-cong-r : evidence Π (+ x : Real) → Π (+ y1 : Real) → Π (+ y2 : Real) →
+                               EqCauchy y1 y2 → EqCauchy (canonAdd x y1) (canonAdd x y2) :=
+  λ (+ x : Real) → λ (+ y1 : Real) → λ (+ y2 : Real) → λ (hy : EqCauchy y1 y2) →
+    eqReal-to-eqCauchy (canonAdd x y1) (canonAdd x y2)
+      (canonAdd-cauchy x y1) (canonAdd-cauchy x y2)
+      (add-eqReal-r (canonReal x) (canonReal y1) (canonReal y2)
+        (canonReal-cauchy x) (canonReal-cauchy y1) (canonReal-cauchy y2) hy)
+
+def canonMul-cong-l : evidence Π (+ x1 : Real) → Π (+ x2 : Real) → Π (+ y : Real) →
+                               EqCauchy x1 x2 → EqCauchy (canonMul x1 y) (canonMul x2 y) :=
+  λ (+ x1 : Real) → λ (+ x2 : Real) → λ (+ y : Real) → λ (hx : EqCauchy x1 x2) →
+    eqReal-to-eqCauchy (canonMul x1 y) (canonMul x2 y)
+      (canonMul-cauchy x1 y) (canonMul-cauchy x2 y)
+      (mul-eqReal-l (canonReal x1) (canonReal x2) (canonReal y)
+        (canonReal-cauchy x1) (canonReal-cauchy x2) (canonReal-cauchy y) hx)
+
+def canonMul-cong-r : evidence Π (+ x : Real) → Π (+ y1 : Real) → Π (+ y2 : Real) →
+                               EqCauchy y1 y2 → EqCauchy (canonMul x y1) (canonMul x y2) :=
+  λ (+ x : Real) → λ (+ y1 : Real) → λ (+ y2 : Real) → λ (hy : EqCauchy y1 y2) →
+    eqReal-to-eqCauchy (canonMul x y1) (canonMul x y2)
+      (canonMul-cauchy x y1) (canonMul-cauchy x y2)
+      (mul-eqReal-r (canonReal x) (canonReal y1) (canonReal y2)
+        (canonReal-cauchy x) (canonReal-cauchy y1) (canonReal-cauchy y2) hy)
+
+def canonAdd-assoc : evidence Π (+ x : Real) → Π (+ y : Real) → Π (+ z : Real) →
+                              EqCauchy (canonAdd (canonAdd x y) z) (canonAdd x (canonAdd y z)) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (+ z : Real) →
+    eqCauchy-trans
+      (canonAdd (canonAdd x y) z)
+      (add (add (canonReal x) (canonReal y)) (canonReal z))
+      (canonAdd x (canonAdd y z))
+      (eqReal-to-eqCauchy
+        (add (canonReal (canonAdd x y)) (canonReal z))
+        (add (canonAdd x y) (canonReal z))
+        (canonAdd-cauchy (canonAdd x y) z)
+        (add-cauchy (canonAdd x y) (canonReal z) (canonAdd-cauchy x y) (canonReal-cauchy z))
+        (add-eqReal-l (canonReal (canonAdd x y)) (canonAdd x y) (canonReal z)
+          (canonReal-cauchy (canonAdd x y)) (canonAdd-cauchy x y) (canonReal-cauchy z)
+          (canonReal-id-eqReal (canonAdd x y) (canonAdd-cauchy x y))))
+      (eqCauchy-trans
+        (add (add (canonReal x) (canonReal y)) (canonReal z))
+        (add (canonReal x) (add (canonReal y) (canonReal z)))
+        (canonAdd x (canonAdd y z))
+        (eqReal-to-eqCauchy
+          (add (add (canonReal x) (canonReal y)) (canonReal z))
+          (add (canonReal x) (add (canonReal y) (canonReal z)))
+          (add-cauchy (canonAdd x y) (canonReal z) (canonAdd-cauchy x y) (canonReal-cauchy z))
+          (add-cauchy (canonReal x) (canonAdd y z) (canonReal-cauchy x) (canonAdd-cauchy y z))
+          (add-assoc-eqReal (canonReal x) (canonReal y) (canonReal z)
+            (canonReal-cauchy x) (canonReal-cauchy y) (canonReal-cauchy z)))
+        (eqReal-to-eqCauchy
+          (add (canonReal x) (canonAdd y z))
+          (add (canonReal x) (canonReal (canonAdd y z)))
+          (add-cauchy (canonReal x) (canonAdd y z) (canonReal-cauchy x) (canonAdd-cauchy y z))
+          (canonAdd-cauchy x (canonAdd y z))
+          (add-eqReal-r (canonReal x) (canonAdd y z) (canonReal (canonAdd y z))
+            (canonReal-cauchy x) (canonAdd-cauchy y z) (canonReal-cauchy (canonAdd y z))
+            (eqReal-sym (canonReal (canonAdd y z)) (canonAdd y z)
+              (canonReal-id-eqReal (canonAdd y z) (canonAdd-cauchy y z))))))
+
+def canonAdd-comm : evidence Π (+ x : Real) → Π (+ y : Real) →
+                             EqCauchy (canonAdd x y) (canonAdd y x) :=
+  λ (+ x : Real) → λ (+ y : Real) →
+    eqReal-to-eqCauchy (canonAdd x y) (canonAdd y x)
+      (canonAdd-cauchy x y) (canonAdd-cauchy y x)
+      (add-comm-eqReal (canonReal x) (canonReal y))
+
+def canonAdd-zero-l : evidence Π (+ x : Real) → EqCauchy (canonAdd zeroR x) x :=
+  λ (+ x : Real) →
+    eqCauchy-trans
+      (canonAdd zeroR x)
+      (add zeroR (canonReal x))
+      x
+      (eqReal-to-eqCauchy
+        (add (canonReal zeroR) (canonReal x))
+        (add zeroR (canonReal x))
+        (canonAdd-cauchy zeroR x)
+        (add-cauchy zeroR (canonReal x) (ofDyadic-cauchy dZero) (canonReal-cauchy x))
+        (add-eqReal-l (canonReal zeroR) zeroR (canonReal x)
+          (canonReal-cauchy zeroR) (ofDyadic-cauchy dZero) (canonReal-cauchy x)
+          (canonReal-id-eqReal zeroR (ofDyadic-cauchy dZero))))
+      (eqCauchy-trans
+        (add zeroR (canonReal x))
+        (canonReal x)
+        x
+        (eqReal-to-eqCauchy
+          (add zeroR (canonReal x))
+          (canonReal x)
+          (add-cauchy zeroR (canonReal x) (ofDyadic-cauchy dZero) (canonReal-cauchy x))
+          (canonReal-cauchy x)
+          (add-zero-l-eqReal (canonReal x) (canonReal-cauchy x)))
+        (canonReal-idem x))
+
+def canonAdd-neg-l : evidence Π (+ x : Real) → EqCauchy (canonAdd (canonNeg x) x) zeroR :=
+  λ (+ x : Real) →
+    eqCauchy-trans
+      (canonAdd (canonNeg x) x)
+      (add (neg (canonReal x)) (canonReal x))
+      zeroR
+      (eqReal-to-eqCauchy
+        (add (canonReal (canonNeg x)) (canonReal x))
+        (add (canonNeg x) (canonReal x))
+        (canonAdd-cauchy (canonNeg x) x)
+        (add-cauchy (canonNeg x) (canonReal x) (canonNeg-cauchy x) (canonReal-cauchy x))
+        (add-eqReal-l (canonReal (canonNeg x)) (canonNeg x) (canonReal x)
+          (canonReal-cauchy (canonNeg x)) (canonNeg-cauchy x) (canonReal-cauchy x)
+          (canonReal-id-eqReal (canonNeg x) (canonNeg-cauchy x))))
+      (eqReal-to-eqCauchy
+        (add (neg (canonReal x)) (canonReal x))
+        zeroR
+        (add-cauchy (canonNeg x) (canonReal x) (canonNeg-cauchy x) (canonReal-cauchy x))
+        (ofDyadic-cauchy dZero)
+        (add-neg-l-eqReal (canonReal x) (canonReal-cauchy x)))
+
+def canonMul-assoc : evidence Π (+ x : Real) → Π (+ y : Real) → Π (+ z : Real) →
+                              EqCauchy (canonMul (canonMul x y) z) (canonMul x (canonMul y z)) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (+ z : Real) →
+    eqCauchy-trans
+      (canonMul (canonMul x y) z)
+      (mul (mul (canonReal x) (canonReal y)) (canonReal z))
+      (canonMul x (canonMul y z))
+      (eqReal-to-eqCauchy
+        (mul (canonReal (canonMul x y)) (canonReal z))
+        (mul (canonMul x y) (canonReal z))
+        (canonMul-cauchy (canonMul x y) z)
+        (mul-cauchy (canonMul x y) (canonReal z) (canonMul-cauchy x y) (canonReal-cauchy z))
+        (mul-eqReal-l (canonReal (canonMul x y)) (canonMul x y) (canonReal z)
+          (canonReal-cauchy (canonMul x y)) (canonMul-cauchy x y) (canonReal-cauchy z)
+          (canonReal-id-eqReal (canonMul x y) (canonMul-cauchy x y))))
+      (eqCauchy-trans
+        (mul (mul (canonReal x) (canonReal y)) (canonReal z))
+        (mul (canonReal x) (mul (canonReal y) (canonReal z)))
+        (canonMul x (canonMul y z))
+        (eqReal-to-eqCauchy
+          (mul (mul (canonReal x) (canonReal y)) (canonReal z))
+          (mul (canonReal x) (mul (canonReal y) (canonReal z)))
+          (mul-cauchy (canonMul x y) (canonReal z) (canonMul-cauchy x y) (canonReal-cauchy z))
+          (mul-cauchy (canonReal x) (canonMul y z) (canonReal-cauchy x) (canonMul-cauchy y z))
+          (mul-assoc-eqReal (canonReal x) (canonReal y) (canonReal z)
+            (canonReal-cauchy x) (canonReal-cauchy y) (canonReal-cauchy z)))
+        (eqReal-to-eqCauchy
+          (mul (canonReal x) (canonMul y z))
+          (mul (canonReal x) (canonReal (canonMul y z)))
+          (mul-cauchy (canonReal x) (canonMul y z) (canonReal-cauchy x) (canonMul-cauchy y z))
+          (canonMul-cauchy x (canonMul y z))
+          (mul-eqReal-r (canonReal x) (canonMul y z) (canonReal (canonMul y z))
+            (canonReal-cauchy x) (canonMul-cauchy y z) (canonReal-cauchy (canonMul y z))
+            (eqReal-sym (canonReal (canonMul y z)) (canonMul y z)
+              (canonReal-id-eqReal (canonMul y z) (canonMul-cauchy y z))))))
+
+def canonMul-comm : evidence Π (+ x : Real) → Π (+ y : Real) →
+                             EqCauchy (canonMul x y) (canonMul y x) :=
+  λ (+ x : Real) → λ (+ y : Real) →
+    eqReal-to-eqCauchy (canonMul x y) (canonMul y x)
+      (canonMul-cauchy x y) (canonMul-cauchy y x)
+      (mul-comm-eqReal (canonReal x) (canonReal y) (canonReal-cauchy x) (canonReal-cauchy y))
+
+def canonMul-one-l : evidence Π (+ x : Real) → EqCauchy (canonMul oneR x) x :=
+  λ (+ x : Real) →
+    eqCauchy-trans
+      (canonMul oneR x)
+      (mul oneR (canonReal x))
+      x
+      (eqReal-to-eqCauchy
+        (mul (canonReal oneR) (canonReal x))
+        (mul oneR (canonReal x))
+        (canonMul-cauchy oneR x)
+        (mul-cauchy oneR (canonReal x) (ofDyadic-cauchy dOne) (canonReal-cauchy x))
+        (mul-eqReal-l (canonReal oneR) oneR (canonReal x)
+          (canonReal-cauchy oneR) (ofDyadic-cauchy dOne) (canonReal-cauchy x)
+          (canonReal-id-eqReal oneR (ofDyadic-cauchy dOne))))
+      (eqCauchy-trans
+        (mul oneR (canonReal x))
+        (canonReal x)
+        x
+        (eqReal-to-eqCauchy
+          (mul oneR (canonReal x))
+          (canonReal x)
+          (mul-cauchy oneR (canonReal x) (ofDyadic-cauchy dOne) (canonReal-cauchy x))
+          (canonReal-cauchy x)
+          (mul-one-l-eqReal (canonReal x) (canonReal-cauchy x)))
+        (canonReal-idem x))
+
+def canonMul-dist-l : evidence Π (+ x : Real) → Π (+ y : Real) → Π (+ z : Real) →
+                               EqCauchy (canonMul x (canonAdd y z))
+                                        (canonAdd (canonMul x y) (canonMul x z)) :=
+  λ (+ x : Real) → λ (+ y : Real) → λ (+ z : Real) →
+    eqCauchy-trans
+      (canonMul x (canonAdd y z))
+      (mul (canonReal x) (add (canonReal y) (canonReal z)))
+      (canonAdd (canonMul x y) (canonMul x z))
+      (eqReal-to-eqCauchy
+        (mul (canonReal x) (canonReal (canonAdd y z)))
+        (mul (canonReal x) (canonAdd y z))
+        (canonMul-cauchy x (canonAdd y z))
+        (mul-cauchy (canonReal x) (canonAdd y z) (canonReal-cauchy x) (canonAdd-cauchy y z))
+        (mul-eqReal-r (canonReal x) (canonReal (canonAdd y z)) (canonAdd y z)
+          (canonReal-cauchy x) (canonReal-cauchy (canonAdd y z)) (canonAdd-cauchy y z)
+          (canonReal-id-eqReal (canonAdd y z) (canonAdd-cauchy y z))))
+      (eqCauchy-trans
+        (mul (canonReal x) (add (canonReal y) (canonReal z)))
+        (add (mul (canonReal x) (canonReal y)) (mul (canonReal x) (canonReal z)))
+        (canonAdd (canonMul x y) (canonMul x z))
+        (eqReal-to-eqCauchy
+          (mul (canonReal x) (add (canonReal y) (canonReal z)))
+          (add (mul (canonReal x) (canonReal y)) (mul (canonReal x) (canonReal z)))
+          (mul-cauchy (canonReal x) (canonAdd y z) (canonReal-cauchy x) (canonAdd-cauchy y z))
+          (add-cauchy (canonMul x y) (canonMul x z) (canonMul-cauchy x y) (canonMul-cauchy x z))
+          (mul-dist-l-eqReal (canonReal x) (canonReal y) (canonReal z)
+            (canonReal-cauchy x) (canonReal-cauchy y) (canonReal-cauchy z)))
+        (eqCauchy-trans
+          (add (canonMul x y) (canonMul x z))
+          (add (canonReal (canonMul x y)) (canonMul x z))
+          (canonAdd (canonMul x y) (canonMul x z))
+          (eqReal-to-eqCauchy
+            (add (canonMul x y) (canonMul x z))
+            (add (canonReal (canonMul x y)) (canonMul x z))
+            (add-cauchy (canonMul x y) (canonMul x z) (canonMul-cauchy x y) (canonMul-cauchy x z))
+            (add-cauchy (canonReal (canonMul x y)) (canonMul x z)
+              (canonReal-cauchy (canonMul x y)) (canonMul-cauchy x z))
+            (add-eqReal-l (canonMul x y) (canonReal (canonMul x y)) (canonMul x z)
+              (canonMul-cauchy x y) (canonReal-cauchy (canonMul x y)) (canonMul-cauchy x z)
+              (eqReal-sym (canonReal (canonMul x y)) (canonMul x y)
+                (canonReal-id-eqReal (canonMul x y) (canonMul-cauchy x y)))))
+          (eqReal-to-eqCauchy
+            (add (canonReal (canonMul x y)) (canonMul x z))
+            (add (canonReal (canonMul x y)) (canonReal (canonMul x z)))
+            (add-cauchy (canonReal (canonMul x y)) (canonMul x z)
+              (canonReal-cauchy (canonMul x y)) (canonMul-cauchy x z))
+            (canonAdd-cauchy (canonMul x y) (canonMul x z))
+            (add-eqReal-r (canonReal (canonMul x y)) (canonMul x z) (canonReal (canonMul x z))
+              (canonReal-cauchy (canonMul x y)) (canonMul-cauchy x z) (canonReal-cauchy (canonMul x z))
+              (eqReal-sym (canonReal (canonMul x z)) (canonMul x z)
+                (canonReal-id-eqReal (canonMul x z) (canonMul-cauchy x z)))))))
 
