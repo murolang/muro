@@ -71,6 +71,7 @@ defmodule Muro.Run do
          emitted_book <- book |> Prelude.for_emit() |> Grade.erase_book(),
          scoped_book <- scope_book(emitted_book, name),
          :ok <- check_f32(scoped_book, name),
+         :ok <- check_buf(scoped_book),
          env <- build_type_env(book),
          {:ok, plan} <- prepare_call(decl, name, args, env, decimal) do
       run_and_format(scoped_book, name, plan, env, decimal)
@@ -236,6 +237,10 @@ defmodule Muro.Run do
             {:error, Emit.F32Refuse.line(:elixir, note)}
         end
     end
+  end
+
+  defp check_buf(scoped_book) do
+    Emit.BufRefuse.prepare(scoped_book, :elixir)
   end
 
   # -- type environment & unfolding -------------------------------------------

@@ -553,6 +553,9 @@ defmodule Muro.Emit.Core.Scope do
   defp head_to_lay({:tensor, _, _}, _env, _all_specs, _data_index, _out_of_scope_data),
     do: {:other, "tensor"}
 
+  defp head_to_lay({:bufty, _}, _env, _all_specs, _data_index, _out_of_scope_data),
+    do: {:other, "Buf"}
+
   defp head_to_lay({:prod, a, b}, env, all_specs, data_index, out_of_scope_data) do
     la = type_to_lay(a, env, all_specs, data_index, out_of_scope_data)
     lb = type_to_lay(b, env, all_specs, data_index, out_of_scope_data)
@@ -1214,6 +1217,11 @@ defmodule Muro.Emit.Core.Scope do
       {:tensor, _, _} ->
         "tensor"
 
+      other
+      when is_tuple(other) and
+             elem(other, 0) in [:bufty, :withbuf, :buflen, :bufget, :bufset, :bufswap] ->
+        "Buf"
+
       {:addt, _, _} ->
         "tensor"
 
@@ -1422,6 +1430,11 @@ defmodule Muro.Emit.Core.Scope do
 
       other
       when is_tuple(other) and
+             elem(other, 0) in [:withbuf, :buflen, :bufget, :bufset, :bufswap] ->
+        "Buf"
+
+      other
+      when is_tuple(other) and
              elem(other, 0) in [
                :byt,
                :bcat,
@@ -1448,6 +1461,7 @@ defmodule Muro.Emit.Core.Scope do
   defp ir_lay_scope_reason(:string, _out), do: "String"
   defp ir_lay_scope_reason(:slice, _out), do: "bytes or slice"
   defp ir_lay_scope_reason(:f32, _out), do: "F32"
+  defp ir_lay_scope_reason({:buf, _}, _out), do: "Buf"
   defp ir_lay_scope_reason({:stream, _}, _out), do: "stream"
   defp ir_lay_scope_reason({:fn, _, _}, _out), do: "closure"
 

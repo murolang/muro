@@ -14,8 +14,8 @@ defmodule Muro.Emit.Core do
   """
 
   alias Muro.{Fail, IR, Word}
+  alias Muro.Emit.{BufRefuse, F32Refuse}
   alias Muro.Emit.Core.Scope
-  alias Muro.Emit.F32Refuse
 
   @word_bits %{u8: 8, u32: 32, u64: 64, i64: 64}
 
@@ -67,6 +67,7 @@ defmodule Muro.Emit.Core do
     emit_book = analysis.emit_book
 
     with :ok <- check_module_name(mod_opt),
+         :ok <- BufRefuse.prepare(emit_book, :core),
          :ok <- Fail.refuse_emit(emit_book),
          {:ok, kept_book, f32_notes} <- F32Refuse.prepare(emit_book, :elixir),
          {:ok, closure_funs, closure_steps} <- elaborate_closure_fallbacks(kept_book, analysis) do
