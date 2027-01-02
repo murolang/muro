@@ -191,6 +191,18 @@ def deps do
 end
 ```
 
+## Cross-backend hello world demo (tested, not certified)
+
+[`examples/cross_backend_hello.muro`](examples/cross_backend_hello.muro) defines a small counter and phase machine whose `stepVec` run compiles through Muro's existing Elixir, C, Rust, and WGSL (GPU via `wgpu`) emitters. The BEAM controller in [`scripts/cross_backend_hello.exs`](scripts/cross_backend_hello.exs) runs an end-to-end tour (`BEAM -> C -> Rust -> GPU (WGSL) -> BEAM`, falling back to `BEAM -> C -> Rust -> BEAM` when no GPU adapter is present or `--no-gpu` is passed, and failing with nonzero status when `--gpu` is passed without an adapter), checks first-order wire encode/decode round-trips at every hop, cross-checks external hop display text against emitted `helloWord`/`phaseName`, and compares every step against `Muro.IR.Eval` on the same book:
+
+```
+mix run scripts/cross_backend_hello.exs
+mix run scripts/cross_backend_hello.exs --gpu
+mix run scripts/cross_backend_hello.exs --no-gpu
+```
+
+This demo is **tested, not certified**. No proof, certificate, or compiler validation is claimed for the cross-backend crossings. Certified split runs through implementation towers are tracked in [#679](https://github.com/murolang/muro/issues/679) after #673. See [Examples](manual/examples.md#cross_backend_hellomuro).
+
 ## Built with muro
 
 - **[muro-http](https://github.com/murolang/muro-http).** HTTP/1.1 core (classifier, connection, response bytes) as muro books, served from C. Hello-world in [`bench/perf3-2026-11-23.md`](https://github.com/murolang/muro-http/blob/main/bench/perf3-2026-11-23.md): 4 workers, keep-alive GET, 128 connections, 6-byte `hello`, median of three 5-second runs, 0 errors: 236,145 req/s, nginx 1.30.7 at 221,140, h2o 2.3.0-DEV at 243,011. About 7% ahead of nginx and about 3% behind h2o. CI runs ASan/UBSan and a libFuzzer smoke test.
