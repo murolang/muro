@@ -2,7 +2,7 @@
 title: Reals
 slug: reals
 order: 16
-summary: Computable Cauchy Real in run and walled QDyad/QReal set-quotients (std:real-comp.muro), classical CReal with completeness and an erased bridge (std:real-class.muro), hybrid example examples/real_hybrid.muro, and evidence Cauchy projections and interval enclosures (examples/real_proj.muro, examples/exact_reals.muro, examples/ramanujan.muro).
+summary: Computable Cauchy Real in run, formally proved multiplication Cauchy modulus and commutative-ring setoids, and walled QDyad/QReal set-quotients (std:real-comp.muro), Clifford algebras over computable Cauchy reals (std:clifford-reals.muro, examples/clifford_reals.muro), classical CReal with completeness and an erased bridge (std:real-class.muro), hybrid example examples/real_hybrid.muro, and evidence Cauchy projections and interval enclosures (examples/real_proj.muro, examples/exact_reals.muro, examples/ramanujan.muro).
 ---
 
 # Reals
@@ -36,7 +36,7 @@ data Real : Type where
   mk : Π (+ seq : Π (+ n : Nat) → Dyadic) → Π (+ mod : Π (+ k : Nat) → Nat) → Real
 ```
 
-`mkInt pos neg` denotes `pos - neg`, and `dyadic num exp` denotes `num / 2^exp`. Arithmetic on `Int` (`iZero`, `iOne`, `intOfNat`, `intNegOfNat`, `iNorm`, `iNeg`, `iAdd`, `iSub`, `iMul`, `iScale`, `iAbs`) and `Dyadic` (`pow2`, `dyadPos`, `dyadNeg`, `dZero`, `dOne`, `dHalf`, `twoHalf`, `dNeg`, `dAbs`, `dAdd`, `dSub`, `dMul`, `dAbsDiff`) is first-order `run` code. `EqDyad`, `LeDyad`, and `LtDyad` are `spec` relations with constructive equivalence, ring, triangle-inequality (`dAbsDiff-tri`, `dAbsDiff-add`), and discrete Archimedean squeeze (`leDyad-from-slack`) proofs. `QDyad := Quot Dyadic EqDyad` is the walled set-quotient of dyadics, equipped with `qdNeg`, `qdAdd`, `qdMul`, and zero-axiom `PathP` commutative-ring theorems (`qdNeg-invol`, `qdAdd-comm`, `qdAdd-assoc`, `qdAdd-zero-l`, `qdAdd-neg-l`, `qdMul-comm`, `qdMul-one-l`).
+`mkInt pos neg` denotes `pos - neg`, and `dyadic num exp` denotes `num / 2^exp`. Arithmetic on `Int` (`iZero`, `iOne`, `intOfNat`, `intNegOfNat`, `iNorm`, `iNeg`, `iAdd`, `iSub`, `iMul`, `iScale`, `iAbs`) and `Dyadic` (`pow2`, `dyadPos`, `dyadNeg`, `dZero`, `dOne`, `dHalf`, `twoHalf`, `dNeg`, `dAbs`, `dAdd`, `dSub`, `dMul`, `dAbsDiff`) is first-order `run` code. `EqDyad`, `LeDyad`, and `LtDyad` are `spec` relations with constructive equivalence, ring, triangle-inequality (`dAbsDiff-tri`, `dAbsDiff-add`), and discrete Archimedean squeeze (`leDyad-from-slack`) proofs. `QDyad := Quot Dyadic EqDyad` is the walled set-quotient of dyadics, equipped with `qdNeg`, `qdAdd`, `qdMul`, and zero-axiom `PathP` commutative-ring theorems (`qdNeg-invol`, `qdAdd-comm`, `qdAdd-assoc`, `qdAdd-zero-l`, `qdAdd-neg-l`, `qdMul-comm`, `qdMul-assoc`, `qdMul-one-l`, `qdMul-dist-l`, `qdMul-dist-r`).
 
 On `Real`, `seq n` is the dyadic approximation at index `n`, and `mod k` is an index from which any two approximations differ by at most `2^{-k}` (`Cauchy x`). Constant injection (`ofDyadic`, `zeroR`, `oneR`), canonical shift (`regReal`), negation, addition, subtraction, doubling, and multiplication are total `run` definitions taking reusable `Real` arguments:
 
@@ -49,7 +49,7 @@ def sub : run Π (+ x : Real) → Π (+ y : Real) → Real
 def doubleReal : run Π (+ x : Real) → Real
 ```
 
-`mul` stores a modulus built from `boundExp`, a strict power-of-two upper-bound exponent above `floor(|seq (mod 0)|) + 1` for each factor (so `2^B ≥ floor(|seq (mod 0)|) + 2`). That is the usual product estimate. `mul-cauchy` is not proved. `ofDyadic-cauchy`, `neg-cauchy`, `add-cauchy`, and `sub-cauchy` are. Comparison takes a positive dyadic precision `eps` rather than deciding equality:
+`mul` stores a modulus built from `boundExp`, a strict power-of-two upper-bound exponent above `floor(|seq (mod 0)|) + 1` for each factor (so `2^B ≥ floor(|seq (mod 0)|) + 2`). That is the usual product estimate, and `mul-cauchy` is formally proved via `dyadCeilExp-bound` alongside `ofDyadic-cauchy`, `neg-cauchy`, `add-cauchy`, `sub-cauchy`, all Cauchy real commutative-ring laws under `EqReal`, canonical Cauchy regularization `canonReal` in `evidence` (`canonReal-cauchy`, `canonReal-id-eqReal`), and the total commutative-ring setoid `(Real, EqCauchy)` agreeing with `(Real, EqReal)` and `(neg, add, mul)` on all `Cauchy` reals. Comparison takes a positive dyadic precision `eps` rather than deciding equality:
 
 ```
 data Near : Type where
@@ -67,7 +67,7 @@ def EqReal : spec Π (x : Real) → Π (y : Real) → Type
 def sqrt : run Π (x : Real) → Π (- nn : Nonneg x) → Real
 ```
 
-`QReal := Quot Real EqReal` is the walled set-quotient of computable reals. `qrOfDyadic`, `qrFromQDyad`, `qrNeg`, and `qrAdd` (lifted via `regAdd` and `quotMap2`) come with zero-axiom cubical path theorems `qrReg-eq`, `qrNeg-invol`, `qrAdd-comm`, `qrAdd-neg-l`, `qrAdd-agree` (`{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` on Cauchy reals), and `qrAdd-cong-cls`. Because `Real` stores closures, Elixir, Python, JavaScript, Lean, and Haskell emit it; first-order backends (`c`, `rust`, `zig`, `go`, `v`, `asm`) refuse higher-order runs ([Library](library.md)).
+`QReal := Quot Real EqReal` is the walled set-quotient of computable reals. `qrOfDyadic`, `qrFromQDyad`, `qrNeg`, and `qrAdd` (lifted via `regAdd` and `quotMap2`) come with zero-axiom cubical path theorems `qrReg-eq`, `qrNeg-invol`, `qrAdd-comm`, `qrAdd-neg-l`, `qrAdd-agree` (`{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` on Cauchy reals), and `qrAdd-cong-cls`. `std:clifford-reals.muro` and `examples/clifford_reals.muro` instantiate the commutative-ring Clifford algebra `std:clifford.muro` on `(Dyadic, EqDyad)`, `QDyad`, `(Real, EqCauchy)`, and `RealQ := RQ Real EqCauchy` (with homomorphic bridge `realQToQReal : RealQ → QReal`), pairing `RealMV` `run` multivector operations across Euclidean `Cl(3,0)` and general diagonal signatures such as Minkowski `Cl(2,1)` with formally proved universal-property, equivalence, quotient-tower `run` agreement, and sanity theorems ([Library](library.md#clifford-realsmuro)). Because `Real` stores closures, Elixir, Python, JavaScript, Lean, and Haskell emit it; first-order backends (`c`, `rust`, `zig`, `go`, `v`, `asm`) refuse higher-order runs ([Library](library.md)).
 
 ## Classical layer
 
@@ -185,6 +185,6 @@ A positive precision encloses `sqrtE n d` by `sqrtAt`. `sqrtScale p n d` is the 
 
 ## Scope
 
-`std:real-class.muro` (classical `CReal`, ordered-field and `lub` axioms, `csqrt2_irrational`, `irrational_power`, and the erased `embed` bridge), `std:real-comp.muro` (`Int`, `Dyadic`, `QDyad`, computable `Real`, `compare`, `EqReal`, `sqrt`, and `QReal` with zero axioms), `examples/real_hybrid.muro` (combining computable `Real` runs and erased `QReal` paths with erased classical agreement and existence theorems), and `agda/Muro/RealBridge.agda` (`--safe --without-K`) leave the kernel `Tm`, the mode wall, and the existing `F32` projection and rational enclosure books unchanged.
+`std:real-class.muro` (classical `CReal`, ordered-field and `lub` axioms, `csqrt2_irrational`, `irrational_power`, and the erased `embed` bridge), `std:real-comp.muro` (`Int`, `Dyadic`, `QDyad`, computable `Real`, formally proved `mul-cauchy` and `(Real, EqCauchy)` commutative-ring laws, `compare`, `EqReal`, `sqrt`, and `QReal` with zero axioms), `std:clifford-reals.muro` and `examples/clifford_reals.muro` (Clifford algebras over computable Cauchy reals and dyadic/real quotients with zero axioms), `examples/real_hybrid.muro` (combining computable `Real` runs and erased `QReal` paths with erased classical agreement and existence theorems), and `agda/Muro/RealBridge.agda` (`--safe --without-K`) leave the kernel `Tm`, the mode wall, and the existing `F32` projection and rational enclosure books unchanged.
 
 Out of scope: a full constructive analysis library; transcendentals beyond the examples; a numeric backend; changing the kernel so equality of reals is decidable, or so a general `Σ` over a predicate family can be declared.

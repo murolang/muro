@@ -61,6 +61,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/bounded-split.muro" => "bend: session in direct",
     "examples/bytes-uncons.muro" => "bend: unsupported U8 in one",
     "examples/bytes.muro" => "bend: unsupported bytes in hello",
+    "examples/clifford_reals.muro" => "bend: affine p used more than once in iNorm",
     "examples/clifford_wgsl.muro" => "bend: session in device",
     "examples/computed.muro" => "bend: session in answer",
     "examples/cross_backend_hello.muro" => "bend: session in device",

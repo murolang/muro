@@ -74,12 +74,12 @@ pages:
   - file: library.md
     slug: library
     title: Library
-    summary: The ordinary library, imported as std:. Bool, excluded middle, formally proved Cl(3,0) Clifford algebra, branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and walled set-quotients, a proved priority queue, computable Cauchy reals and dyadic/real quotients, classical reals with completeness and an erased bridge, a binary successor, and unsigned word arithmetic.
+    summary: The ordinary library, imported as std:. Bool, excluded middle, formally proved Clifford algebras over commutative rings and diagonal quadratic forms (with Rat and computable Cauchy Real instances), branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and walled set-quotients, a proved priority queue, computable Cauchy reals and dyadic/real quotients, classical reals with completeness and an erased bridge, a binary successor, and unsigned word arithmetic.
     section: Language
   - file: reals.md
     slug: reals
     title: Reals
-    summary: Computable Cauchy Real in run and walled QDyad/QReal set-quotients (std:real-comp.muro), classical CReal with completeness and an erased bridge (std:real-class.muro), hybrid example examples/real_hybrid.muro, and evidence Cauchy projections and interval enclosures (examples/real_proj.muro, examples/exact_reals.muro, examples/ramanujan.muro).
+    summary: Computable Cauchy Real in run, formally proved multiplication Cauchy modulus and commutative-ring setoids, and walled QDyad/QReal set-quotients (std:real-comp.muro), Clifford algebras over computable Cauchy reals (std:clifford-reals.muro, examples/clifford_reals.muro), classical CReal with completeness and an erased bridge (std:real-class.muro), hybrid example examples/real_hybrid.muro, and evidence Cauchy projections and interval enclosures (examples/real_proj.muro, examples/exact_reals.muro, examples/ramanujan.muro).
     section: Language
   - file: gpu.md
     slug: gpu

@@ -133,10 +133,11 @@ defmodule Muro.IRDiffTest do
   # `rl_hopper_synth_policy.muro` inherit those step wrappers (`step`,
   # `stepWithProg`, `closedLoopStep`, `closedLoopSummary`).
   # `std:clifford.muro` (`lib/muro/std/clifford.muro`) and `examples/clifford.muro`
-  # implement exact rational `Cl(3,0)` multivector products over Peano `Nat`, so
-  # `mvMul` (and its thin wrappers `cl3Product`, `certifiedCl3Mul`) exceeds the
-  # single-case `@eval_fuel` budget on dense 8-blade generated inputs while all
-  # 81 remaining runs agree; `examples/clifford_wgsl.muro` imports both
+  # implement exact rational `Cl(3,0)` and general diagonal `Cl(R^3, Q)` multivector
+  # products over Peano `Nat`, so `mvMul` and `mvMulDiag` (together with `mvDiagComp`,
+  # `mvVecNormSqDiag`, `cl3Product`, and `certifiedCl3Mul` on generated seeds) exceed
+  # the single-case `@eval_fuel` budget on dense 8-blade generated inputs while all
+  # remaining runs agree; `examples/clifford_wgsl.muro` imports both
   # `std:gpu.muro` and `std:clifford.muro` and adds `F32` WGSL kernels
   # (`cl3MulF32*`, `cl3GradeInvF32*`, `cl3RevF32*`, `cl3ScaleF32`) whose inputs
   # have no `F32` generator.
@@ -148,14 +149,114 @@ defmodule Muro.IRDiffTest do
   # (`:pi_field`), while runs returning a `Real` (`ofDyadic`, `zeroR`, `oneR`,
   # `twoR`, `sqrtTwoR`, and `twoReal`, `rootTwo`, `rootTwoPlusOne` in
   # `examples/real_hybrid.muro`) normalize to closure-bearing `mk` values
-  # rather than first-order values. `lib/muro/std/real-class.muro` and
-  # `examples/real_hybrid.muro` import `real-comp.muro` and carry those same
-  # `Real` runs; `bracketRootTwo` in `examples/real_hybrid.muro` evaluates
-  # `sqrt` and `compare` at precision `1/32` and exceeds `@eval_fuel`.
+  # rather than first-order values. `lib/muro/std/real-class.muro`,
+  # `examples/real_hybrid.muro`, `lib/muro/std/clifford-reals.muro`, and
+  # `examples/clifford_reals.muro` import `real-comp.muro` and carry those same
+  # `Real` (and `RealVec3` / `RealDiag` / `RealMV`) runs; `bracketRootTwo` in
+  # `examples/real_hybrid.muro` and the `sqrt(2)` Euclidean/Minkowski comparisons
+  # in `examples/clifford_reals.muro` evaluate `sqrt` and `compare` and exceed `@eval_fuel`.
   @untied [
     {"examples/clifford.muro", "certifiedCl3Mul"},
     {"examples/clifford.muro", "cl3Product"},
+    {"examples/clifford.muro", "mvDiagComp"},
     {"examples/clifford.muro", "mvMul"},
+    {"examples/clifford.muro", "mvMulDiag"},
+    {"examples/clifford.muro", "mvVecNormSqDiag"},
+    {"examples/clifford_reals.muro", "add"},
+    {"examples/clifford_reals.muro", "approxAt"},
+    {"examples/clifford_reals.muro", "boundExp"},
+    {"examples/clifford_reals.muro", "certifiedRealCl3Mul"},
+    {"examples/clifford_reals.muro", "compare"},
+    {"examples/clifford_reals.muro", "doubleReal"},
+    {"examples/clifford_reals.muro", "euclidRootTwoBracket"},
+    {"examples/clifford_reals.muro", "euclidRootTwoNearThree"},
+    {"examples/clifford_reals.muro", "euclidRootTwoNorm"},
+    {"examples/clifford_reals.muro", "euclidRootTwoVec"},
+    {"examples/clifford_reals.muro", "minkowskiNullBracket"},
+    {"examples/clifford_reals.muro", "minkowskiNullNearZero"},
+    {"examples/clifford_reals.muro", "minkowskiNullNorm"},
+    {"examples/clifford_reals.muro", "minkowskiNullVec"},
+    {"examples/clifford_reals.muro", "modOf"},
+    {"examples/clifford_reals.muro", "mul"},
+    {"examples/clifford_reals.muro", "mvDiagComp"},
+    {"examples/clifford_reals.muro", "mvMul"},
+    {"examples/clifford_reals.muro", "mvMulDiag"},
+    {"examples/clifford_reals.muro", "neg"},
+    {"examples/clifford_reals.muro", "ofDyadic"},
+    {"examples/clifford_reals.muro", "oneR"},
+    {"examples/clifford_reals.muro", "realAxisFactor"},
+    {"examples/clifford_reals.muro", "realBladeWeight"},
+    {"examples/clifford_reals.muro", "realCl3DiagProduct"},
+    {"examples/clifford_reals.muro", "realCl3GradeInvRun"},
+    {"examples/clifford_reals.muro", "realCl3Product"},
+    {"examples/clifford_reals.muro", "realCl3RevRun"},
+    {"examples/clifford_reals.muro", "realCl3VecNormSqDiagRun"},
+    {"examples/clifford_reals.muro", "realCl3VecNormSqRun"},
+    {"examples/clifford_reals.muro", "realDiagCl03"},
+    {"examples/clifford_reals.muro", "realDiagCl12"},
+    {"examples/clifford_reals.muro", "realDiagCl21"},
+    {"examples/clifford_reals.muro", "realDiagCl30"},
+    {"examples/clifford_reals.muro", "realDiagCoord"},
+    {"examples/clifford_reals.muro", "realDiagDeg201"},
+    {"examples/clifford_reals.muro", "realMvAdd"},
+    {"examples/clifford_reals.muro", "realMvApproxBlade"},
+    {"examples/clifford_reals.muro", "realMvAxis"},
+    {"examples/clifford_reals.muro", "realMvBasis"},
+    {"examples/clifford_reals.muro", "realMvDiagComp"},
+    {"examples/clifford_reals.muro", "realMvE1"},
+    {"examples/clifford_reals.muro", "realMvE12"},
+    {"examples/clifford_reals.muro", "realMvE123"},
+    {"examples/clifford_reals.muro", "realMvE13"},
+    {"examples/clifford_reals.muro", "realMvE2"},
+    {"examples/clifford_reals.muro", "realMvE23"},
+    {"examples/clifford_reals.muro", "realMvE3"},
+    {"examples/clifford_reals.muro", "realMvEmbedVec"},
+    {"examples/clifford_reals.muro", "realMvFromScalar"},
+    {"examples/clifford_reals.muro", "realMvGet"},
+    {"examples/clifford_reals.muro", "realMvGradeInv"},
+    {"examples/clifford_reals.muro", "realMvMul"},
+    {"examples/clifford_reals.muro", "realMvMulDiag"},
+    {"examples/clifford_reals.muro", "realMvNeg"},
+    {"examples/clifford_reals.muro", "realMvOne"},
+    {"examples/clifford_reals.muro", "realMvRev"},
+    {"examples/clifford_reals.muro", "realMvScalarPart"},
+    {"examples/clifford_reals.muro", "realMvScale"},
+    {"examples/clifford_reals.muro", "realMvSeqBlade"},
+    {"examples/clifford_reals.muro", "realMvSigned"},
+    {"examples/clifford_reals.muro", "realMvSignedBasis"},
+    {"examples/clifford_reals.muro", "realMvSub"},
+    {"examples/clifford_reals.muro", "realMvTerm"},
+    {"examples/clifford_reals.muro", "realMvVecNormSq"},
+    {"examples/clifford_reals.muro", "realMvVecNormSqDiag"},
+    {"examples/clifford_reals.muro", "realMvVectorPart"},
+    {"examples/clifford_reals.muro", "realMvZero"},
+    {"examples/clifford_reals.muro", "realSigned"},
+    {"examples/clifford_reals.muro", "realSum8"},
+    {"examples/clifford_reals.muro", "realVecAdd"},
+    {"examples/clifford_reals.muro", "realVecAxis"},
+    {"examples/clifford_reals.muro", "realVecBilinDiag"},
+    {"examples/clifford_reals.muro", "realVecCoord"},
+    {"examples/clifford_reals.muro", "realVecDot"},
+    {"examples/clifford_reals.muro", "realVecE1"},
+    {"examples/clifford_reals.muro", "realVecE2"},
+    {"examples/clifford_reals.muro", "realVecE3"},
+    {"examples/clifford_reals.muro", "realVecNeg"},
+    {"examples/clifford_reals.muro", "realVecQuadForm"},
+    {"examples/clifford_reals.muro", "realVecQuadFormDiag"},
+    {"examples/clifford_reals.muro", "realVecScale"},
+    {"examples/clifford_reals.muro", "realVecSub"},
+    {"examples/clifford_reals.muro", "realVecZero"},
+    {"examples/clifford_reals.muro", "regAdd"},
+    {"examples/clifford_reals.muro", "regReal"},
+    {"examples/clifford_reals.muro", "rootTwoCl"},
+    {"examples/clifford_reals.muro", "runCertifiedRealE12"},
+    {"examples/clifford_reals.muro", "seqOf"},
+    {"examples/clifford_reals.muro", "sqrt"},
+    {"examples/clifford_reals.muro", "sqrtTwoR"},
+    {"examples/clifford_reals.muro", "sub"},
+    {"examples/clifford_reals.muro", "twoR"},
+    {"examples/clifford_reals.muro", "twoRealCl"},
+    {"examples/clifford_reals.muro", "zeroR"},
     {"examples/clifford_wgsl.muro", "add32"},
     {"examples/clifford_wgsl.muro", "add8"},
     {"examples/clifford_wgsl.muro", "and32"},
@@ -176,7 +277,10 @@ defmodule Muro.IRDiffTest do
     {"examples/clifford_wgsl.muro", "gzip"},
     {"examples/clifford_wgsl.muro", "mul32"},
     {"examples/clifford_wgsl.muro", "mul8"},
+    {"examples/clifford_wgsl.muro", "mvDiagComp"},
     {"examples/clifford_wgsl.muro", "mvMul"},
+    {"examples/clifford_wgsl.muro", "mvMulDiag"},
+    {"examples/clifford_wgsl.muro", "mvVecNormSqDiag"},
     {"examples/clifford_wgsl.muro", "or32"},
     {"examples/clifford_wgsl.muro", "or8"},
     {"examples/clifford_wgsl.muro", "xor32"},
@@ -756,7 +860,85 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_swimmer_synth_policy.muro", "xor32"},
     {"examples/rl_swimmer_synth_policy.muro", "xor8"},
     {"examples/vec.muro", "lookup"},
+    {"lib/muro/std/clifford-reals.muro", "add"},
+    {"lib/muro/std/clifford-reals.muro", "approxAt"},
+    {"lib/muro/std/clifford-reals.muro", "boundExp"},
+    {"lib/muro/std/clifford-reals.muro", "compare"},
+    {"lib/muro/std/clifford-reals.muro", "doubleReal"},
+    {"lib/muro/std/clifford-reals.muro", "modOf"},
+    {"lib/muro/std/clifford-reals.muro", "mul"},
+    {"lib/muro/std/clifford-reals.muro", "mvMul"},
+    {"lib/muro/std/clifford-reals.muro", "mvMulDiag"},
+    {"lib/muro/std/clifford-reals.muro", "mvVecNormSqDiag"},
+    {"lib/muro/std/clifford-reals.muro", "neg"},
+    {"lib/muro/std/clifford-reals.muro", "ofDyadic"},
+    {"lib/muro/std/clifford-reals.muro", "oneR"},
+    {"lib/muro/std/clifford-reals.muro", "realAxisFactor"},
+    {"lib/muro/std/clifford-reals.muro", "realBladeWeight"},
+    {"lib/muro/std/clifford-reals.muro", "realDiagCl03"},
+    {"lib/muro/std/clifford-reals.muro", "realDiagCl12"},
+    {"lib/muro/std/clifford-reals.muro", "realDiagCl21"},
+    {"lib/muro/std/clifford-reals.muro", "realDiagCl30"},
+    {"lib/muro/std/clifford-reals.muro", "realDiagCoord"},
+    {"lib/muro/std/clifford-reals.muro", "realDiagDeg201"},
+    {"lib/muro/std/clifford-reals.muro", "realMvAdd"},
+    {"lib/muro/std/clifford-reals.muro", "realMvApproxBlade"},
+    {"lib/muro/std/clifford-reals.muro", "realMvAxis"},
+    {"lib/muro/std/clifford-reals.muro", "realMvBasis"},
+    {"lib/muro/std/clifford-reals.muro", "realMvDiagComp"},
+    {"lib/muro/std/clifford-reals.muro", "realMvE1"},
+    {"lib/muro/std/clifford-reals.muro", "realMvE12"},
+    {"lib/muro/std/clifford-reals.muro", "realMvE123"},
+    {"lib/muro/std/clifford-reals.muro", "realMvE13"},
+    {"lib/muro/std/clifford-reals.muro", "realMvE2"},
+    {"lib/muro/std/clifford-reals.muro", "realMvE23"},
+    {"lib/muro/std/clifford-reals.muro", "realMvE3"},
+    {"lib/muro/std/clifford-reals.muro", "realMvEmbedVec"},
+    {"lib/muro/std/clifford-reals.muro", "realMvFromScalar"},
+    {"lib/muro/std/clifford-reals.muro", "realMvGet"},
+    {"lib/muro/std/clifford-reals.muro", "realMvGradeInv"},
+    {"lib/muro/std/clifford-reals.muro", "realMvMul"},
+    {"lib/muro/std/clifford-reals.muro", "realMvMulDiag"},
+    {"lib/muro/std/clifford-reals.muro", "realMvNeg"},
+    {"lib/muro/std/clifford-reals.muro", "realMvOne"},
+    {"lib/muro/std/clifford-reals.muro", "realMvRev"},
+    {"lib/muro/std/clifford-reals.muro", "realMvScalarPart"},
+    {"lib/muro/std/clifford-reals.muro", "realMvScale"},
+    {"lib/muro/std/clifford-reals.muro", "realMvSeqBlade"},
+    {"lib/muro/std/clifford-reals.muro", "realMvSigned"},
+    {"lib/muro/std/clifford-reals.muro", "realMvSignedBasis"},
+    {"lib/muro/std/clifford-reals.muro", "realMvSub"},
+    {"lib/muro/std/clifford-reals.muro", "realMvTerm"},
+    {"lib/muro/std/clifford-reals.muro", "realMvVecNormSq"},
+    {"lib/muro/std/clifford-reals.muro", "realMvVecNormSqDiag"},
+    {"lib/muro/std/clifford-reals.muro", "realMvVectorPart"},
+    {"lib/muro/std/clifford-reals.muro", "realMvZero"},
+    {"lib/muro/std/clifford-reals.muro", "realSigned"},
+    {"lib/muro/std/clifford-reals.muro", "realSum8"},
+    {"lib/muro/std/clifford-reals.muro", "realVecAdd"},
+    {"lib/muro/std/clifford-reals.muro", "realVecAxis"},
+    {"lib/muro/std/clifford-reals.muro", "realVecBilinDiag"},
+    {"lib/muro/std/clifford-reals.muro", "realVecCoord"},
+    {"lib/muro/std/clifford-reals.muro", "realVecDot"},
+    {"lib/muro/std/clifford-reals.muro", "realVecE1"},
+    {"lib/muro/std/clifford-reals.muro", "realVecE2"},
+    {"lib/muro/std/clifford-reals.muro", "realVecE3"},
+    {"lib/muro/std/clifford-reals.muro", "realVecNeg"},
+    {"lib/muro/std/clifford-reals.muro", "realVecQuadForm"},
+    {"lib/muro/std/clifford-reals.muro", "realVecQuadFormDiag"},
+    {"lib/muro/std/clifford-reals.muro", "realVecScale"},
+    {"lib/muro/std/clifford-reals.muro", "realVecSub"},
+    {"lib/muro/std/clifford-reals.muro", "realVecZero"},
+    {"lib/muro/std/clifford-reals.muro", "regAdd"},
+    {"lib/muro/std/clifford-reals.muro", "regReal"},
+    {"lib/muro/std/clifford-reals.muro", "seqOf"},
+    {"lib/muro/std/clifford-reals.muro", "sqrt"},
+    {"lib/muro/std/clifford-reals.muro", "sqrtTwoR"},
+    {"lib/muro/std/clifford-reals.muro", "sub"},
+    {"lib/muro/std/clifford-reals.muro", "twoR"},
+    {"lib/muro/std/clifford-reals.muro", "zeroR"},
     {"lib/muro/std/clifford.muro", "mvMul"},
+    {"lib/muro/std/clifford.muro", "mvMulDiag"},
     {"lib/muro/std/gpu.muro", "add32"},
     {"lib/muro/std/gpu.muro", "add8"},
     {"lib/muro/std/gpu.muro", "and32"},
@@ -865,6 +1047,7 @@ defmodule Muro.IRDiffTest do
   ]
 
   @cases 4
+  @shards 4
 
   defp corpus do
     @corpus
@@ -872,13 +1055,22 @@ defmodule Muro.IRDiffTest do
     |> Enum.sort()
   end
 
+  defp shard_corpus(shard_idx) do
+    corpus()
+    |> Enum.with_index()
+    |> Enum.filter(fn {_path, idx} -> rem(idx, @shards) == shard_idx end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
   defp check_file(path) do
     case IRDiff.load(path) do
       {:ok, ctx} ->
         runs =
-          for name <- IRDiff.all_runs(ctx) do
-            {name, IRDiff.check_run(ctx, name, @cases)}
-          end
+          IRDiff.with_ref_worker(ctx, fn ctx ->
+            for name <- IRDiff.all_runs(ctx) do
+              {name, IRDiff.check_run(ctx, name, @cases)}
+            end
+          end)
 
         {path, {:ok, runs}}
 
@@ -890,55 +1082,82 @@ defmodule Muro.IRDiffTest do
   defp agreed_on?({_, _, {:agree, ks}}, image), do: image in ks
   defp agreed_on?(_, _), do: false
 
-  test "every run of the corpus agrees with normalize on generated inputs" do
-    results =
-      corpus()
-      |> Task.async_stream(&check_file/1, timeout: :infinity, ordered: true)
-      |> Enum.map(fn {:ok, r} -> r end)
+  test "corpus shards partition every book and all allowlists match existing corpus files" do
+    all = corpus()
+    all_set = MapSet.new(all)
 
-    skipped = for {path, {:skip, reason}} <- results, do: {path, reason}
+    partitioned =
+      0..(@shards - 1)
+      |> Enum.flat_map(&shard_corpus/1)
+      |> Enum.sort()
 
-    assert Enum.sort(for {p, :does_not_check} <- skipped, do: p) == Enum.sort(@not_books)
-    assert Enum.sort(for {p, {:no_image, _}} <- skipped, do: p) == Enum.sort(@no_runs)
+    assert partitioned == all
+    assert Enum.all?(@not_books, &MapSet.member?(all_set, &1))
+    assert Enum.all?(@no_runs, &MapSet.member?(all_set, &1))
+    assert Enum.all?(@untied, fn {path, _name} -> MapSet.member?(all_set, path) end)
+  end
 
-    cases = for {path, {:ok, runs}} <- results, {name, cs} <- runs, c <- cs, do: {path, name, c}
-    mismatches = for {path, name, {:mismatch, d}} <- cases, do: {path, name, d}
-    assert mismatches == []
+  for shard <- 0..(@shards - 1) do
+    test "every run of corpus shard #{shard + 1}/#{@shards} agrees with normalize on generated inputs" do
+      shard_idx = unquote(shard)
+      paths = shard_corpus(shard_idx)
+      path_set = MapSet.new(paths)
 
-    # Every run is compared on at least one input. A skip is an input the
-    # reference does not reduce to a first-order value (an ill-typed
-    # generated index, for example) or that exhausts Eval's fuel.
-    runs = cases |> Enum.group_by(fn {p, n, _} -> {p, n} end)
+      results =
+        paths
+        |> Task.async_stream(&check_file/1, timeout: :infinity, ordered: true)
+        |> Enum.map(fn {:ok, r} -> r end)
 
-    never =
-      for {key, cs} <- runs, not Enum.any?(cs, &match?({_, _, {:agree, _}}, &1)), do: key
+      skipped = for {path, {:skip, reason}} <- results, do: {path, reason}
 
-    assert Enum.sort(never) == Enum.sort(@untied)
-    assert map_size(runs) >= 1000
+      expected_not_books = Enum.filter(@not_books, &MapSet.member?(path_set, &1))
+      expected_no_runs = Enum.filter(@no_runs, &MapSet.member?(path_set, &1))
 
-    # The rate is over runs that can produce a value. `@untied` is
-    # already required to skip every input, and a second importer of
-    # those monoid runs would otherwise move the rate.
-    untied = MapSet.new(@untied)
+      assert Enum.sort(for {p, :does_not_check} <- skipped, do: p) ==
+               Enum.sort(expected_not_books)
 
-    measurable =
-      Enum.reject(cases, fn {path, name, _} -> MapSet.member?(untied, {path, name}) end)
+      assert Enum.sort(for {p, {:no_image, _}} <- skipped, do: p) == Enum.sort(expected_no_runs)
 
-    agreed = Enum.count(measurable, &match?({_, _, {:agree, _}}, &1))
-    assert agreed >= 0.95 * length(measurable)
+      cases = for {path, {:ok, runs}} <- results, {name, cs} <- runs, c <- cs, do: {path, name, c}
+      mismatches = for {path, name, {:mismatch, d}} <- cases, do: {path, name, d}
+      assert mismatches == []
 
-    # The closure image is compared too: on runs only it elaborates
-    # (higher-order runs), and beside the default image everywhere else.
-    clos = Enum.count(cases, &agreed_on?(&1, :closures))
-    plain = Enum.count(cases, &agreed_on?(&1, :shared))
-    assert clos > 1000
-    assert plain > 1000
+      # Every run is compared on at least one input. A skip is an input the
+      # reference does not reduce to a first-order value (an ill-typed
+      # generated index, for example) or that exhausts Eval's fuel.
+      runs = cases |> Enum.group_by(fn {p, n, _} -> {p, n} end)
 
-    # Every image in A-normal form agrees wherever its source image does.
-    # So does the loop image C emits (`Muro.IR.Loop`), beside the shared
-    # image it lowers.
-    for {img, src} <- [anf: :plain, anf_shared: :shared, anf_closures: :closures, loop: :shared] do
-      assert Enum.count(cases, &agreed_on?(&1, img)) == Enum.count(cases, &agreed_on?(&1, src))
+      never =
+        for {key, cs} <- runs, not Enum.any?(cs, &match?({_, _, {:agree, _}}, &1)), do: key
+
+      expected_untied = Enum.filter(@untied, fn {p, _} -> MapSet.member?(path_set, p) end)
+      assert Enum.sort(never) == Enum.sort(expected_untied)
+      assert map_size(runs) >= 250
+
+      # The rate is over runs that can produce a value. `@untied` is
+      # already required to skip every input, and a second importer of
+      # those monoid runs would otherwise move the rate.
+      untied = MapSet.new(expected_untied)
+
+      measurable =
+        Enum.reject(cases, fn {path, name, _} -> MapSet.member?(untied, {path, name}) end)
+
+      agreed = Enum.count(measurable, &match?({_, _, {:agree, _}}, &1))
+      assert agreed >= 0.95 * length(measurable)
+
+      # The closure image is compared too: on runs only it elaborates
+      # (higher-order runs), and beside the default image everywhere else.
+      clos = Enum.count(cases, &agreed_on?(&1, :closures))
+      plain = Enum.count(cases, &agreed_on?(&1, :shared))
+      assert clos > 250
+      assert plain > 250
+
+      # Every image in A-normal form agrees wherever its source image does.
+      # So does the loop image C emits (`Muro.IR.Loop`), beside the shared
+      # image it lowers.
+      for {img, src} <- [anf: :plain, anf_shared: :shared, anf_closures: :closures, loop: :shared] do
+        assert Enum.count(cases, &agreed_on?(&1, img)) == Enum.count(cases, &agreed_on?(&1, src))
+      end
     end
   end
 

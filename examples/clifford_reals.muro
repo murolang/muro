@@ -1,0 +1,152 @@
+-- clifford_reals.muro: formally proved Clifford algebra example over computable
+-- Cauchy reals (std:clifford-reals.muro), with zero axioms.
+--
+-- Imports std:clifford-reals.muro, which instantiates the generalized commutative-ring
+-- Clifford algebra of std:clifford.muro over the computable Cauchy real setoid
+-- (Real, EqCauchy) and walled quotient ring RealQ := RQ Real EqCauchy, bridged to
+-- QReal := Quot Real EqReal.
+--
+-- Following examples/clifford.muro and examples/real_hybrid.muro, certifiedRealCl3Mul
+-- accepts erased Cauchy and RealCl3 quotient-agreement witnesses across the wall and
+-- runs the concrete 8-blade product realMvMul at runtime, including irrational sqrt(2)
+-- Euclidean Cl(3,0) and Minkowski Cl(2,1) lightcone vectors.
+
+import "std:clifford-reals.muro"
+
+-- Concrete run entry points over 8-blade computable Real multivectors.
+def realCl3Product : run Π (+a : RealMV) → Π (+b : RealMV) → RealMV :=
+  λ (+a : RealMV) → λ (+b : RealMV) → realMvMul a b
+
+def realCl3DiagProduct : run Π (+d : RealDiag) → Π (+a : RealMV) → Π (+b : RealMV) → RealMV :=
+  λ (+d : RealDiag) → λ (+a : RealMV) → λ (+b : RealMV) → realMvMulDiag d a b
+
+def realCl3GradeInvRun : run Π (+a : RealMV) → RealMV :=
+  λ (+a : RealMV) → realMvGradeInv a
+
+def realCl3RevRun : run Π (+a : RealMV) → RealMV :=
+  λ (+a : RealMV) → realMvRev a
+
+def realCl3VecNormSqRun : run Π (+v : RealVec3) → Real :=
+  λ (+v : RealVec3) → realMvVecNormSq v
+
+def realCl3VecNormSqDiagRun : run Π (+d : RealDiag) → Π (+v : RealVec3) → Real :=
+  λ (+d : RealDiag) → λ (+v : RealVec3) → realMvVecNormSqDiag d v
+
+-- Quotient-tower certified run entry point: accepts erased Cauchy and RealCl3
+-- agreement witnesses across the wall and executes realMvMul at run time.
+def certifiedRealCl3Mul : run
+    Π (+a : RealMV) → Π (+b : RealMV) →
+    Π (-ca : RealMVCauchy a) → Π (-cb : RealMVCauchy b) →
+    Π (-proof : {realMvToCl (realMvMul a b) ≡ realClMul (realMvToCl a) (realMvToCl b) : (_ : I) → RealCl3}) →
+    RealMV :=
+  λ (+a : RealMV) → λ (+b : RealMV) →
+  λ (-_ : RealMVCauchy a) → λ (-_ : RealMVCauchy b) →
+  λ (-_ : {realMvToCl (realMvMul a b) ≡ realClMul (realMvToCl a) (realMvToCl b) : (_ : I) → RealCl3}) →
+    realMvMul a b
+
+def runCertifiedRealE12 : run RealMV :=
+  certifiedRealCl3Mul
+    realMvE1 realMvE2
+    realMvE1-cauchy realMvE2-cauchy
+    (realCl3RunMulAgree realMvE1 realMvE2 realMvE1-cauchy realMvE2-cauchy)
+
+-- Irrational sqrt(2) vectors in Euclidean Cl(3,0) and Minkowski Cl(2,1).
+def twoRealCl : run Real :=
+  ofDyadic (dyadPos 2 0)
+
+def rootTwoCl : run Real :=
+  sqrt twoRealCl (ofDyadic-nonneg (dyadPos 2 0) tt)
+
+-- In Cl(3,0), v = sqrt(2) e1 + e2 satisfies v^2 = (sqrt(2))^2 + 1^2 = 3.
+def euclidRootTwoVec : run RealVec3 :=
+  realVec3 rootTwoCl oneR zeroR
+
+def euclidRootTwoNorm : run Real :=
+  realCl3VecNormSqRun euclidRootTwoVec
+
+def euclidRootTwoNearThree : run Near :=
+  compare (dHalf 3) euclidRootTwoNorm (ofDyadic (dyadPos 3 0))
+
+def euclidRootTwoBracket : run Near × Near :=
+  (compare (dHalf 4) (ofDyadic (dyadPos 11 2)) euclidRootTwoNorm,
+   compare (dHalf 4) (ofDyadic (dyadPos 13 2)) euclidRootTwoNorm)
+
+-- In Minkowski Cl(2,1), w = e1 + e2 + sqrt(2) e3 lies on the null lightcone:
+-- w^2 = 1^2 + 1^2 - (sqrt(2))^2 = 0.
+def minkowskiNullVec : run RealVec3 :=
+  realVec3 oneR oneR rootTwoCl
+
+def minkowskiNullNorm : run Real :=
+  realCl3VecNormSqDiagRun realDiagCl21 minkowskiNullVec
+
+def minkowskiNullNearZero : run Near :=
+  compare (dHalf 3) minkowskiNullNorm zeroR
+
+def minkowskiNullBracket : run Near × Near :=
+  (compare (dHalf 4) (ofDyadic (dyadNeg 1 2)) minkowskiNullNorm,
+   compare (dHalf 4) (ofDyadic (dyadPos 1 2)) minkowskiNullNorm)
+
+-- Evidence specializing the Cauchy ring bridge, equivalence, general signature
+-- equivalence, quotient-ring Clifford algebra, and sanity specifications.
+def exampleRealCauchyBridge : evidence RealCauchyRingBridgeSpec := realCauchyRingBridge
+def exampleRealEquiv : evidence RealCl3EquivSpec := realCl3Equiv
+def exampleRealGradeInv : evidence RealCl3GradeInvSpec := realCl3GradeInvSpec
+def exampleRealRev : evidence RealCl3RevSpec := realCl3RevSpec
+def exampleRealVecNorm : evidence RealCl3VecNormSpec := realCl3VecNormSpec
+
+def exampleRealCl21Equiv : evidence
+    RCl3EquivSpec Real EqCauchy realCommRingOps realCommRingLaws (realDiagToForm realDiagCl21) :=
+  realCl3DiagEquiv realDiagCl21
+
+def exampleRealQCl3Equiv : evidence
+    RCl3EquivSpec RealQ RealQPathEq realqPathCommRingOps realqPathCommRingLaws realqEuclidForm :=
+  realqCl3Equiv
+
+def exampleRealAnticomm12 : evidence
+    {realMvqMul realMvqE1 realMvqE2 ≡ realMvqNeg (realMvqMul realMvqE2 realMvqE1) : (_ : I) → RealMVQ} :=
+  realMvqBasis-anticomm ax1 ax2 tt
+
+def exampleRealAnticomm13 : evidence
+    {realMvqMul realMvqE1 realMvqE3 ≡ realMvqNeg (realMvqMul realMvqE3 realMvqE1) : (_ : I) → RealMVQ} :=
+  realMvqBasis-anticomm ax1 ax3 tt
+
+def exampleRealAnticomm23 : evidence
+    {realMvqMul realMvqE2 realMvqE3 ≡ realMvqNeg (realMvqMul realMvqE3 realMvqE2) : (_ : I) → RealMVQ} :=
+  realMvqBasis-anticomm ax2 ax3 tt
+
+def exampleRealRevMul : evidence
+    Π (m : RealMVQ) → Π (n : RealMVQ) →
+    {realMvqRev (realMvqMul m n) ≡ realMvqMul (realMvqRev n) (realMvqRev m) : (_ : I) → RealMVQ} :=
+  realMvqRev-mul
+
+def exampleRealGradeInvMul : evidence
+    Π (m : RealMVQ) → Π (n : RealMVQ) →
+    {realMvqGradeInv (realMvqMul m n) ≡ realMvqMul (realMvqGradeInv m) (realMvqGradeInv n) : (_ : I) → RealMVQ} :=
+  realMvqGradeInv-mul
+
+-- Closed kernel-checked computations over computable Cauchy real multivectors.
+def ex-real-certified-e12 : evidence
+    {realMvSeqBlade b3 runCertifiedRealE12 0 ≡ dyadPos 1 0 : Dyadic} := refl
+
+def ex-real-e2-e1 : evidence
+    {realMvSeqBlade b3 (realCl3Product realMvE2 realMvE1) 0 ≡ dyadNeg 1 0 : Dyadic} := refl
+
+def ex-real-e123-sq : evidence
+    {realMvSeqBlade b0 (realCl3Product realMvE123 realMvE123) 0 ≡ dyadNeg 1 0 : Dyadic} := refl
+
+def ex-real-dyadic-norm-345 : evidence
+    {seqOf (realCl3VecNormSqRun (realVec3 (ofDyadic (dyadPos 3 0)) (ofDyadic (dyadPos 4 0)) zeroR)) 0
+     ≡ dyadPos 25 0 : Dyadic} := refl
+
+def ex-real-cl21-dyadic-null : evidence
+    {seqOf (realCl3VecNormSqDiagRun realDiagCl21 (realVec3 oneR zeroR oneR)) 0
+     ≡ dyadic (mkInt 1 1) 0 : Dyadic} := refl
+
+-- Irrational sqrt(2) multivector norm sequence approximants at index 2
+-- (where seqOf rootTwoCl 2 = 5/4, giving (5/4)^2 + 1 = 41/16 in Cl(3,0)
+-- and 1 + 1 - (5/4)^2 = (32 - 25)/16 = 7/16 in Minkowski Cl(2,1)).
+def ex-real-euclid-sqrt2-seq2 : evidence
+    {seqOf euclidRootTwoNorm 2 ≡ dyadPos 41 4 : Dyadic} := refl
+
+def ex-real-minkowski-null-seq2 : evidence
+    {seqOf minkowskiNullNorm 2 ≡ dyadic (mkInt 32 25) 4 : Dyadic} := refl
