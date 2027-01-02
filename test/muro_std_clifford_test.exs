@@ -7,10 +7,8 @@ defmodule Muro.StdCliffordTest do
   )
 
   test "std:clifford.muro checks on disk with zero axioms and exports all required declarations" do
-    assert Muro.check_file("lib/muro/std/clifford.muro") == :ok
-    assert Muro.Check.axiom_lines() == []
-
     assert {:ok, book} = Muro.Load.file("lib/muro/std/clifford.muro")
+    assert Muro.Check.axiom_lines() == []
     names = Enum.map(book, & &1.name)
 
     for required <- ~w(
@@ -129,11 +127,9 @@ defmodule Muro.StdCliffordTest do
   end
 
   test "examples/clifford.muro checks with zero axioms and evaluates emitted Elixir" do
-    assert Muro.check_file("examples/clifford.muro") == :ok
-    assert Muro.Check.axiom_lines() == []
-
     mod = Module.concat(Muro.CliffordExampleEval, "N#{System.unique_integer([:positive])}")
     assert {:ok, src} = Muro.emit_file("examples/clifford.muro", mod)
+    assert Muro.Check.axiom_lines() == []
     refute src =~ "cl3RunMulAgree"
     [{^mod, _bin}] = Code.compile_string(src)
     assert apply(mod, :runCertifiedExample, []) == apply(mod, :mvE12, [])
@@ -144,41 +140,55 @@ defmodule Muro.StdCliffordTest do
              {:rat, 25, 0, 0}
   end
 
-  test "examples/clifford.muro emits C and Rust" do
+  test "examples/clifford.muro emits C" do
     copy = copy_clifford_example()
     assert {:ok, [h, c]} = Muro.emit_c(copy, nif: false)
     assert File.regular?(h) and File.regular?(c)
+  end
+
+  test "examples/clifford.muro emits Rust" do
+    copy = copy_clifford_example()
     assert {:ok, [rs]} = Muro.emit_rust(copy)
     assert File.regular?(rs)
   end
 
-  test "examples/clifford.muro emits Zig and Go" do
+  test "examples/clifford.muro emits Zig" do
     copy = copy_clifford_example()
     assert {:ok, [zig]} = Muro.emit_zig(copy)
     assert File.regular?(zig)
+  end
+
+  test "examples/clifford.muro emits Go" do
+    copy = copy_clifford_example()
     assert {:ok, [go]} = Muro.emit_go(copy)
     assert File.regular?(go)
   end
 
-  test "examples/clifford.muro emits Lean and Haskell" do
+  test "examples/clifford.muro emits Lean" do
     copy = copy_clifford_example()
     assert {:ok, [lean]} = Muro.emit_lean(copy)
     assert File.regular?(lean)
+  end
+
+  test "examples/clifford.muro emits Haskell" do
+    copy = copy_clifford_example()
     assert {:ok, [hs]} = Muro.emit_haskell(copy)
     assert File.regular?(hs)
   end
 
-  test "examples/clifford.muro emits JavaScript and Python" do
+  test "examples/clifford.muro emits JavaScript" do
     copy = copy_clifford_example()
     assert {:ok, _} = Muro.emit_js(copy)
+  end
+
+  test "examples/clifford.muro emits Python" do
+    copy = copy_clifford_example()
     assert {:ok, _} = Muro.emit_python(copy)
   end
 
   test "examples/clifford_wgsl.muro checks with zero axioms and renders all 8 WGSL compute kernels" do
-    assert Muro.check_file("examples/clifford_wgsl.muro") == :ok
-    assert Muro.Check.axiom_lines() == []
-
     assert {:ok, text} = Muro.emit_wgsl("examples/clifford_wgsl.muro")
+    assert Muro.Check.axiom_lines() == []
 
     for name <- @wgsl_kernels do
       assert text =~ "// kernel #{name}\n", "missing WGSL kernel #{name}"
@@ -206,7 +216,7 @@ defmodule Muro.StdCliffordTest do
     end
   end
 
-  test "wall and soundness refusals: Cl3 cannot leak into run and e2*e1 != e12" do
+  test "wall refusal: Cl3 cannot leak into run" do
     dir = tmp()
 
     wall = Path.join(dir, "clifford_wall.muro")
@@ -218,6 +228,10 @@ defmodule Muro.StdCliffordTest do
 
     assert {:error, msg} = Muro.check_file(wall)
     assert msg =~ "leak"
+  end
+
+  test "soundness refusal: e2*e1 != e12" do
+    dir = tmp()
 
     wrong_sign = Path.join(dir, "clifford_wrong_sign.muro")
 

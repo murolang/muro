@@ -201,13 +201,16 @@ defmodule Muro.Emit.F32Refuse do
     case Map.get(d, :file) do
       file when is_binary(file) ->
         Enum.any?(book, fn other ->
-          Map.get(other, :kind) in @carried and Map.get(other, :file) == file
+          carried_decl?(other) and Map.get(other, :file) == file
         end)
 
       _ ->
         false
     end
   end
+
+  defp carried_decl?(%{kind: :data} = other), do: Muro.Emit.QuotientRaw.user_data?(other)
+  defp carried_decl?(other), do: Map.get(other, :kind) in @carried
 
   defp note_def(book, name) do
     Enum.find(book, fn d ->
