@@ -4,9 +4,15 @@ defmodule Muro.CrossBackendSortTest do
   live GPU tests for the cross-backend odd-even transposition sorting demo
   (`examples/cross_backend_sort.muro` and `scripts/cross_backend_sort.exs`).
 
-  Sorting correctness of the Muro book is formally proved by `mix muro.check`
-  with zero axioms and zero holes. Backend crossings and emitted code are
-  tested, not certified (tracked in issue #679 after #673).
+  `mix muro.check` accepts the book with zero axioms and zero holes (which does
+  not make every theorem unconditional). Length, permutation, and multiplicity
+  hold unconditionally for every `List U32` (and per-pass 0-1 progress holds on
+  `List Bool`, not as a conjunct of `SortSpecU32`). `U32` orderedness of
+  `sortU32` assumes `AllPairsLeiSound` (discharged for `Val8`, the eight values
+  `0, 1, 3, 7, 19, 42, 99, 255`, and `demo-sort-spec`; not for open `U32`).
+  `passVec` agreement is bounded (`n = 0..5` one-pass, `n = 2..4` full-run to
+  `sortU32`, and the 8 closed demo hops). Emitted backends and `MCS1` crossings
+  are tested, not certified (tracked in issue #679 after #673).
   """
 
   use ExUnit.Case, async: false
@@ -202,6 +208,8 @@ defmodule Muro.CrossBackendSortTest do
     assert report.same_length?
     assert report.permutation?
     assert report.passes_checked == 8
+    assert report.roundtrips_checked == 10
+    assert report.expected_roundtrips == 10
     refute report.gpu_ran?
 
     text = CrossBackendSort.format_report(report)
@@ -213,8 +221,30 @@ defmodule Muro.CrossBackendSortTest do
     assert text =~
              "sort pass 8 on C (phase=odd, len=8, checksum=13461): [0, 1, 3, 7, 7, 19, 42, 99]"
 
-    assert text =~ "formally proved"
-    assert text =~ "tested, not certified"
+    assert text =~ "Wire round-trip checks (MCS1 encode/decode): 10/10 crossings matched"
+    assert text =~ "U32 orderedness under AllPairsLeiSound; crossings tested, not certified"
+    assert text =~ "U32 orderedness assumes AllPairsLeiSound"
+    assert text =~ "Val8 = {0,1,3,7,19,42,99,255}"
+
+    assert text =~
+             "passVec agreement is bounded (1 pass for n=0..5, unconditional full runs to sortU32 for n=2..4, and the 8 closed demo hops)"
+
+    assert text =~ "tested, not certified (#679 after #673)"
+    refute text =~ "sorting correctness of the Muro book is formally proved"
+
+    # format_report prints actual/expected independently rather than tautological x/x.
+    mismatch_text = CrossBackendSort.format_report(%{report | roundtrips_checked: 7})
+    assert mismatch_text =~ "Wire round-trip checks (MCS1 encode/decode): 7/10 crossings matched"
+    assert CrossBackendSort.expected_roundtrips(0, false, false) == 1
+    assert CrossBackendSort.expected_roundtrips(1, false, false) == 2
+    assert CrossBackendSort.expected_roundtrips(1, true, true) == 3
+    assert CrossBackendSort.expected_roundtrips(2, true, true) == 4
+    assert CrossBackendSort.expected_roundtrips(3, true, true) == 5
+    assert CrossBackendSort.expected_roundtrips(4, false, false) == 5
+    assert CrossBackendSort.expected_roundtrips(4, true, true) == 6
+    assert CrossBackendSort.expected_roundtrips(5, true, true) == 6
+    assert CrossBackendSort.expected_roundtrips(8, true, true) == 10
+    assert CrossBackendSort.expected_roundtrips(8, false, false) == 10
 
     # 2. Variable-length matrix: empty, singleton, 2-elem, odd 3/5/7, already sorted, reverse sorted, duplicates, high U32 words.
     input_matrix = [
@@ -246,10 +276,15 @@ defmodule Muro.CrossBackendSortTest do
       expected_passes = if passes_opt != nil, do: passes_opt, else: length(elems)
       assert rep.passes_checked == expected_passes
       assert rep.final_state.pass == expected_passes
+
+      assert rep.expected_roundtrips ==
+               CrossBackendSort.expected_roundtrips(expected_passes, false, false)
+
+      assert rep.roundtrips_checked == rep.expected_roundtrips
     end
 
     # 3. Missing GPU adapter under gpu: :auto falls back cleanly and still finishes sorting;
-    # explicit gpu: true returns {:error, {:gpu_unavailable, _}}.
+    # explicit gpu: true returns {:error, {:gpu_unavailable, _}} across 0, 1, 2, 3, and 8 passes.
     no_adapter_env = %{env | gpu: {:unavailable, "no adapter found"}}
     assert {:ok, fallback} = CrossBackendSort.run_tour(env: no_adapter_env, gpu: :auto)
     assert fallback.final_state.elems == [0, 1, 3, 7, 7, 19, 42, 99]
@@ -257,8 +292,10 @@ defmodule Muro.CrossBackendSortTest do
     refute fallback.gpu_ran?
     assert CrossBackendSort.format_report(fallback) =~ "skipped: no adapter found"
 
-    assert {:error, {:gpu_unavailable, "no adapter found"}} =
-             CrossBackendSort.run_tour(env: no_adapter_env, gpu: true)
+    for p <- [0, 1, 2, 3, 8] do
+      assert {:error, {:gpu_unavailable, "no adapter found"}} =
+               CrossBackendSort.run_tour(env: no_adapter_env, gpu: true, passes: p)
+    end
   end
 
   test "hop lines use emitted bannerWord and phaseName from the book" do
@@ -317,8 +354,16 @@ defmodule Muro.CrossBackendSortTest do
     assert fallback.final_state.elems == [0, 1, 3, 7, 7, 19, 42, 99]
     assert CrossBackendSort.format_report(fallback) =~ "skipped: no adapter found"
 
-    assert {:error, {:gpu_unavailable, "no adapter found"}} =
-             CrossBackendSort.run_tour(env: env_skip, gpu: true)
+    for p <- [1, 2, 3, 8] do
+      assert {:error, {:gpu_unavailable, "no adapter found"}} =
+               CrossBackendSort.run_tour(env: env_skip, gpu: true, passes: p)
+    end
+
+    assert {:error, {:gpu_requires_positive_passes, 0}} =
+             CrossBackendSort.run_tour(env: env_skip, gpu: true, passes: 0)
+
+    assert {:error, {:gpu_requires_positive_passes, 0}} =
+             CrossBackendSort.run_tour(env: env_skip, gpu: true, elems: [])
 
     assert {:error, {:hop_failed, :gpu, 1, "skipped: no adapter found"}} =
              CrossBackendSort.run_tour(env: %{env | gpu: {:ok, no_adapter_1}}, gpu: :auto)
@@ -679,6 +724,40 @@ defmodule Muro.CrossBackendSortTest do
       assert rep5.sorted?
       assert rep5.permutation?
 
+      # Explicit gpu: true with 1, 2, and 3 passes actually executes a live GPU hop
+      # (and 0 passes fails clearly because no GPU hop can execute).
+      assert {:error, {:gpu_requires_positive_passes, 0}} =
+               CrossBackendSort.run_tour(env: env, gpu: true, passes: 0)
+
+      assert {:ok, rep1} =
+               CrossBackendSort.run_tour(env: env, gpu: true, elems: [9, 2], passes: 1)
+
+      assert rep1.gpu_ran?
+      assert Enum.map(rep1.hops, & &1.target) == [:gpu]
+      assert rep1.final_state.elems == [2, 9]
+      assert rep1.roundtrips_checked == 3
+      assert rep1.expected_roundtrips == 3
+
+      assert {:ok, rep2} =
+               CrossBackendSort.run_tour(env: env, gpu: true, elems: [9, 2], passes: 2)
+
+      assert rep2.gpu_ran?
+      assert Enum.map(rep2.hops, & &1.target) == [:beam, :gpu]
+      assert rep2.final_state.elems == [2, 9]
+      assert rep2.sorted?
+      assert rep2.roundtrips_checked == 4
+      assert rep2.expected_roundtrips == 4
+
+      assert {:ok, rep3} =
+               CrossBackendSort.run_tour(env: env, gpu: true, elems: [30, 10, 20], passes: 3)
+
+      assert rep3.gpu_ran?
+      assert Enum.map(rep3.hops, & &1.target) == [:beam, :c, :gpu]
+      assert rep3.final_state.elems == [10, 20, 30]
+      assert rep3.sorted?
+      assert rep3.roundtrips_checked == 5
+      assert rep3.expected_roundtrips == 5
+
       # Empty and singleton inputs also traverse the live GPU hop cleanly when 4+ passes run.
       assert {:ok, rep_empty} =
                CrossBackendSort.run_tour(env: env, gpu: true, elems: [], passes: 4)
@@ -742,6 +821,27 @@ defmodule Muro.CrossBackendSortTest do
 
       assert req_status != 0, req_out
       assert req_out =~ "gpu_unavailable"
+
+      {short_req_out, short_req_status} =
+        System.cmd(
+          "mix",
+          ["run", "--no-compile", "scripts/cross_backend_sort.exs", "--gpu", "--passes", "1"],
+          env: no_adapter_env,
+          stderr_to_stdout: true
+        )
+
+      assert short_req_status != 0, short_req_out
+      assert short_req_out =~ "gpu_unavailable"
+
+      {zero_req_out, zero_req_status} =
+        System.cmd(
+          "mix",
+          ["run", "--no-compile", "scripts/cross_backend_sort.exs", "--gpu", "--passes", "0"],
+          stderr_to_stdout: true
+        )
+
+      assert zero_req_status != 0, zero_req_out
+      assert zero_req_out =~ "gpu_requires_positive_passes"
     end
   end
 

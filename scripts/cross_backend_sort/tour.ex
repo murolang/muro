@@ -18,9 +18,19 @@ defmodule Muro.CrossBackendSort do
   output is ordered, has equal length, is a permutation with identical element
   multiplicities, and agrees with `sortU32` on the book.
 
-  Sorting correctness of the Muro book is formally proved by `mix muro.check`
-  with zero axioms and zero holes. The crossings between backends and the
-  emitted code are tested, not certified (tracked in issue #679 after #673).
+  `mix muro.check` accepts the book with zero axioms and zero holes (which does
+  not make every theorem unconditional). Unconditionally proved for every
+  `List U32`: length, permutation (`Perm U32`), and multiplicity (`countU32`);
+  the per-pass 0-1 progress invariant is proved for `List Bool` and is not a
+  conjunct of `SortSpecU32`. `U32` orderedness (`sortU32-ordered-toNat`,
+  `sortU32-ordered`, `sortU32-spec`) assumes `AllPairsLeiSound`, discharged in
+  `sortU32-val8-spec` for `Val8` (the eight values `0, 1, 3, 7, 19, 42, 99, 255`,
+  not all 8-bit values; `demo-sort-spec` is the demo instance) and not proved
+  for an open `U32`. `passVec` agreement is bounded: one pass for lengths `0..5`,
+  unconditional full-run equations to `sortU32` for lengths `2..4` (while
+  `passVec-N-sort-spec` still takes `AllPairsLeiSound`), plus the eight closed
+  default demo hops. Emitted backends and `MCS1` crossings are tested, not
+  certified (tracked in issue #679 after #673).
   """
 
   @wire_magic "MCS1"
@@ -398,6 +408,7 @@ defmodule Muro.CrossBackendSort do
   defp execute_with_env(env, opts, gpu_mode, tamper) do
     with {:ok, init} <- resolve_initial_state(env, opts),
          {:ok, target_passes} <- resolve_target_passes(init, opts),
+         :ok <- ensure_gpu_mode_feasible(env, target_passes, gpu_mode),
          {:ok, init_hex} <- verify_roundtrip(init) do
       ring = [
         {:beam, "BEAM (Elixir)"},
@@ -405,6 +416,13 @@ defmodule Muro.CrossBackendSort do
         {:rust, "Rust"},
         {:gpu, "GPU (WGSL)"}
       ]
+
+      initial_ring =
+        if gpu_mode == true and target_passes in 1..3 do
+          Enum.take(ring, target_passes - 1) ++ [{:gpu, "GPU (WGSL)"}]
+        else
+          ring
+        end
 
       acc0 = %{
         initial_state: init,
@@ -422,7 +440,56 @@ defmodule Muro.CrossBackendSort do
         last_active_target: :beam
       }
 
-      walk_ring(ring, ring, env, init, gpu_mode, tamper, acc0)
+      walk_ring(initial_ring, ring, env, init, gpu_mode, tamper, acc0)
+    end
+  end
+
+  defp ensure_gpu_mode_feasible(env, target_passes, true) do
+    case env.gpu do
+      {:unavailable, reason} ->
+        {:error, {:gpu_unavailable, reason}}
+
+      {:ok, _bin} when target_passes == 0 ->
+        {:error, {:gpu_requires_positive_passes, 0}}
+
+      {:ok, _bin} ->
+        :ok
+    end
+  end
+
+  defp ensure_gpu_mode_feasible(_env, _target_passes, _gpu_mode), do: :ok
+
+  @doc """
+  Return the planned sequence of active hop targets (`:beam`, `:c`, `:rust`, `:gpu`)
+  for `target_passes` passes given `gpu_mode` and whether GPU is active in the ring.
+  """
+  def planned_targets(0, _gpu_mode, _gpu_active?), do: []
+
+  def planned_targets(target_passes, true, true)
+      when is_integer(target_passes) and target_passes in 1..3 do
+    Enum.take([:beam, :c, :rust], target_passes - 1) ++ [:gpu]
+  end
+
+  def planned_targets(target_passes, _gpu_mode, gpu_active?)
+      when is_integer(target_passes) and target_passes > 0 and is_boolean(gpu_active?) do
+    active_ring = if gpu_active?, do: [:beam, :c, :rust, :gpu], else: [:beam, :c, :rust]
+    active_ring |> Stream.cycle() |> Enum.take(target_passes)
+  end
+
+  @doc """
+  Compute the expected number of `MCS1` wire round-trip checks independently from
+  the planned tour parameters: 1 initial check + 1 per planned pass + 1 return
+  crossing to BEAM when the final planned hop executes on an external target.
+  """
+  def expected_roundtrips(target_passes, gpu_mode, gpu_active?)
+      when is_integer(target_passes) and target_passes >= 0 and is_boolean(gpu_active?) do
+    case planned_targets(target_passes, gpu_mode, gpu_active?) do
+      [] ->
+        1
+
+      targets ->
+        return_crossing = if List.last(targets) == :beam, do: 0, else: 1
+        1 + length(targets) + return_crossing
     end
   end
 
@@ -483,29 +550,46 @@ defmodule Muro.CrossBackendSort do
 
   defp walk_ring(_cur_ring, _full_ring, env, state, gpu_mode, tamper, acc)
        when acc.completed_passes == acc.target_passes do
-    with {:ok, acc2} <- maybe_ensure_gpu_checked_when_zero_gpu_visits(env, state, gpu_mode, acc),
+    gpu_active_in_plan? =
+      case {gpu_mode, env.gpu, acc.gpu_skipped_reported?} do
+        {false, _, _} -> false
+        {_, {:unavailable, _}, _} -> false
+        {_, {:ok, _}, true} -> false
+        {_, {:ok, _}, false} -> true
+      end
+
+    expected_rt = expected_roundtrips(acc.target_passes, gpu_mode, gpu_active_in_plan?)
+
+    with :ok <- ensure_gpu_ran_when_required(gpu_mode, acc),
          {:ok, final_state, rt_extra} <-
-           verify_return_to_beam(state, acc2.last_wire_hex, acc2.last_active_target, tamper),
+           verify_return_to_beam(state, acc.last_wire_hex, acc.last_active_target, tamper),
+         actual_rt = acc.roundtrips_checked + rt_extra,
+         :ok <-
+           if(actual_rt == expected_rt,
+             do: :ok,
+             else: {:error, {:roundtrip_count_mismatch, expected_rt, actual_rt}}
+           ),
          final_state = maybe_tamper_beam_final(final_state, tamper),
-         :ok <- verify_final_properties(env, acc2.initial_state, final_state, acc2.target_passes) do
+         :ok <- verify_final_properties(env, acc.initial_state, final_state, acc.target_passes) do
       {:ok,
        %{
          book: env.book,
-         initial_state: acc2.initial_state,
+         initial_state: acc.initial_state,
          final_state: final_state,
-         target_passes: acc2.target_passes,
-         hops: Enum.reverse(acc2.hops),
-         lines: Enum.reverse(acc2.lines),
-         passes_checked: acc2.passes_checked,
-         roundtrips_checked: acc2.roundtrips_checked + rt_extra,
+         target_passes: acc.target_passes,
+         hops: Enum.reverse(acc.hops),
+         lines: Enum.reverse(acc.lines),
+         passes_checked: acc.passes_checked,
+         roundtrips_checked: actual_rt,
+         expected_roundtrips: expected_rt,
          sorted?: ordered?(final_state.elems),
          same_length?:
-           final_state.len == acc2.initial_state.len and
-             length(final_state.elems) == length(acc2.initial_state.elems),
-         permutation?: permutation?(acc2.initial_state.elems, final_state.elems),
-         gpu_ran?: acc2.gpu_ran?,
-         gpu_skipped_reason: acc2.gpu_skipped_reason,
-         gpu_adapter: acc2.gpu_adapter
+           final_state.len == acc.initial_state.len and
+             length(final_state.elems) == length(acc.initial_state.elems),
+         permutation?: permutation?(acc.initial_state.elems, final_state.elems),
+         gpu_ran?: acc.gpu_ran?,
+         gpu_skipped_reason: acc.gpu_skipped_reason,
+         gpu_adapter: acc.gpu_adapter
        }}
     end
   end
@@ -668,19 +752,10 @@ defmodule Muro.CrossBackendSort do
     }
   end
 
-  # When `gpu: true` is explicitly requested and `target_passes < 4` (so the ring
-  # finished before reaching the 4th slot), check that a GPU binary was built; if
-  # `env.gpu` is `{:unavailable, reason}`, report `{:gpu_unavailable, reason}`.
-  defp maybe_ensure_gpu_checked_when_zero_gpu_visits(env, _state, true, acc)
-       when not acc.gpu_ran? do
-    case env.gpu do
-      {:unavailable, reason} -> {:error, {:gpu_unavailable, reason}}
-      {:ok, _bin} -> {:ok, acc}
-    end
-  end
+  defp ensure_gpu_ran_when_required(true, %{gpu_ran?: false}),
+    do: {:error, :gpu_did_not_run}
 
-  defp maybe_ensure_gpu_checked_when_zero_gpu_visits(_env, _state, _gpu_mode, acc),
-    do: {:ok, acc}
+  defp ensure_gpu_ran_when_required(_gpu_mode, _acc), do: :ok
 
   defp verify_return_to_beam(state, last_wire_hex, last_target, tamper) do
     wire_back = maybe_tamper_wire(last_wire_hex, :beam_return, 1, tamper)
@@ -1079,7 +1154,7 @@ defmodule Muro.CrossBackendSort do
     fin = report.final_state
 
     header = [
-      "Cross-backend odd-even sorting tour (book proofs formally proved; backend crossings tested, not certified)",
+      "Cross-backend odd-even sorting tour (U32 orderedness under AllPairsLeiSound; crossings tested, not certified)",
       "Book: #{Path.relative_to_cwd(report.book)}",
       "Initial state: len=#{init.len} pass=#{init.pass} checksum=#{init.checksum} elems=#{format_elems(init.elems)}",
       ""
@@ -1097,8 +1172,8 @@ defmodule Muro.CrossBackendSort do
       "Final state returned to BEAM: len=#{fin.len} pass=#{fin.pass} checksum=#{fin.checksum} elems=#{format_elems(fin.elems)}",
       "Sorted check: #{report.sorted?} | Same-length check: #{report.same_length?} | Permutation check: #{report.permutation?}",
       "Reference checks (Muro.IR.Eval passVec + passState + sortU32): #{report.passes_checked}/#{report.target_passes} passes matched",
-      "Wire round-trip checks (MCS1 encode/decode): #{report.roundtrips_checked}/#{report.roundtrips_checked} crossings matched",
-      "Note: sorting correctness of the Muro book is formally proved (0 axioms, 0 holes); emitted code and wire crossings are tested, not certified (#679 after #673)."
+      "Wire round-trip checks (MCS1 encode/decode): #{report.roundtrips_checked}/#{report.expected_roundtrips} crossings matched",
+      "Note: the book checks with 0 axioms and 0 holes. Unconditionally proved: length, permutation, and multiplicity for all List U32 (and List Bool per-pass progress, not a SortSpecU32 conjunct). U32 orderedness assumes AllPairsLeiSound (discharged for Val8 = {0,1,3,7,19,42,99,255}, including demo-sort-spec; not for open U32). passVec agreement is bounded (1 pass for n=0..5, unconditional full runs to sortU32 for n=2..4, and the 8 closed demo hops). Emitted backends and MCS1 crossings are tested, not certified (#679 after #673)."
     ]
 
     Enum.join(header ++ body ++ footer, "\n") <> "\n"

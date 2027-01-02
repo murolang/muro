@@ -1,18 +1,31 @@
 -- cross_backend_sort.muro: cross-backend odd-even transposition sort over U32.
 --
--- Sorting correctness of the Muro definitions in this book is formally proved
--- by mix muro.check with zero axioms and zero holes:
---   - Per-pass length preservation, permutation (Perm), element multiplicity
---     (countU32), and the 0-1 diagonal progress invariant (evenPassB-posDiag,
---     oddPassB-posDiag).
---   - Full n-pass sortedness (oeSortB-sorted, sortU32-ordered-toNat,
---     sortU32-ordered, sortU32-spec, and unconditional arbitrary-length
---     sortU32-val8-spec), plus preservation of sorted arrays under extra
---     passes (oePassU32-preserves-sorted, oeRunU32-preserves-sorted).
---   - Relating lemmas perm-implies-length and perm-implies-countU32 alongside
---     independent length, permutation, and multiplicity theorems.
---   - Direct agreement between the emitted gfold2u32 pass kernel passVec and
---     the algebraic state pass function passState on arbitrary U32 elements.
+-- mix muro.check accepts this book with zero axioms and zero holes (which
+-- checks the book without postulates, not that every theorem is unconditional).
+-- Unconditionally proved for every List U32: length preservation, permutation
+-- (Perm U32), and element multiplicity (countU32), with relating lemmas
+-- perm-implies-length and perm-implies-countU32, plus preservation of an
+-- already lei-ordered list (oePassU32-preserves-sorted, oeRunU32-preserves-sorted).
+-- The per-pass 0-1 diagonal progress invariant (evenPassB-posDiag,
+-- oddPassB-posDiag, oeRunB-posDiag) and full n-pass Boolean sortedness
+-- (oeSortB-sorted) are proved unconditionally for Boolean lists (List Bool);
+-- that per-pass invariant is a lemma and is not a conjunct of SortSpecU32.
+-- Orderedness on U32 (sortU32-ordered-toNat, sortU32-ordered) and the full
+-- specification sortU32-spec are formally proved given the comparator-soundness
+-- hypothesis AllPairsLeiSound. Among general full sorting specifications, only
+-- sortU32-val8-spec is unconditional: it discharges AllPairsLeiSound for
+-- arbitrary-length lists over Val8, the eight values (0, 1, 3, 7, 19, 42, 99,
+-- 255), not all 8-bit values; demo-sort-spec is its single demo instance.
+-- AllPairsLeiSound is not proved for an open U32 because lei reduces only on
+-- closed numerals and wlink does not relate lei to Le (toNat ...).
+-- Agreement for passVec is bounded: one pass by refl for arbitrary U32 elements
+-- and checksums at lengths 0 to 5 (passes 0 and 1 at n = 0..5, pass 2 at n = 4,
+-- passes 2 and 3 at n = 5: passVec-agrees-0-even through passVec-agrees-5-p3),
+-- unconditional full-run equations to sortU32 at lengths 2 to 4
+-- (passVec-2-runs-eq-sortU32, passVec-3-runs-eq-sortU32, passVec-4-runs-eq-sortU32,
+-- while passVec-2-sort-spec, passVec-3-sort-spec, and passVec-4-sort-spec still
+-- take AllPairsLeiSound), plus the eight closed hops of the 8-element default
+-- demo (demo-passVec-hop-1 through demo-passVec-hop-8).
 --
 -- Tested, not certified at backend boundaries: the code emitted to Elixir, C,
 -- Rust, and WGSL and the wire frame crossings in scripts/cross_backend_sort.exs
@@ -2555,7 +2568,7 @@ def orderedU32-of-orderedToNat : evidence
       | nil => λ (_ : Unit) → λ (_ : Unit) → tt
       | cons a rest => orderedU32From-of-orderedToNat pool a rest
 
--- Main general U32 sortedness theorems (separate and stacked)
+-- Main U32 sortedness theorems under AllPairsLeiSound (separate and stacked)
 def sortU32-ordered-toNat-soundIn : evidence Π (+xs : List U32) →
                                              Π (_ : AllU32 (SoundIn xs) xs) →
                                              OrderedToNat (sortU32 xs) :=
@@ -2577,8 +2590,8 @@ def sortU32-ordered : evidence Π (+xs : List U32) →
       (oeRunU32-soundIn xs (length U32 xs) pEven xs hsi1)
       (sortU32-ordered-toNat-soundIn xs hsi2)
 
--- Full stacked specification for sortU32: ordered (both ToNat and U32 lei),
--- equal length, permutation, and exact multiplicity for every U32 element.
+-- Full stacked specification for sortU32 given AllPairsLeiSound: ordered (both
+-- ToNat and U32 lei), equal length, permutation, and exact countU32 multiplicity.
 def sortU32-spec : evidence Π (+xs : List U32) →
                             Π (_ : AllPairsLeiSound xs) →
                             SortSpecU32 xs (sortU32 xs) :=
@@ -2594,7 +2607,8 @@ def sortU32-spec : evidence Π (+xs : List U32) →
        λ (+v : U32) → sortU32-count xs v)))
 
 -- Unconditional arbitrary-length theorem over Val8 (no hypotheses, all lengths n):
--- Val8 embeds 8 representative U32 values [0, 1, 3, 7, 19, 42, 99, 255] into U32.
+-- Val8 is the finite set of eight U32 values (0, 1, 3, 7, 19, 42, 99, 255),
+-- not all 8-bit values.
 data Val8 : Type where
   v0 : Val8
   v1 : Val8
@@ -2670,7 +2684,8 @@ def allVal8-pairs-against : evidence Π (+pool : List Val8) → Π (vs : List Va
 def allPairsLeiSound-mapVal8 : evidence Π (+vs : List Val8) → AllPairsLeiSound (mapVal8 vs) :=
   λ (+vs : List Val8) → allVal8-pairs-against vs vs
 
--- Unconditional full stacked sorting correctness for arbitrary-length lists!
+-- Unconditional full stacked sorting correctness for arbitrary-length List Val8
+-- (lists over the eight values 0, 1, 3, 7, 19, 42, 99, 255):
 def sortU32-val8-ordered : evidence Π (+vs : List Val8) → OrderedU32 (sortU32 (mapVal8 vs)) :=
   λ (+vs : List Val8) → sortU32-ordered (mapVal8 vs) (allPairsLeiSound-mapVal8 vs)
 
@@ -2682,9 +2697,10 @@ def sortU32-val8-spec : evidence Π (+vs : List Val8) →
 -- 6. Direct formal connection between emitted passVec (gfold2u32) and passState
 -- ---------------------------------------------------------------------------
 
--- Universal agreement theorems for arbitrary open 32-bit U32 elements across
--- empty, singleton, even, and odd lengths: passVec reduces definitionally to
--- the encoded passState (and decodeElemsVec of passVec equals oePassU32).
+-- Bounded one-pass agreement by refl for arbitrary checksum and U32 elements at
+-- concrete lengths n = 0, 1, 2, 3, 4, and 5 (passes 0 and 1 at n = 0..5, plus
+-- pass 2 at n = 4 and passes 2 and 3 at n = 5). Each theorem equates passVec
+-- to encodeFrameVec of one oePassU32 step. There is no arbitrary-n theorem.
 
 def passVec-agrees-0-even : evidence Π (+chk : U32) →
     {passVec (toU32 0) (toU32 0) 3 (encodeFrameVec (toU32 0) (toU32 0) chk nil) (laneIds 3)
@@ -2807,9 +2823,9 @@ def passVec-agrees-5-p3 : evidence
          (oePassU32 pOdd (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil)))))) : Vec U32 8} :=
   λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) → λ (+a4 : U32) → refl
 
--- Universal n-pass sorting theorems directly on decoded output of emitted passVec
--- across both even and odd array lengths (n = 2, n = 3, and n = 4) for arbitrary
--- 32-bit U32 inputs.
+-- Bounded full-run equations on decoded passVec output at lengths n = 2, 3, and 4.
+-- passVec-N-runs-eq-sortU32 is unconditional refl for arbitrary U32 elements and checksum.
+-- passVec-N-sort-spec still takes AllPairsLeiSound and calls sortU32-spec.
 def passVec-2-runs-eq-sortU32 : evidence
     Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) →
     {decodeElemsVec 5

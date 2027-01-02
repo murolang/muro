@@ -8,9 +8,15 @@
 #   mix run scripts/cross_backend_sort.exs --elems "" --passes 4
 #   mix run scripts/cross_backend_sort.exs --passes 8
 #
-# Sorting correctness of examples/cross_backend_sort.muro is formally proved
-# by mix muro.check with zero axioms and zero holes. Backend crossings and
-# emitted code are tested, not certified (tracked in issue #679 after #673).
+# mix muro.check accepts examples/cross_backend_sort.muro with zero axioms
+# and zero holes (which does not make every theorem unconditional). Length,
+# permutation, and multiplicity hold unconditionally for every List U32; the
+# per-pass 0-1 progress invariant is proved for List Bool (not a conjunct of
+# SortSpecU32); U32 orderedness of sortU32 assumes AllPairsLeiSound (discharged
+# for Val8, the eight values 0, 1, 3, 7, 19, 42, 99, 255, and demo-sort-spec;
+# not for open U32). passVec agreement is bounded (one pass for lengths 0..5,
+# full runs to sortU32 for lengths 2..4, and the eight closed default demo hops).
+# Emitted backends and MCS1 crossings are tested, not certified (#679 after #673).
 
 Code.require_file("cross_backend_sort/tour.ex", __DIR__)
 
@@ -75,6 +81,14 @@ cond do
         case Muro.CrossBackendSort.run_tour(tour_opts) do
           {:ok, report} ->
             IO.write(Muro.CrossBackendSort.format_report(report))
+
+          {:error, {:gpu_requires_positive_passes, n} = reason} ->
+            IO.puts(
+              :stderr,
+              "cross-backend sort failed: --gpu requires at least 1 pass so a GPU hop executes (got #{n} passes): #{inspect(reason)}"
+            )
+
+            System.halt(1)
 
           {:error, reason} ->
             IO.puts(:stderr, "cross-backend sort failed: #{inspect(reason)}")
