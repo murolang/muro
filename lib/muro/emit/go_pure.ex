@@ -712,7 +712,7 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   defp claim_f32_helpers(funs, used) do
-    if Muro.Emit.Gfold2.any_in_funs?(funs) do
+    if Muro.Emit.Gfold2.any_f32_in_funs?(funs) do
       Enum.reduce(@f32_helper_keys, {%{}, used}, fn {key, base}, {map, used} ->
         {go, used} = Name.claim(base, used)
         {Map.put(map, key, go), used}
@@ -772,7 +772,16 @@ defmodule Muro.Emit.Go.Pure do
     end)
   end
 
-  defp walk_needs({:gfold2, _}, acc), do: acc |> MapSet.put(:nat) |> MapSet.put({:pkg, "math"})
+  defp walk_needs({:gfold2, plan}, acc) do
+    acc = MapSet.put(acc, :nat)
+
+    if Muro.Emit.Gfold2.plan_uses_f32?(plan) do
+      MapSet.put(acc, {:pkg, "math"})
+    else
+      acc
+    end
+  end
+
   defp walk_needs(:nat, acc), do: MapSet.put(acc, :nat)
   defp walk_needs(:unit, acc), do: MapSet.put(acc, :unit)
   defp walk_needs(:ze, acc), do: MapSet.put(acc, :nat)
@@ -905,9 +914,14 @@ defmodule Muro.Emit.Go.Pure do
       env.used
       |> MapSet.put("err")
       |> then(fn u ->
-        if match?({:gfold2, _}, fun.body),
-          do: u |> MapSet.put("math") |> MapSet.put("big"),
-          else: u
+        case fun.body do
+          {:gfold2, plan} ->
+            u = MapSet.put(u, "big")
+            if Muro.Emit.Gfold2.plan_uses_f32?(plan), do: MapSet.put(u, "math"), else: u
+
+          _ ->
+            u
+        end
       end)
 
     env = %{
@@ -3317,11 +3331,13 @@ defmodule Muro.Emit.Go.Pure do
     ys_g = Map.fetch!(param_vars, plan.ys_idx)
     same_vec? = plan.xs_idx == plan.ys_idx
 
-    vec_ty = go_type(env, {:data, "Vec", [:f32, :opaque]})
+    elem = Map.get(plan, :elem, :f32)
+    go_elem = if elem == :f32, do: "float32", else: "uint32"
+    vec_ty = go_type(env, {:data, "Vec", [elem, :opaque]})
     vnil_info = Map.fetch!(env.ctor, {"Vec", "vnil"})
     vcons_info = Map.fetch!(env.ctor, {"Vec", "vcons"})
-    vnil_struct = struct_type(env, vnil_info, [:f32])
-    vcons_struct = struct_type(env, vcons_info, [:f32])
+    vnil_struct = struct_type(env, vnil_info, [elem])
+    vcons_struct = struct_type(env, vcons_info, [elem])
     [f0, f1, f2] = vcons_info.fields
 
     {xs_arr, env} = fresh(env, "muroXS")
@@ -3364,7 +3380,7 @@ defmodule Muro.Emit.Go.Pure do
     {step_stmts, step_expr, env, _tmp1} = go_gf_emit(plan.step, gf_vars, env, tmp0, 3)
 
     extract_xs = [
-      {1, "var #{xs_arr} []float32"},
+      {1, "var #{xs_arr} []#{go_elem}"},
       {1, "for #{cx_v} := #{xs_g}; ; {"},
       {2, "switch #{nx_v} := #{cx_v}.(type) {"},
       {2, "case #{vcons_struct}:"},
@@ -3384,7 +3400,7 @@ defmodule Muro.Emit.Go.Pure do
         []
       else
         [
-          {1, "var #{ys_arr} []float32"},
+          {1, "var #{ys_arr} []#{go_elem}"},
           {1, "for #{cy_v} := #{ys_g}; ; {"},
           {2, "switch #{ny_v} := #{cy_v}.(type) {"},
           {2, "case #{vcons_struct}:"},
@@ -3434,7 +3450,7 @@ defmodule Muro.Emit.Go.Pure do
 
     loop_lines =
       [
-        {1, "#{out_v} := make([]float32, #{n_v})"},
+        {1, "#{out_v} := make([]#{go_elem}, #{n_v})"},
         {1, "for #{i_v} := 0; #{i_v} < #{n_v}; #{i_v}++ {"}
       ] ++
         xi_line ++

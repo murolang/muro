@@ -2624,9 +2624,17 @@ defmodule Muro.Emit.Zig do
       lays?(funs, &string_lay?/1) or Enum.any?(fields, &string_lay?/1) or
         Enum.any?(funs, &zig_string?(&1.body))
 
-    f32? = Muro.Emit.Gfold2.any_in_funs?(funs)
+    f32? = Muro.Emit.Gfold2.any_f32_in_funs?(funs)
+    u32_box? = Muro.Emit.Gfold2.any_u32_in_funs?(funs)
 
-    %{pair: pair?, stream: stream?, bytes: bytes?, strings: strings?, f32: f32?}
+    %{
+      pair: pair?,
+      stream: stream?,
+      bytes: bytes?,
+      strings: strings?,
+      f32: f32?,
+      u32_box: u32_box?
+    }
   end
 
   defp runtime(flags) do
@@ -2638,10 +2646,26 @@ defmodule Muro.Emit.Zig do
       if(flags.stream, do: stream_runtime(), else: ""),
       if(flags.bytes, do: bytes_runtime(), else: ""),
       if(flags.strings, do: string_runtime(flags.bytes), else: ""),
-      if(flags.f32, do: f32_runtime(), else: "")
+      if(flags.f32, do: f32_runtime(), else: ""),
+      if(flags.u32_box, do: u32_box_runtime(), else: "")
     ]
 
     parts |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
+  end
+
+  defp u32_box_runtime do
+    """
+    pub fn muro__box_u32(#{al()}: #{alloc_ty()}, muro__v: u32) !*const u32 {
+        const muro__p = try #{al()}.create(u32);
+        muro__p.* = muro__v;
+        return muro__p;
+    }
+
+    pub fn muro__unbox_u32(muro__p: *const anyopaque) u32 {
+        return #{g("reveal")}(u32, muro__p).*;
+    }
+    """
+    |> String.trim()
   end
 
   defp f32_runtime do
@@ -2797,40 +2821,46 @@ defmodule Muro.Emit.Zig do
         ]
       end
 
-    fill_xs = zig_fill_vec(xs_z, "muro__xs", vec_ty, vnil_tag, vcons_tag, f1, f2)
+    elem = Map.get(plan, :elem, :f32)
+    z_elem = if elem == :f32, do: "f32", else: "u32"
+    box_fn = if elem == :f32, do: "muro__box_f32", else: "muro__box_u32"
+    unbox_fn = if elem == :f32, do: "muro__unbox_f32", else: "muro__unbox_u32"
+
+    fill_xs =
+      zig_fill_vec(xs_z, "muro__xs", z_elem, unbox_fn, vec_ty, vnil_tag, vcons_tag, f1, f2)
 
     fill_ys =
       if same_vec? do
         []
       else
-        zig_fill_vec(ys_z, "muro__ys", vec_ty, vnil_tag, vcons_tag, f1, f2)
+        zig_fill_vec(ys_z, "muro__ys", z_elem, unbox_fn, vec_ty, vnil_tag, vcons_tag, f1, f2)
       end
 
     ys_arr = if same_vec?, do: "muro__xs", else: "muro__ys"
 
     xi_bind =
       if MapSet.member?(step_used, plan.xi_id),
-        do: ["    const #{xi_v}: f32 = muro__xs[muro__i];"],
+        do: ["    const #{xi_v}: #{z_elem} = muro__xs[muro__i];"],
         else: []
 
     yi_bind =
       if MapSet.member?(step_used, plan.yi_id),
-        do: ["    const #{yi_v}: f32 = #{ys_arr}[muro__i];"],
+        do: ["    const #{yi_v}: #{z_elem} = #{ys_arr}[muro__i];"],
         else: []
 
     xj_bind =
       if MapSet.member?(step_used, plan.xj_id),
-        do: ["        const #{xj_v}: f32 = muro__xs[muro__j];"],
+        do: ["        const #{xj_v}: #{z_elem} = muro__xs[muro__j];"],
         else: []
 
     yj_bind =
       if MapSet.member?(step_used, plan.yj_id),
-        do: ["        const #{yj_v}: f32 = #{ys_arr}[muro__j];"],
+        do: ["        const #{yj_v}: #{z_elem} = #{ys_arr}[muro__j];"],
         else: []
 
     loop_lines =
       [
-        "const muro__out = try #{al()}.alloc(f32, muro__n);",
+        "const muro__out = try #{al()}.alloc(#{z_elem}, muro__n);",
         "defer #{al()}.free(muro__out);",
         "var muro__i: usize = 0;",
         "while (muro__i < muro__n) : (muro__i += 1) {"
@@ -2838,7 +2868,7 @@ defmodule Muro.Emit.Zig do
         xi_bind ++
         yi_bind ++
         [
-          "    var #{acc_v}: f32 = #{zero_expr};",
+          "    var #{acc_v}: #{z_elem} = #{zero_expr};",
           "    var muro__j: usize = 0;",
           "    while (muro__j < muro__n) : (muro__j += 1) {"
         ] ++
@@ -2852,7 +2882,7 @@ defmodule Muro.Emit.Zig do
           "var muro__res: *const #{vec_ty} = #{vnil_fn}();",
           "var muro__k: usize = 0;",
           "while (muro__k < muro__n) : (muro__k += 1) {",
-          "    const muro__box = try muro__box_f32(#{al()}, muro__out[muro__n - 1 - muro__k]);",
+          "    const muro__box = try #{box_fn}(#{al()}, muro__out[muro__n - 1 - muro__k]);",
           "    muro__res = try #{vcons_fn}(#{al()}, @as(#{g("Nat")}, @intCast(muro__k)), #{g("erase")}(muro__box), muro__res);",
           "}"
         ]
@@ -2861,9 +2891,9 @@ defmodule Muro.Emit.Zig do
      {count_lines ++ fill_xs ++ fill_ys ++ loop_lines, "muro__res", {:data, "Vec"}, :pure, st}}
   end
 
-  defp zig_fill_vec(src_z, dst, vec_ty, vnil_tag, vcons_tag, f1, f2) do
+  defp zig_fill_vec(src_z, dst, z_elem, unbox_fn, vec_ty, vnil_tag, vcons_tag, f1, f2) do
     [
-      "const #{dst} = try #{al()}.alloc(f32, muro__n);",
+      "const #{dst} = try #{al()}.alloc(#{z_elem}, muro__n);",
       "defer #{al()}.free(#{dst});",
       "{",
       "    var muro__c: *const #{vec_ty} = #{src_z};",
@@ -2872,7 +2902,7 @@ defmodule Muro.Emit.Zig do
       "        switch (muro__c.*) {",
       "            .#{vnil_tag} => break,",
       "            .#{vcons_tag} => |muro__p| {",
-      "                #{dst}[muro__idx] = muro__unbox_f32(muro__p.#{f1});",
+      "                #{dst}[muro__idx] = #{unbox_fn}(muro__p.#{f1});",
       "                muro__c = muro__p.#{f2};",
       "            },",
       "        }",

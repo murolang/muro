@@ -342,7 +342,7 @@ defmodule Muro.IR do
 
           {p.name, Muro.Emit.Gfold2.ir_layout(p.lay, closures?), grade}
         end),
-      ret: Muro.Emit.Gfold2.ir_layout({:vec, :f32}, closures?),
+      ret: Muro.Emit.Gfold2.ir_layout({:vec, Map.get(plan, :elem, :f32)}, closures?),
       body: {:gfold2, plan}
     }
   end
@@ -1184,6 +1184,15 @@ defmodule Muro.IR do
   end
 
   @doc false
+  def whnf_is_u32?(term, env, all_specs, seen \\ MapSet.new(), fuel \\ @spec_whnf_fuel) do
+    case whnf_spec(term, env, all_specs, seen, fuel) do
+      {:head, {:word, {:ty, :u32}, []}, _env, [], _seen, _fuel} -> true
+      {:bound_lay, :u32, [], _seen, _fuel} -> true
+      _ -> false
+    end
+  end
+
+  @doc false
   def gfold2_alias_kind(term, book, all_specs, env, seen \\ MapSet.new(), fuel \\ @spec_whnf_fuel) do
     case whnf_spec(term, env, all_specs, seen, fuel) do
       {:head, :nat, _env, [], _seen, _fuel} ->
@@ -1199,11 +1208,15 @@ defmodule Muro.IR do
         {:ok, :wbool}
 
       {:free, "Vec", [{elem_t, elem_env, elem_seen}, _len], _seen, rem_fuel} ->
-        if data?(book, "Vec") and
-             whnf_is_f32?(elem_t, elem_env, all_specs, elem_seen, rem_fuel) do
-          {:ok, {:vec, :f32}}
-        else
-          :none
+        cond do
+          data?(book, "Vec") and whnf_is_f32?(elem_t, elem_env, all_specs, elem_seen, rem_fuel) ->
+            {:ok, {:vec, :f32}}
+
+          data?(book, "Vec") and whnf_is_u32?(elem_t, elem_env, all_specs, elem_seen, rem_fuel) ->
+            {:ok, {:vec, :u32}}
+
+          true ->
+            :none
         end
 
       _ ->
@@ -1219,15 +1232,21 @@ defmodule Muro.IR do
       {:ok, :i64} -> {:ok, :i64}
       {:ok, :wbool} -> {:ok, {:word, :bool, []}}
       {:ok, {:vec, :f32}} -> {:ok, {:app, {:app, {:var, "Vec"}, :f32ty}, :ze}}
+      {:ok, {:vec, :u32}} -> {:ok, {:app, {:app, {:var, "Vec"}, {:word, {:ty, :u32}, []}}, :ze}}
       :none -> :none
     end
   end
 
   defp gfold2_alias_layout(term, book, all_specs, env, closures?) do
     case gfold2_alias_kind(term, book, all_specs, env) do
-      {:ok, {:vec, :f32}} -> {:ok, Muro.Emit.Gfold2.ir_layout({:vec, :f32}, closures?)}
-      {:ok, scalar} -> {:ok, scalar}
-      :none -> :none
+      {:ok, {:vec, elem}} when elem in [:f32, :u32] ->
+        {:ok, Muro.Emit.Gfold2.ir_layout({:vec, elem}, closures?)}
+
+      {:ok, scalar} ->
+        {:ok, scalar}
+
+      :none ->
+        :none
     end
   end
 

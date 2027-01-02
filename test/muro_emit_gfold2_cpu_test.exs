@@ -5512,6 +5512,99 @@ defmodule Muro.EmitGfold2CpuTest do
     end
   end
 
+  test "gfold2u32 lowers to U32 nested loops on Elixir, C, Rust, Zig, JS, and Go without F32 helpers and agrees with Muro.IR.Eval" do
+    dir = tmp_dir!("gfold2u32")
+    path = Path.join(dir, "fold_u32.muro")
+
+    File.write!(path, """
+    import "std:gpu.muro"
+
+    def stepU32 : run internal Π (+s : U32) → Π (+xi : U32) → Π (+yi : U32) → Π (+xj : U32) → Π (+yj : U32) → Π (acc : U32) → U32 :=
+      λ (+s : U32) → λ (+xi : U32) → λ (+yi : U32) → λ (+xj : U32) → λ (+yj : U32) → λ (acc : U32) →
+        match (lei xj xi) motive (λ _ → U32)
+          | wtrue => addi (muli acc (toU32 3)) (addi (addi s yi) (xori xj yj))
+          | wfalse => addi acc (andi xj (addi yj (toU32 1)))
+
+    def foldU32 : run Π (+s : U32) → Π (-n : Nat) → Π (+xs : Vec U32 n) → Π (+ys : Vec U32 n) → Vec U32 n :=
+      λ (+s : U32) → λ (-n : Nat) → λ (+xs : Vec U32 n) → λ (+ys : Vec U32 n) →
+        gfold2u32 n xs ys (λ (xi : U32) → λ (yi : U32) → λ (xj : U32) → λ (yj : U32) → λ (acc : U32) →
+          stepU32 s xi yi xj yj acc) (toU32 7)
+    """)
+
+    assert :ok = Muro.check_file(path)
+    {:ok, loaded} = Muro.Load.file(path)
+    book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, ir_funs} = Muro.IR.elaborate(book, closures: true, refuse_f32: false)
+
+    xs = [42, 7, 19, 7]
+    ys = [0, 1, 2, 3]
+    s = 5
+
+    mk_u32_ir = fn ws ->
+      ws
+      |> Enum.reverse()
+      |> Enum.with_index()
+      |> Enum.reduce({:con, "Vec", "vnil", []}, fn {w, idx}, tail ->
+        {:con, "Vec", "vcons", [{:nat, idx}, {:word, :u32, w}, tail]}
+      end)
+    end
+
+    {:ok, ir_out} =
+      Muro.IR.Eval.call(ir_funs, "foldU32", [
+        {:word, :u32, s},
+        mk_u32_ir.(xs),
+        mk_u32_ir.(ys)
+      ])
+
+    expected =
+      Stream.unfold(ir_out, fn
+        {:con, "Vec", "vnil", []} -> nil
+        {:con, "Vec", "vcons", [_, {:word, :u32, w}, tail]} -> {w, tail}
+      end)
+      |> Enum.to_list()
+
+    # Elixir lowering
+    ex_mod = Module.concat([Muro, Gfold2U32TestMod, :"M#{System.unique_integer([:positive])}"])
+    {:ok, ex_src} = Muro.emit_file(path, ex_mod)
+    refute ex_src =~ "Muro.F32"
+    Code.compile_string(ex_src)
+
+    try do
+      ex_out = apply(ex_mod, :foldU32, [s, mk_ex_vec(xs), mk_ex_vec(ys)])
+      assert read_ex_vec(ex_out) == expected
+    after
+      :code.purge(ex_mod)
+      :code.delete(ex_mod)
+    end
+
+    # Pure U32 gfold2u32 books omit F32 runtime helpers on C, Rust, Zig, JS, and Go.
+    {:ok, [_h_path, c_path | _]} = Muro.emit_c(path, nif: false)
+    c_src = File.read!(c_path)
+    assert c_src =~ "uint32_t "
+    refute c_src =~ "muro__f32_canon"
+
+    {:ok, [rs_path]} = Muro.emit_rust(path)
+    rs_src = File.read!(rs_path)
+    assert rs_src =~ "::std::vec::Vec<u32>"
+    refute rs_src =~ "muro__f32_canon"
+
+    {:ok, [zig_path]} = Muro.emit_zig(path)
+    zig_src = File.read!(zig_path)
+    assert zig_src =~ "muro__box_u32"
+    refute zig_src =~ "muro__box_f32"
+
+    {:ok, [js_path | _]} = Muro.emit_js(path)
+    js_src = File.read!(js_path)
+    assert js_src =~ "Uint32Array"
+    refute js_src =~ "Float32Array"
+
+    {:ok, [go_path]} = Muro.emit_go(path)
+    go_src = File.read!(go_path)
+    assert go_src =~ "[]uint32"
+    refute go_src =~ "[]float32"
+    refute go_src =~ ~s("math")
+  end
+
   # -- helpers ---------------------------------------------------------------
 
   defp assert_kv_bits!(kv, refs) do

@@ -160,6 +160,30 @@ defmodule Muro.EmitWgslTest do
                gmap Nat Nat n (λ (x : Nat) → suc x) xs
            """) =~ "// refused nats: non-scalar body is outside the U32 fragment"
 
+    u32_fold_dir = tmp("gfold2u32_crate")
+
+    u32_fold_book = """
+    import "std:gpu.muro"
+    def mixFold : run Π (+k : U32) → Π (-n : Nat) → Π (+xs : Vec U32 n) → Π (+ys : Vec U32 n) → Vec U32 n :=
+      λ (+k : U32) → λ (-n : Nat) → λ (+xs : Vec U32 n) → λ (+ys : Vec U32 n) →
+        gfold2u32 n xs ys (λ (xi : U32) → λ (_yi : U32) → λ (xj : U32) → λ (yj : U32) → λ (acc : U32) →
+          addi acc (xori (addi xi xj) (muli k yj))) (toU32 0)
+    """
+
+    assert {:ok, u32_fold_paths} = emit_src(u32_fold_book, u32_fold_dir)
+    shader_path = Path.join(u32_fold_dir, "kernels/mixFold.wgsl")
+    assert shader_path in u32_fold_paths
+    shader_text = File.read!(shader_path)
+    assert shader_text =~ "array<u32>"
+    assert shader_text =~ "var muro_j: u32 = 0u;"
+    refute shader_text =~ "array<f32>"
+    lib_text = File.read!(Path.join(u32_fold_dir, "src/lib.rs"))
+
+    assert lib_text =~
+             "pub fn mixFold(gpu: &Gpu, k: u32, xs: &[u32], ys: &[u32]) -> Result<Vec<u32>, GpuError>"
+
+    refute lib_text =~ "Vec<f32>"
+
     assert recurse_reason() == "recursion is outside the U32 fragment"
 
     std = refuse_path("lib/muro/std/gpu.muro")

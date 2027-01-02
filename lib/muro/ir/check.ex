@@ -1413,8 +1413,9 @@ defmodule Muro.IR.Check do
   defp infer({:loop, _, _, _, {_, lay, _}, _, _, _, _}, _env, _ctx), do: lay
   defp infer({:inout, name, _}, _env, ctx), do: call_ret(ctx, name)
 
-  defp infer({:gfold2, _plan}, _env, ctx) do
-    if ctx.closures, do: {:data, "Vec", [:f32, :opaque]}, else: {:data, "Vec"}
+  defp infer({:gfold2, plan}, _env, ctx) do
+    elem = Map.get(plan, :elem, :f32)
+    if ctx.closures, do: {:data, "Vec", [elem, :opaque]}, else: {:data, "Vec"}
   end
 
   defp infer(_, _, _), do: :unknown

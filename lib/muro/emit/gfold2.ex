@@ -19,7 +19,14 @@ defmodule Muro.Emit.Gfold2 do
   alias Muro.{Emit, Grade, Word}
 
   @backends [:c, :rust, :zig, :js, :go, :elixir]
-  @library_defs MapSet.new(["gfold2", "gfold2-row", "gfold2-acc"])
+  @library_defs MapSet.new([
+                  "gfold2",
+                  "gfold2-row",
+                  "gfold2-acc",
+                  "gfold2u32",
+                  "gfold2u32-row",
+                  "gfold2u32-acc"
+                ])
   @word_kinds [:u8, :u32, :u64, :i64]
   @scalar_kinds [:f32, :wbool, :u8, :u32, :u64, :i64]
   @f32_un [:fneg, :frsqrt]
@@ -67,8 +74,8 @@ defmodule Muro.Emit.Gfold2 do
       :none
     else
       case peel_run(d.type, d.body, specs) do
-        {:ok, params, binders, env, {:vec, :f32}, body} ->
-          compile_gfold2(d, params, binders, env, body, defs, specs)
+        {:ok, params, binders, env, {:vec, elem}, body} when elem in [:f32, :u32] ->
+          compile_gfold2(d, params, binders, env, elem, body, defs, specs)
 
         _ ->
           :none
@@ -384,16 +391,21 @@ defmodule Muro.Emit.Gfold2 do
   defp rewrite_field_ty(ty, _book, _data_names, _all_specs, _env), do: ty
 
   defp rewrite_data_arg_ty(arg, book, data_names, all_specs, env) do
-    if Muro.IR.whnf_is_f32?(arg, env, all_specs) do
-      :f32ty
-    else
-      rewrite_field_ty(arg, book, data_names, all_specs, env)
+    cond do
+      Muro.IR.whnf_is_f32?(arg, env, all_specs) ->
+        :f32ty
+
+      Muro.IR.whnf_is_u32?(arg, env, all_specs) ->
+        {:word, {:ty, :u32}, []}
+
+      true ->
+        rewrite_field_ty(arg, book, data_names, all_specs, env)
     end
   end
 
   @doc "Convert a `Gfold2` parameter layout into its `Muro.IR` layout."
-  def ir_layout({:vec, :f32}, true), do: {:data, "Vec", [:f32, :opaque]}
-  def ir_layout({:vec, :f32}, false), do: {:data, "Vec"}
+  def ir_layout({:vec, elem}, true) when elem in [:f32, :u32], do: {:data, "Vec", [elem, :opaque]}
+  def ir_layout({:vec, elem}, false) when elem in [:f32, :u32], do: {:data, "Vec"}
   def ir_layout(lay, _closures), do: lay
 
   @doc """
@@ -401,8 +413,8 @@ defmodule Muro.Emit.Gfold2 do
   sites and metadata passes when the source definition's declared type
   is a `spec` Π alias.
   """
-  def plan_type(%{binders: binders}) when is_list(binders) do
-    ret = plan_lay_ast({:vec, :f32})
+  def plan_type(%{binders: binders} = plan) when is_list(binders) do
+    ret = plan_lay_ast({:vec, Map.get(plan, :elem, :f32)})
 
     binders
     |> Enum.with_index()
@@ -446,6 +458,9 @@ defmodule Muro.Emit.Gfold2 do
   defp plan_lay_ast(:wbool), do: {:word, :bool, []}
   defp plan_lay_ast({:vec, :f32}), do: {:app, {:app, {:var, "Vec"}, :f32ty}, :ze}
 
+  defp plan_lay_ast({:vec, :u32}),
+    do: {:app, {:app, {:var, "Vec"}, {:word, {:ty, :u32}, []}}, :ze}
+
   @doc "Bit width of a Muro machine word kind."
   def word_width(:u8), do: 8
   def word_width(:u32), do: 32
@@ -455,6 +470,29 @@ defmodule Muro.Emit.Gfold2 do
   @doc "True when any elaborated function in `funs` has a `{:gfold2, _}` body."
   def any_in_funs?(funs) when is_list(funs) do
     Enum.any?(funs, &match?(%{body: {:gfold2, _}}, &1))
+  end
+
+  @doc "True when `plan` uses F32 values or operators."
+  def plan_uses_f32?(plan) when is_map(plan) do
+    Map.get(plan, :elem, :f32) == :f32 or
+      MapSet.size(Map.get(plan, :f32_ops, MapSet.new())) > 0 or
+      Enum.any?(Map.get(plan, :params, []), &(&1.lay in [:f32, {:vec, :f32}]))
+  end
+
+  @doc "True when any `{:gfold2, plan}` function in `funs` uses F32."
+  def any_f32_in_funs?(funs) when is_list(funs) do
+    Enum.any?(funs, fn
+      %{body: {:gfold2, plan}} -> plan_uses_f32?(plan)
+      _ -> false
+    end)
+  end
+
+  @doc "True when any `{:gfold2, plan}` function in `funs` has `:u32` vector elements."
+  def any_u32_in_funs?(funs) when is_list(funs) do
+    Enum.any?(funs, fn
+      %{body: {:gfold2, plan}} -> Map.get(plan, :elem, :f32) == :u32
+      _ -> false
+    end)
   end
 
   @doc "Union of `:f32_ops` across all `{:gfold2, plan}` functions in `funs`."
@@ -644,10 +682,15 @@ defmodule Muro.Emit.Gfold2 do
         {:ok, :nat}
 
       {:free, "Vec", [{elem_t, elem_env, elem_seen}, _len], _seen, rem_fuel} ->
-        if Muro.IR.whnf_is_f32?(elem_t, elem_env, all_specs, elem_seen, rem_fuel) do
-          {:ok, {:vec, :f32}}
-        else
-          :error
+        cond do
+          Muro.IR.whnf_is_f32?(elem_t, elem_env, all_specs, elem_seen, rem_fuel) ->
+            {:ok, {:vec, :f32}}
+
+          Muro.IR.whnf_is_u32?(elem_t, elem_env, all_specs, elem_seen, rem_fuel) ->
+            {:ok, {:vec, :u32}}
+
+          true ->
+            :error
         end
 
       _ ->
@@ -659,11 +702,14 @@ defmodule Muro.Emit.Gfold2 do
   # gfold2 body compilation into alpha-renamed scalar IR
   # --------------------------------------------------------------------
 
-  defp compile_gfold2(d, params, binders, env, body, defs, specs) do
+  defp compile_gfold2(d, params, binders, env, elem, body, defs, specs)
+       when elem in [:f32, :u32] do
+    expected_comb = if elem == :f32, do: "gfold2", else: "gfold2u32"
+
     case spine(body) do
-      {"gfold2", [_n, xs_tm, ys_tm, step_tm, zero_tm]} ->
-        with {:ok, xs_idx} <- vec_param_idx(xs_tm, env),
-             {:ok, ys_idx} <- vec_param_idx(ys_tm, env),
+      {^expected_comb, [_n, xs_tm, ys_tm, step_tm, zero_tm]} ->
+        with {:ok, xs_idx} <- vec_param_idx(xs_tm, env, elem),
+             {:ok, ys_idx} <- vec_param_idx(ys_tm, env, elem),
              {:ok, xi, yi, xj, yj, acc, step_body, step_env, step_inlined} <-
                extract_step(step_tm, env, defs, [d.name]) do
           next_id = length(params)
@@ -680,22 +726,23 @@ defmodule Muro.Emit.Gfold2 do
             stack: [d.name],
             inlined: step_inlined,
             f32_ops: MapSet.new(),
-            word_kinds: MapSet.new()
+            word_kinds: if(elem == :u32, do: MapSet.new([:u32]), else: MapSet.new())
           }
 
           step_env =
             step_env
-            |> Map.put(xi, {:local, xi_id, :f32})
-            |> Map.put(yi, {:local, yi_id, :f32})
-            |> Map.put(xj, {:local, xj_id, :f32})
-            |> Map.put(yj, {:local, yj_id, :f32})
-            |> Map.put(acc, {:local, acc_id, :f32})
+            |> Map.put(xi, {:local, xi_id, elem})
+            |> Map.put(yi, {:local, yi_id, elem})
+            |> Map.put(xj, {:local, xj_id, elem})
+            |> Map.put(yj, {:local, yj_id, elem})
+            |> Map.put(acc, {:local, acc_id, elem})
 
-          with {:ok, zero_ir, :f32, st1} <- compile_expr(zero_tm, env, st0),
-               {:ok, step_ir, :f32, st2} <- compile_expr(step_body, step_env, st1) do
+          with {:ok, zero_ir, ^elem, st1} <- compile_expr(zero_tm, env, st0),
+               {:ok, step_ir, ^elem, st2} <- compile_expr(step_body, step_env, st1) do
             {:ok,
              %{
                name: d.name,
+               elem: elem,
                export: Map.get(d, :export, true),
                params: params,
                binders: binders,
@@ -724,11 +771,11 @@ defmodule Muro.Emit.Gfold2 do
     end
   end
 
-  defp vec_param_idx(tm, env) do
+  defp vec_param_idx(tm, env, elem) do
     case unwrap(tm) do
       {:var, name} ->
         case Map.get(env, name) do
-          {:param, idx, {:vec, :f32}} -> {:ok, idx}
+          {:param, idx, {:vec, ^elem}} -> {:ok, idx}
           _ -> :error
         end
 

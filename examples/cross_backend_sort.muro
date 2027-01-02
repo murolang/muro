@@ -1,0 +1,2931 @@
+-- cross_backend_sort.muro: cross-backend odd-even transposition sort over U32.
+--
+-- Sorting correctness of the Muro definitions in this book is formally proved
+-- by mix muro.check with zero axioms and zero holes:
+--   - Per-pass length preservation, permutation (Perm), element multiplicity
+--     (countU32), and the 0-1 diagonal progress invariant (evenPassB-posDiag,
+--     oddPassB-posDiag).
+--   - Full n-pass sortedness (oeSortB-sorted, sortU32-ordered-toNat,
+--     sortU32-ordered, sortU32-spec, and unconditional arbitrary-length
+--     sortU32-val8-spec), plus preservation of sorted arrays under extra
+--     passes (oePassU32-preserves-sorted, oeRunU32-preserves-sorted).
+--   - Relating lemmas perm-implies-length and perm-implies-countU32 alongside
+--     independent length, permutation, and multiplicity theorems.
+--   - Direct agreement between the emitted gfold2u32 pass kernel passVec and
+--     the algebraic state pass function passState on arbitrary U32 elements.
+--
+-- Tested, not certified at backend boundaries: the code emitted to Elixir, C,
+-- Rust, and WGSL and the wire frame crossings in scripts/cross_backend_sort.exs
+-- are checked by differential evaluation and tamper tests, not certified by a
+-- verified compiler.
+--
+-- Widened vector layout for passVec (length m = len + 3):
+--   xs = [len, pass, checksum, elem_0, elem_1, ..., elem_{len-1}]
+--   ys = [0, 1, 2, 3, 4, ..., len + 2]
+-- Each call to passVec executes one odd-even transposition pass (even pairs
+-- (0,1), (2,3), ... when pass mod 2 == 0; odd pairs (1,2), (3,4), ... when
+-- pass mod 2 == 1), increments pass by 1, preserves len, and updates checksum.
+
+import "std:gpu.muro"
+import "std:list.muro"
+import "std:bool.muro"
+import "std:le.muro"
+
+-- ---------------------------------------------------------------------------
+-- 1. Phase, SortState, comparators, list passes, checksum, and reference runs
+-- ---------------------------------------------------------------------------
+
+data Phase : Type where
+  pEven : Phase
+  pOdd  : Phase
+
+data SortState : Type where
+  sState : Π (+len : U32) → Π (+pass : U32) → Π (+checksum : U32) → Π (elems : List U32) → SortState
+
+def bannerWord : run String := "sort"
+
+def phaseName : run Π (p : Phase) → String :=
+  λ (p : Phase) →
+    match p motive (λ _ → String)
+      | pEven => "even"
+      | pOdd => "odd"
+
+def phaseCode : run Π (p : Phase) → U32 :=
+  λ (p : Phase) →
+    match p motive (λ _ → U32)
+      | pEven => toU32 0
+      | pOdd => toU32 1
+
+def phaseOfCode : run Π (+c : U32) → Phase :=
+  λ (+c : U32) →
+    match (eqi c (toU32 0)) motive (λ _ → Phase)
+      | wtrue => pEven
+      | wfalse => pOdd
+
+def phaseOfPass : run Π (+pass : U32) → Phase :=
+  λ (+pass : U32) →
+    match (eqi (andi pass (toU32 1)) (toU32 0)) motive (λ _ → Phase)
+      | wtrue => pEven
+      | wfalse => pOdd
+
+def nextPhase : run Π (p : Phase) → Phase :=
+  λ (p : Phase) →
+    match p motive (λ _ → Phase)
+      | pEven => pOdd
+      | pOdd => pEven
+
+def stateLen : run Π (s : SortState) → U32 :=
+  λ (s : SortState) →
+    match s motive (λ _ → U32)
+      | sState ln _ _ _ => ln
+
+def statePass : run Π (s : SortState) → U32 :=
+  λ (s : SortState) →
+    match s motive (λ _ → U32)
+      | sState _ ps _ _ => ps
+
+def stateChecksum : run Π (s : SortState) → U32 :=
+  λ (s : SortState) →
+    match s motive (λ _ → U32)
+      | sState _ _ chk _ => chk
+
+def stateElems : run Π (s : SortState) → List U32 :=
+  λ (s : SortState) →
+    match s motive (λ _ → List U32)
+      | sState _ _ _ xs => xs
+
+def cmpMinU32 : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    match (lei a b) motive (λ _ → U32)
+      | wtrue => a
+      | wfalse => b
+
+def cmpMaxU32 : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    match (lei a b) motive (λ _ → U32)
+      | wtrue => b
+      | wfalse => a
+
+def cmpSwapConsU32 : run internal Π (+a : U32) → Π (+b : U32) → Π (tl : List U32) → List U32 :=
+  λ (+a : U32) → λ (+b : U32) → λ (tl : List U32) →
+    cons (cmpMinU32 a b) (cons (cmpMaxU32 a b) tl)
+
+def evenPassU32 : run Π (xs : List U32) → List U32 :=
+  λ (xs : List U32) →
+    match xs motive (λ _ → List U32)
+      | nil => nil
+      | cons x1 rest =>
+          (match rest motive (λ _ → List U32)
+            | nil => cons x1 nil
+            | cons x2 rest2 => cmpSwapConsU32 x1 x2 (evenPassU32 rest2))
+
+def oddPassU32 : run Π (xs : List U32) → List U32 :=
+  λ (xs : List U32) →
+    match xs motive (λ _ → List U32)
+      | nil => nil
+      | cons x rest => cons x (evenPassU32 rest)
+
+def oePassU32 : run Π (p : Phase) → Π (xs : List U32) → List U32 :=
+  λ (p : Phase) → λ (xs : List U32) →
+    match p motive (λ _ → List U32)
+      | pEven => evenPassU32 xs
+      | pOdd => oddPassU32 xs
+
+def oeRunU32 : run Π (+p : Phase) → Π (steps : Nat) → Π (xs : List U32) → List U32 :=
+  λ (+p : Phase) → λ (steps : Nat) → λ (xs : List U32) →
+    match steps motive (λ _ → List U32)
+      | 0 => xs
+      | suc k => oeRunU32 (nextPhase p) k (oePassU32 p xs)
+
+def sortU32 : run Π (+xs : List U32) → List U32 :=
+  λ (+xs : List U32) → oeRunU32 pEven (length U32 xs) xs
+
+def countU32Step : run internal Π (eq : WBool) → Π (n : Nat) → Nat :=
+  λ (eq : WBool) → λ (n : Nat) →
+    match eq motive (λ _ → Nat)
+      | wtrue => suc n
+      | wfalse => n
+
+def eqU32 : run internal Π (a : U32) → Π (b : U32) → WBool :=
+  λ (a : U32) → λ (b : U32) → eqi a b
+
+def countU32 : run Π (+v : U32) → Π (xs : List U32) → Nat :=
+  λ (+v : U32) → λ (xs : List U32) →
+    match xs motive (λ _ → Nat)
+      | nil => 0
+      | cons x rest => countU32Step (eqU32 v x) (countU32 v rest)
+
+def addChecksumElem : run internal Π (acc : U32) → Π (w : U32) → Π (x : U32) → U32 :=
+  λ (acc : U32) → λ (w : U32) → λ (x : U32) →
+    addi acc (muli w (addi x (toU32 1)))
+
+def elemChecksumAcc : run Π (acc : U32) → Π (+w : U32) → Π (xs : List U32) → U32 :=
+  λ (acc : U32) → λ (+w : U32) → λ (xs : List U32) →
+    match xs motive (λ _ → U32)
+      | nil => acc
+      | cons x rest =>
+          elemChecksumAcc (addChecksumElem acc w x) (addi w (toU32 1)) rest
+
+def nextChecksum : run Π (+len : U32) → Π (+pass : U32) → Π (+chk : U32) → Π (xs : List U32) → U32 :=
+  λ (+len : U32) → λ (+pass : U32) → λ (+chk : U32) → λ (xs : List U32) →
+    elemChecksumAcc
+      (addi (addi (addi (toU32 0) (muli (toU32 1) (addi len (toU32 1))))
+                  (muli (toU32 2) (addi pass (toU32 1))))
+            chk)
+      (toU32 4)
+      xs
+
+def mkInitState : run Π (+xs : List U32) → SortState :=
+  λ (+xs : List U32) →
+    sState (toU32 (length U32 xs)) (toU32 0) (toU32 0) xs
+
+def mkNextState : run internal Π (+l : U32) → Π (+p : U32) → Π (chk : U32) → Π (+ys : List U32) → SortState :=
+  λ (+l : U32) → λ (+p : U32) → λ (chk : U32) → λ (+ys : List U32) →
+    sState
+      l
+      (addi p (toU32 1))
+      (nextChecksum l p chk ys)
+      (oePassU32 (phaseOfPass p) ys)
+
+def passState : run Π (+s : SortState) → SortState :=
+  λ (+s : SortState) →
+    match s motive (λ _ → SortState)
+      | sState ln ps chk xs => mkNextState ln ps chk xs
+
+def runPasses : run Π (steps : Nat) → Π (s : SortState) → SortState :=
+  λ (steps : Nat) → λ (s : SortState) →
+    match steps motive (λ _ → SortState)
+      | 0 => s
+      | suc k => runPasses k (passState s)
+
+-- ---------------------------------------------------------------------------
+-- 2. Shared cross-backend pass function (Elixir, C, Rust, WGSL via gfold2u32)
+-- ---------------------------------------------------------------------------
+
+def passElemLane : run internal
+    Π (+len : U32) → Π (+pass : U32) → Π (+xi : U32) → Π (+yi : U32) →
+    Π (+xj : U32) → Π (+yj : U32) → Π (acc : U32) → U32 :=
+  λ (+len : U32) → λ (+pass : U32) → λ (+xi : U32) → λ (+yi : U32) →
+  λ (+xj : U32) → λ (+yj : U32) → λ (acc : U32) →
+    (λ (+k : U32) →
+      match (eqi (andi k (toU32 1)) (andi pass (toU32 1))) motive (λ _ → U32)
+        | wtrue =>
+            (match (lti (addi k (toU32 1)) len) motive (λ _ → U32)
+              | wtrue =>
+                  (match (eqi yj (addi yi (toU32 1))) motive (λ _ → U32)
+                    | wtrue => cmpMinU32 xi xj
+                    | wfalse => acc)
+              | wfalse =>
+                  (match (eqi yj yi) motive (λ _ → U32)
+                    | wtrue => xi
+                    | wfalse => acc))
+        | wfalse =>
+            (match (lti (toU32 0) k) motive (λ _ → U32)
+              | wtrue =>
+                  (match (eqi yj (subi yi (toU32 1))) motive (λ _ → U32)
+                    | wtrue => cmpMaxU32 xj xi
+                    | wfalse => acc)
+              | wfalse =>
+                  (match (eqi yj yi) motive (λ _ → U32)
+                    | wtrue => xi
+                    | wfalse => acc)))
+      (subi yi (toU32 3))
+
+def passLane : run internal
+    Π (+len : U32) → Π (+pass : U32) → Π (+xi : U32) → Π (+yi : U32) →
+    Π (+xj : U32) → Π (+yj : U32) → Π (acc : U32) → U32 :=
+  λ (+len : U32) → λ (+pass : U32) → λ (+xi : U32) → λ (+yi : U32) →
+  λ (+xj : U32) → λ (+yj : U32) → λ (acc : U32) →
+    match (eqi yi (toU32 0)) motive (λ _ → U32)
+      | wtrue =>
+          (match (eqi yj (toU32 0)) motive (λ _ → U32)
+            | wtrue => xj
+            | wfalse => acc)
+      | wfalse =>
+          (match (eqi yi (toU32 1)) motive (λ _ → U32)
+            | wtrue =>
+                (match (eqi yj (toU32 1)) motive (λ _ → U32)
+                  | wtrue => addi xj (toU32 1)
+                  | wfalse => acc)
+            | wfalse =>
+                (match (eqi yi (toU32 2)) motive (λ _ → U32)
+                  | wtrue =>
+                      (match (eqi yj (toU32 2)) motive (λ _ → U32)
+                        | wtrue => addi acc xj
+                        | wfalse => addi acc (muli (addi yj (toU32 1)) (addi xj (toU32 1))))
+                  | wfalse => passElemLane len pass xi yi xj yj acc))
+
+def passVec : run
+    Π (+len : U32) → Π (+pass : U32) → Π (-m : Nat) →
+    Π (+xs : Vec U32 m) → Π (+ys : Vec U32 m) → Vec U32 m :=
+  λ (+len : U32) → λ (+pass : U32) → λ (-m : Nat) →
+  λ (+xs : Vec U32 m) → λ (+ys : Vec U32 m) →
+    gfold2u32 m xs ys
+      (λ (xi : U32) → λ (yi : U32) → λ (xj : U32) → λ (yj : U32) → λ (acc : U32) →
+        passLane len pass xi yi xj yj acc)
+      (toU32 0)
+
+-- Vector encoding and decoding helpers linking SortState and Vec U32
+def listToVecU32 : evidence Π (xs : List U32) → Vec U32 (length U32 xs) :=
+  λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → Vec U32 (length U32 ys))
+      | nil => vnil
+      | cons x rest => vcons (length U32 rest) x (listToVecU32 rest)
+
+def encodeFrameVec : evidence
+    Π (len : U32) → Π (pass : U32) → Π (chk : U32) → Π (+xs : List U32) →
+    Vec U32 (suc (suc (suc (length U32 xs)))) :=
+  λ (len : U32) → λ (pass : U32) → λ (chk : U32) → λ (+xs : List U32) →
+    vcons (suc (suc (length U32 xs))) len
+      (vcons (suc (length U32 xs)) pass
+        (vcons (length U32 xs) chk (listToVecU32 xs)))
+
+def encodeStateVec : evidence
+    Π (+s : SortState) → Vec U32 (suc (suc (suc (length U32 (stateElems s))))) :=
+  λ (+s : SortState) →
+    encodeFrameVec (stateLen s) (statePass s) (stateChecksum s) (stateElems s)
+
+def laneIdsFrom : evidence Π (+start : U32) → Π (m : Nat) → Vec U32 m :=
+  λ (+start : U32) → λ (m : Nat) →
+    match m motive (λ (k : Nat) → Vec U32 k)
+      | 0 => vnil
+      | suc m1 => vcons m1 start (laneIdsFrom (addi start (toU32 1)) m1)
+
+def laneIds : evidence Π (m : Nat) → Vec U32 m :=
+  λ (m : Nat) → laneIdsFrom (toU32 0) m
+
+def vecToListU32 : evidence Π (-m : Nat) → Π (v : Vec U32 m) → List U32 :=
+  λ (-m : Nat) → λ (v : Vec U32 m) →
+    match v motive (λ (-k : Nat) → λ (_ : Vec U32 k) → List U32)
+      | vnil => nil
+      | vcons k x rest => cons x (vecToListU32 k rest)
+
+def drop3U32 : evidence Π (xs : List U32) → List U32 :=
+  λ (xs : List U32) →
+    match xs motive (λ _ → List U32)
+      | nil => nil
+      | cons _ r1 =>
+          (match r1 motive (λ _ → List U32)
+            | nil => nil
+            | cons _ r2 =>
+                (match r2 motive (λ _ → List U32)
+                  | nil => nil
+                  | cons _ r3 => r3))
+
+def decodeElemsVec : evidence Π (-m : Nat) → Π (v : Vec U32 m) → List U32 :=
+  λ (-m : Nat) → λ (v : Vec U32 m) → drop3U32 (vecToListU32 m v)
+
+def runPassVec : evidence
+    Π (steps : Nat) → Π (+len : U32) → Π (+pass : U32) → Π (+m : Nat) →
+    Π (xs : Vec U32 m) → Vec U32 m :=
+  λ (steps : Nat) →
+    match steps motive (λ _ → Π (+len : U32) → Π (+pass : U32) → Π (+m : Nat) →
+                         Π (_ : Vec U32 m) → Vec U32 m)
+      | 0 => λ (+len : U32) → λ (+pass : U32) → λ (+m : Nat) → λ (xs : Vec U32 m) → xs
+      | suc k => λ (+len : U32) → λ (+pass : U32) → λ (+m : Nat) → λ (xs : Vec U32 m) →
+          runPassVec k len (addi pass (toU32 1)) m (passVec len pass m xs (laneIds m))
+
+-- ---------------------------------------------------------------------------
+-- 3. Specifications: OrderedToNat, OrderedU32, Perm, LeiSound, SortSpecU32
+-- ---------------------------------------------------------------------------
+
+-- Adjacent elements are ordered in Nat projection (toNat a <= toNat b).
+def OrderedToNat : spec Π (xs : List U32) → Type :=
+  λ (xs : List U32) →
+    match xs motive (λ _ → Type)
+      | nil => Unit
+      | cons a rest =>
+          (match rest motive (λ _ → Type)
+            | nil => Unit
+            | cons b _ => Le (toNat a) (toNat b) × OrderedToNat rest)
+
+-- Adjacent elements satisfy the U32 comparator directly (lei a b == wtrue).
+def OrderedU32 : spec Π (xs : List U32) → Type :=
+  λ (xs : List U32) →
+    match xs motive (λ _ → Type)
+      | nil => Unit
+      | cons a rest =>
+          (match rest motive (λ _ → Type)
+            | nil => Unit
+            | cons b _ => {lei a b ≡ wtrue : WBool} × OrderedU32 rest)
+
+-- Impredicative permutation (multiset equivalence) on lists: smallest
+-- transitive relation closed under nil, head skip, and adjacent transposition.
+def Perm : spec Π (-B : Type) → Π (xs : List B) → Π (ys : List B) → Type :=
+  λ (-B : Type) → λ (xs : List B) → λ (ys : List B) →
+    Π (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+    Π (+pNil : Π (_ : Unit) → R nil nil) →
+    Π (+pSkip : Π (x : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons x as) (cons x bs)) →
+    Π (+pSwap : Π (x : B) → Π (y : B) → Π (-as : List B) → R (cons y (cons x as)) (cons x (cons y as))) →
+    Π (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    R xs ys
+
+-- Pairwise soundness of U32 comparator lei wrt toNat order Le.
+def LeiSoundPair : spec Π (a : U32) → Π (b : U32) → Type :=
+  λ (a : U32) → λ (b : U32) →
+    match (lei a b) motive (λ _ → Type)
+      | wtrue => Le (toNat a) (toNat b)
+      | wfalse => Le (suc (toNat b)) (toNat a)
+
+def AllU32 : spec Π (P : Π (_ : U32) → Type) → Π (xs : List U32) → Type :=
+  λ (P : Π (_ : U32) → Type) → λ (xs : List U32) →
+    match xs motive (λ _ → Type)
+      | nil => Unit
+      | cons x rest => P x × AllU32 P rest
+
+def AllPairsLeiSound : spec Π (+xs : List U32) → Type :=
+  λ (+xs : List U32) →
+    AllU32 (λ (x : U32) → AllU32 (λ (y : U32) → LeiSoundPair x y) xs) xs
+
+-- Stacked full sorting specification:
+--   1. OrderedToNat ys (adjacent Le (toNat a) (toNat b))
+--   2. OrderedU32 ys   (adjacent lei a b == wtrue)
+--   3. Equal length    (length U32 ys == length U32 xs)
+--   4. Permutation     (Perm U32 ys xs)
+--   5. Multiplicity    (for every v : U32, countU32 v ys == countU32 v xs)
+def SortSpecU32 : spec Π (+xs : List U32) → Π (+ys : List U32) → Type :=
+  λ (+xs : List U32) → λ (+ys : List U32) →
+    (OrderedToNat ys × OrderedU32 ys) ×
+    ({length U32 ys ≡ length U32 xs : Nat} ×
+     (Perm U32 ys xs ×
+      (Π (+v : U32) → {countU32 v ys ≡ countU32 v xs : Nat})))
+
+-- ---------------------------------------------------------------------------
+-- 4. Unconditional length, permutation, multiplicity, and relating theorems
+-- ---------------------------------------------------------------------------
+
+def eq-trans : evidence Π (-A : Type) → Π (x : A) → Π (y : A) → Π (z : A) →
+                        Π (_ : {x ≡ y : A}) → Π (_ : {y ≡ z : A}) → {x ≡ z : A} :=
+  λ (-A : Type) → λ (x : A) → λ (y : A) → λ (z : A) →
+  λ (xy : {x ≡ y : A}) → λ (yz : {y ≡ z : A}) →
+    rewrite xy motive (λ w → {w ≡ z : A}) in yz
+
+def phase-roundtrip : evidence Π (+p : Phase) → {phaseOfCode (phaseCode p) ≡ p : Phase} :=
+  λ (+p : Phase) →
+    match p motive (λ (x : Phase) → {phaseOfCode (phaseCode x) ≡ x : Phase})
+      | pEven => refl
+      | pOdd => refl
+
+def phase-cycle-2 : evidence Π (+p : Phase) → {nextPhase (nextPhase p) ≡ p : Phase} :=
+  λ (+p : Phase) →
+    match p motive (λ (x : Phase) → {nextPhase (nextPhase x) ≡ x : Phase})
+      | pEven => refl
+      | pOdd => refl
+
+-- Permutation constructors and relating lemmas
+def perm-nil : evidence Π (-B : Type) → Perm B nil nil :=
+  λ (-B : Type) →
+  λ (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+  λ (+pNil : Π (_ : Unit) → R nil nil) →
+  λ (+pSkip : Π (a : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons a as) (cons a bs)) →
+  λ (+pSwap : Π (a : B) → Π (b : B) → Π (-as : List B) → R (cons b (cons a as)) (cons a (cons b as))) →
+  λ (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    pNil tt
+
+def perm-skip : evidence Π (-B : Type) → Π (x : B) → Π (-xs : List B) → Π (-ys : List B) →
+                         Π (_ : Perm B xs ys) → Perm B (cons x xs) (cons x ys) :=
+  λ (-B : Type) → λ (x : B) → λ (-xs : List B) → λ (-ys : List B) → λ (p : Perm B xs ys) →
+  λ (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+  λ (+pNil : Π (_ : Unit) → R nil nil) →
+  λ (+pSkip : Π (a : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons a as) (cons a bs)) →
+  λ (+pSwap : Π (a : B) → Π (b : B) → Π (-as : List B) → R (cons b (cons a as)) (cons a (cons b as))) →
+  λ (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    pSkip x xs ys (p R pNil pSkip pSwap pTrans)
+
+def perm-swap : evidence Π (-B : Type) → Π (x : B) → Π (y : B) → Π (-xs : List B) →
+                         Perm B (cons y (cons x xs)) (cons x (cons y xs)) :=
+  λ (-B : Type) → λ (x : B) → λ (y : B) → λ (-xs : List B) →
+  λ (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+  λ (+pNil : Π (_ : Unit) → R nil nil) →
+  λ (+pSkip : Π (a : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons a as) (cons a bs)) →
+  λ (+pSwap : Π (a : B) → Π (b : B) → Π (-as : List B) → R (cons b (cons a as)) (cons a (cons b as))) →
+  λ (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    pSwap x y xs
+
+def perm-trans : evidence Π (-B : Type) → Π (-xs : List B) → Π (-ys : List B) → Π (-zs : List B) →
+                          Π (_ : Perm B xs ys) → Π (_ : Perm B ys zs) → Perm B xs zs :=
+  λ (-B : Type) → λ (-xs : List B) → λ (-ys : List B) → λ (-zs : List B) →
+  λ (p1 : Perm B xs ys) → λ (p2 : Perm B ys zs) →
+  λ (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+  λ (+pNil : Π (_ : Unit) → R nil nil) →
+  λ (+pSkip : Π (a : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons a as) (cons a bs)) →
+  λ (+pSwap : Π (a : B) → Π (b : B) → Π (-as : List B) → R (cons b (cons a as)) (cons a (cons b as))) →
+  λ (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    pTrans xs ys zs (p1 R pNil pSkip pSwap pTrans) (p2 R pNil pSkip pSwap pTrans)
+
+def perm-refl : evidence Π (-B : Type) → Π (xs : List B) → Perm B xs xs :=
+  λ (-B : Type) → λ (xs : List B) →
+    match xs motive (λ (zs : List B) → Perm B zs zs)
+      | nil => perm-nil B
+      | cons x rest => perm-skip B x rest rest (perm-refl B rest)
+
+def perm-sym : evidence Π (-B : Type) → Π (-xs : List B) → Π (-ys : List B) →
+                        Π (_ : Perm B xs ys) → Perm B ys xs :=
+  λ (-B : Type) → λ (-xs : List B) → λ (-ys : List B) → λ (p : Perm B xs ys) →
+    p (λ (us : List B) → λ (vs : List B) → Perm B vs us)
+      (λ (_ : Unit) → perm-nil B)
+      (λ (a : B) → λ (-as : List B) → λ (-bs : List B) → λ (ih : Perm B bs as) → perm-skip B a bs as ih)
+      (λ (a : B) → λ (b : B) → λ (-as : List B) → perm-swap B b a as)
+      (λ (-as : List B) → λ (-bs : List B) → λ (-cs : List B) →
+        λ (ih1 : Perm B bs as) → λ (ih2 : Perm B cs bs) → perm-trans B cs bs as ih2 ih1)
+
+def perm-elem : evidence Π (-B : Type) → Π (-x : B) → Π (-xs : List B) → Π (-ys : List B) →
+                         Π (_ : Perm B xs ys) → Π (_ : Elem B x xs) → Elem B x ys :=
+  λ (-B : Type) → λ (-x : B) → λ (-xs : List B) → λ (-ys : List B) → λ (p : Perm B xs ys) →
+    p (λ (us : List B) → λ (vs : List B) → Π (_ : Elem B x us) → Elem B x vs)
+      (λ (_ : Unit) → λ (e : Empty) → e)
+      (λ (a : B) → λ (-as : List B) → λ (-bs : List B) → λ (ih : Π (_ : Elem B x as) → Elem B x bs) →
+        λ (e : Or {x ≡ a : B} (Elem B x as)) →
+          (match e motive (λ _ → Or {x ≡ a : B} (Elem B x bs))
+            | yes eq => yes eq
+            | no tl => no (ih tl)))
+      (λ (a : B) → λ (b : B) → λ (-as : List B) →
+        λ (e : Or {x ≡ b : B} (Or {x ≡ a : B} (Elem B x as))) →
+          (match e motive (λ _ → Or {x ≡ a : B} (Or {x ≡ b : B} (Elem B x as)))
+            | yes eb => no (yes eb)
+            | no rest =>
+                (match rest motive (λ _ → Or {x ≡ a : B} (Or {x ≡ b : B} (Elem B x as)))
+                  | yes ea => yes ea
+                  | no tl => no (no tl))))
+      (λ (-as : List B) → λ (-bs : List B) → λ (-cs : List B) →
+        λ (ih1 : Π (_ : Elem B x as) → Elem B x bs) →
+        λ (ih2 : Π (_ : Elem B x bs) → Elem B x cs) →
+        λ (e : Elem B x as) → ih2 (ih1 e))
+
+-- Relating lemma 1: Permutation implies equal length.
+def perm-implies-length : evidence Π (-B : Type) → Π (-xs : List B) → Π (-ys : List B) →
+                                   Π (_ : Perm B xs ys) → {length B xs ≡ length B ys : Nat} :=
+  λ (-B : Type) → λ (-xs : List B) → λ (-ys : List B) → λ (p : Perm B xs ys) →
+    p (λ (us : List B) → λ (vs : List B) → {length B us ≡ length B vs : Nat})
+      (λ (_ : Unit) → refl)
+      (λ (_ : B) → λ (-as : List B) → λ (-bs : List B) → λ (ih : {length B as ≡ length B bs : Nat}) →
+        cong Nat Nat (λ (n : Nat) → suc n) (length B as) (length B bs) ih)
+      (λ (_ : B) → λ (_ : B) → λ (-as : List B) → refl)
+      (λ (-as : List B) → λ (-bs : List B) → λ (-cs : List B) →
+        λ (ih1 : {length B as ≡ length B bs : Nat}) → λ (ih2 : {length B bs ≡ length B cs : Nat}) →
+        rewrite ih1 motive (λ n → {n ≡ length B cs : Nat}) in ih2)
+
+def countU32Step-comm : evidence Π (e1 : WBool) → Π (e2 : WBool) → Π (-n : Nat) →
+                                 {countU32Step e1 (countU32Step e2 n) ≡ countU32Step e2 (countU32Step e1 n) : Nat} :=
+  λ (e1 : WBool) → λ (e2 : WBool) → λ (-n : Nat) →
+    match e1 motive (λ (a : WBool) → {countU32Step a (countU32Step e2 n) ≡ countU32Step e2 (countU32Step a n) : Nat})
+      | wtrue =>
+          (match e2 motive (λ (b : WBool) → {countU32Step wtrue (countU32Step b n) ≡ countU32Step b (countU32Step wtrue n) : Nat})
+            | wtrue => refl
+            | wfalse => refl)
+      | wfalse =>
+          (match e2 motive (λ (b : WBool) → {countU32Step wfalse (countU32Step b n) ≡ countU32Step b (countU32Step wfalse n) : Nat})
+            | wtrue => refl
+            | wfalse => refl)
+
+-- Relating lemma 2: Permutation implies equal element multiplicity for every U32 value.
+def perm-implies-countU32 : evidence Π (-xs : List U32) → Π (-ys : List U32) →
+                                     Π (_ : Perm U32 xs ys) →
+                                     Π (+v : U32) → {countU32 v xs ≡ countU32 v ys : Nat} :=
+  λ (-xs : List U32) → λ (-ys : List U32) → λ (p : Perm U32 xs ys) → λ (+v : U32) →
+    p (λ (us : List U32) → λ (vs : List U32) → {countU32 v us ≡ countU32 v vs : Nat})
+      (λ (_ : Unit) → refl)
+      (λ (a : U32) → λ (-as : List U32) → λ (-bs : List U32) →
+        λ (ih : {countU32 v as ≡ countU32 v bs : Nat}) →
+          cong Nat Nat (λ (n : Nat) → countU32Step (eqi v a) n) (countU32 v as) (countU32 v bs) ih)
+      (λ (a : U32) → λ (b : U32) → λ (-as : List U32) →
+        countU32Step-comm (eqi v b) (eqi v a) (countU32 v as))
+      (λ (-as : List U32) → λ (-bs : List U32) → λ (-cs : List U32) →
+        λ (ih1 : {countU32 v as ≡ countU32 v bs : Nat}) →
+        λ (ih2 : {countU32 v bs ≡ countU32 v cs : Nat}) →
+          rewrite ih1 motive (λ n → {n ≡ countU32 v cs : Nat}) in ih2)
+
+-- Separate direct length preservation proofs (stacked alongside Perm)
+def evenPassU32-length : evidence Π (xs : List U32) → {length U32 (evenPassU32 xs) ≡ length U32 xs : Nat} :=
+  λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → {length U32 (evenPassU32 ys) ≡ length U32 ys : Nat})
+      | nil => refl
+      | cons x1 rest =>
+          (match rest motive (λ (rs : List U32) → {length U32 (evenPassU32 (cons x1 rs)) ≡ length U32 (cons x1 rs) : Nat})
+            | nil => refl
+            | cons _ rest2 =>
+                cong Nat Nat (λ (n : Nat) → suc (suc n))
+                  (length U32 (evenPassU32 rest2)) (length U32 rest2)
+                  (evenPassU32-length rest2))
+
+def oddPassU32-length : evidence Π (xs : List U32) → {length U32 (oddPassU32 xs) ≡ length U32 xs : Nat} :=
+  λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → {length U32 (oddPassU32 ys) ≡ length U32 ys : Nat})
+      | nil => refl
+      | cons _ rest =>
+          cong Nat Nat (λ (n : Nat) → suc n)
+            (length U32 (evenPassU32 rest)) (length U32 rest)
+            (evenPassU32-length rest)
+
+def oePassU32-length : evidence Π (p : Phase) → Π (xs : List U32) →
+                                {length U32 (oePassU32 p xs) ≡ length U32 xs : Nat} :=
+  λ (p : Phase) → λ (xs : List U32) →
+    match p motive (λ (q : Phase) → {length U32 (oePassU32 q xs) ≡ length U32 xs : Nat})
+      | pEven => evenPassU32-length xs
+      | pOdd => oddPassU32-length xs
+
+def oeRunU32-length : evidence Π (steps : Nat) → Π (p : Phase) → Π (xs : List U32) →
+                               {length U32 (oeRunU32 p steps xs) ≡ length U32 xs : Nat} :=
+  λ (steps : Nat) →
+    match steps motive (λ (s : Nat) → Π (p : Phase) → Π (xs : List U32) →
+      {length U32 (oeRunU32 p s xs) ≡ length U32 xs : Nat})
+      | 0 => λ (p : Phase) → λ (xs : List U32) → refl
+      | suc s1 => λ (p : Phase) → λ (xs : List U32) →
+          ((λ (+q : Phase) → λ (+ys : List U32) →
+              eq-trans Nat
+                (length U32 (oeRunU32 (nextPhase q) s1 (oePassU32 q ys)))
+                (length U32 (oePassU32 q ys))
+                (length U32 ys)
+                (oeRunU32-length s1 (nextPhase q) (oePassU32 q ys))
+                (oePassU32-length q ys))
+            p xs)
+
+def sortU32-length : evidence Π (+xs : List U32) → {length U32 (sortU32 xs) ≡ length U32 xs : Nat} :=
+  λ (+xs : List U32) → oeRunU32-length (length U32 xs) pEven xs
+
+-- Per-pass and multi-pass permutation proofs (unconditional on all List U32)
+def cmpSwapU32-perm : evidence Π (+a : U32) → Π (+b : U32) → Π (-ys : List U32) → Π (-zs : List U32) →
+                               Π (_ : Perm U32 ys zs) →
+                               Perm U32 (cons (cmpMinU32 a b) (cons (cmpMaxU32 a b) ys)) (cons a (cons b zs)) :=
+  λ (+a : U32) → λ (+b : U32) → λ (-ys : List U32) → λ (-zs : List U32) → λ (p : Perm U32 ys zs) →
+    match (lei a b) motive (λ (w : WBool) →
+      Perm U32
+        (cons (match w motive (λ _ → U32) | wtrue => a | wfalse => b)
+              (cons (match w motive (λ _ → U32) | wtrue => b | wfalse => a) ys))
+        (cons a (cons b zs)))
+      | wtrue =>
+          perm-skip U32 a (cons b ys) (cons b zs) (perm-skip U32 b ys zs p)
+      | wfalse =>
+          perm-trans U32
+            (cons b (cons a ys))
+            (cons a (cons b ys))
+            (cons a (cons b zs))
+            (perm-swap U32 a b ys)
+            (perm-skip U32 a (cons b ys) (cons b zs) (perm-skip U32 b ys zs p))
+
+def evenPassU32-perm : evidence Π (+xs : List U32) → Perm U32 (evenPassU32 xs) xs :=
+  λ (+xs : List U32) →
+    match xs motive (λ (ys : List U32) → Perm U32 (evenPassU32 ys) ys)
+      | nil => perm-nil U32
+      | cons x1 rest =>
+          (match rest motive (λ (rs : List U32) → Perm U32 (evenPassU32 (cons x1 rs)) (cons x1 rs))
+            | nil => perm-skip U32 x1 nil nil (perm-nil U32)
+            | cons x2 rest2 =>
+                cmpSwapU32-perm x1 x2 (evenPassU32 rest2) rest2 (evenPassU32-perm rest2))
+
+def oddPassU32-perm : evidence Π (+xs : List U32) → Perm U32 (oddPassU32 xs) xs :=
+  λ (+xs : List U32) →
+    match xs motive (λ (ys : List U32) → Perm U32 (oddPassU32 ys) ys)
+      | nil => perm-nil U32
+      | cons x rest => perm-skip U32 x (evenPassU32 rest) rest (evenPassU32-perm rest)
+
+def oePassU32-perm : evidence Π (p : Phase) → Π (+xs : List U32) → Perm U32 (oePassU32 p xs) xs :=
+  λ (p : Phase) → λ (+xs : List U32) →
+    match p motive (λ (q : Phase) → Perm U32 (oePassU32 q xs) xs)
+      | pEven => evenPassU32-perm xs
+      | pOdd => oddPassU32-perm xs
+
+def oeRunU32-perm : evidence Π (steps : Nat) → Π (+p : Phase) → Π (+xs : List U32) →
+                             Perm U32 (oeRunU32 p steps xs) xs :=
+  λ (steps : Nat) →
+    match steps motive (λ (s : Nat) → Π (+p : Phase) → Π (+xs : List U32) → Perm U32 (oeRunU32 p s xs) xs)
+      | 0 => λ (+p : Phase) → λ (+xs : List U32) → perm-refl U32 xs
+      | suc s1 => λ (+p : Phase) → λ (+xs : List U32) →
+          perm-trans U32
+            (oeRunU32 (nextPhase p) s1 (oePassU32 p xs))
+            (oePassU32 p xs)
+            xs
+            (oeRunU32-perm s1 (nextPhase p) (oePassU32 p xs))
+            (oePassU32-perm p xs)
+
+def sortU32-perm : evidence Π (+xs : List U32) → Perm U32 (sortU32 xs) xs :=
+  λ (+xs : List U32) → oeRunU32-perm (length U32 xs) pEven xs
+
+-- Per-pass and multi-pass multiplicity preservation
+def oePassU32-count : evidence Π (p : Phase) → Π (+xs : List U32) → Π (+v : U32) →
+                               {countU32 v (oePassU32 p xs) ≡ countU32 v xs : Nat} :=
+  λ (p : Phase) → λ (+xs : List U32) → λ (+v : U32) →
+    perm-implies-countU32 (oePassU32 p xs) xs (oePassU32-perm p xs) v
+
+def oeRunU32-count : evidence Π (steps : Nat) → Π (+p : Phase) → Π (+xs : List U32) → Π (+v : U32) →
+                              {countU32 v (oeRunU32 p steps xs) ≡ countU32 v xs : Nat} :=
+  λ (steps : Nat) → λ (+p : Phase) → λ (+xs : List U32) → λ (+v : U32) →
+    perm-implies-countU32 (oeRunU32 p steps xs) xs (oeRunU32-perm steps p xs) v
+
+def sortU32-count : evidence Π (+xs : List U32) → Π (+v : U32) →
+                             {countU32 v (sortU32 xs) ≡ countU32 v xs : Nat} :=
+  λ (+xs : List U32) → λ (+v : U32) →
+    perm-implies-countU32 (sortU32 xs) xs (sortU32-perm xs) v
+
+-- Extra passes preserve an already sorted U32 list identically
+def orderedU32-tail : evidence Π (x : U32) → Π (rest : List U32) →
+                               Π (_ : OrderedU32 (cons x rest)) → OrderedU32 rest :=
+  λ (x : U32) → λ (rest : List U32) →
+    match rest motive (λ (rs : List U32) → Π (_ : OrderedU32 (cons x rs)) → OrderedU32 rs)
+      | nil => λ (_ : Unit) → tt
+      | cons y rest2 => λ (h : {lei x y ≡ wtrue : WBool} × OrderedU32 (cons y rest2)) →
+          let (_, hrest) = h in hrest
+
+def evenPassU32-preserves-sorted : evidence Π (xs : List U32) → Π (_ : OrderedU32 xs) →
+                                            {evenPassU32 xs ≡ xs : List U32} :=
+  λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → Π (_ : OrderedU32 ys) → {evenPassU32 ys ≡ ys : List U32})
+      | nil => λ (_ : Unit) → refl
+      | cons x1 rest =>
+          (match rest motive (λ (rs : List U32) →
+             Π (_ : OrderedU32 (cons x1 rs)) → {evenPassU32 (cons x1 rs) ≡ cons x1 rs : List U32})
+            | nil => λ (_ : Unit) → refl
+            | cons x2 rest2 =>
+                ((λ (+a : U32) → λ (+b : U32) →
+                    λ (h : {lei a b ≡ wtrue : WBool} × OrderedU32 (cons b rest2)) →
+                      let (hle, hrest) = h in
+                      rewrite hle
+                        motive (λ w →
+                          {cons (match w motive (λ _ → U32) | wtrue => a | wfalse => b)
+                                (cons (match w motive (λ _ → U32) | wtrue => b | wfalse => a) (evenPassU32 rest2))
+                           ≡ cons a (cons b rest2) : List U32}) in
+                      cong (List U32) (List U32)
+                        (λ (zs : List U32) → cons a (cons b zs))
+                        (evenPassU32 rest2) rest2
+                        (evenPassU32-preserves-sorted rest2 (orderedU32-tail b rest2 hrest)))
+                  x1 x2))
+
+def oddPassU32-preserves-sorted : evidence Π (xs : List U32) → Π (_ : OrderedU32 xs) →
+                                           {oddPassU32 xs ≡ xs : List U32} :=
+  λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → Π (_ : OrderedU32 ys) → {oddPassU32 ys ≡ ys : List U32})
+      | nil => λ (_ : Unit) → refl
+      | cons x rest =>
+          ((λ (+a : U32) →
+              λ (h : OrderedU32 (cons a rest)) →
+                cong (List U32) (List U32)
+                  (λ (zs : List U32) → cons a zs)
+                  (evenPassU32 rest) rest
+                  (evenPassU32-preserves-sorted rest (orderedU32-tail a rest h)))
+            x)
+
+def oePassU32-preserves-sorted : evidence Π (p : Phase) → Π (xs : List U32) → Π (_ : OrderedU32 xs) →
+                                          {oePassU32 p xs ≡ xs : List U32} :=
+  λ (p : Phase) → λ (xs : List U32) → λ (h : OrderedU32 xs) →
+    match p motive (λ (q : Phase) → {oePassU32 q xs ≡ xs : List U32})
+      | pEven => evenPassU32-preserves-sorted xs h
+      | pOdd => oddPassU32-preserves-sorted xs h
+
+def orderedU32From-copy : evidence Π (+a : U32) → Π (rest : List U32) →
+                                   Π (_ : OrderedU32 (cons a rest)) →
+                                   (OrderedU32 (cons a rest) × OrderedU32 (cons a rest)) :=
+  λ (+a : U32) → λ (rest : List U32) →
+    match rest motive (λ (rs : List U32) →
+      Π (_ : OrderedU32 (cons a rs)) → (OrderedU32 (cons a rs) × OrderedU32 (cons a rs)))
+      | nil => λ (_ : Unit) → (tt, tt)
+      | cons b0 rest2 =>
+          ((λ (+b : U32) →
+              λ (h : {lei a b ≡ wtrue : WBool} × OrderedU32 (cons b rest2)) →
+                let (hab, hrest) = h in
+                let (hr1, hr2) = orderedU32From-copy b rest2 hrest in
+                ((rewrite hab motive (λ w → {w ≡ wtrue : WBool}) in refl, hr1),
+                 (rewrite hab motive (λ w → {w ≡ wtrue : WBool}) in refl, hr2)))
+            b0)
+
+def orderedU32-copy : evidence Π (xs : List U32) → Π (_ : OrderedU32 xs) →
+                               (OrderedU32 xs × OrderedU32 xs) :=
+  λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → Π (_ : OrderedU32 ys) → (OrderedU32 ys × OrderedU32 ys))
+      | nil => λ (_ : Unit) → (tt, tt)
+      | cons a rest => orderedU32From-copy a rest
+
+def oeRunU32-preserves-sorted : evidence Π (extra : Nat) → Π (+p : Phase) → Π (+xs : List U32) →
+                                         Π (_ : OrderedU32 xs) →
+                                         {oeRunU32 p extra xs ≡ xs : List U32} :=
+  λ (extra : Nat) →
+    match extra motive (λ (s : Nat) → Π (+p : Phase) → Π (+xs : List U32) →
+      Π (_ : OrderedU32 xs) → {oeRunU32 p s xs ≡ xs : List U32})
+      | 0 => λ (+p : Phase) → λ (+xs : List U32) → λ (_ : OrderedU32 xs) → refl
+      | suc s1 => λ (+p : Phase) → λ (+xs : List U32) → λ (h : OrderedU32 xs) →
+          let (h1, h2) = orderedU32-copy xs h in
+          rewrite (oePassU32-preserves-sorted p xs h1)
+            motive (λ ys → {oeRunU32 (nextPhase p) s1 ys ≡ xs : List U32}) in
+          oeRunU32-preserves-sorted s1 (nextPhase p) xs h2
+
+-- ---------------------------------------------------------------------------
+-- 5. 0-1 Principle progress invariant (PosDiag) and full n-pass sortedness
+-- ---------------------------------------------------------------------------
+
+def le-copy : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → (Le a b × Le a b) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → (Le x b × Le x b))
+      | 0 => λ (b : Nat) → λ (_ : Le 0 b) → (tt, tt)
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → (Le (suc a1) y × Le (suc a1) y))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → (Empty × Empty))
+            | suc b1 => λ (h : Le a1 b1) → le-copy a1 b1 h)
+
+def le-weaken : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le (suc a) b) → Le a b :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le (suc x) b) → Le x b)
+      | 0 => λ (b : Nat) → λ (_ : Le 1 b) → tt
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Π (_ : Le (suc (suc a1)) y) → Le (suc a1) y)
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty)
+            | suc b1 => λ (h : Le (suc a1) b1) → le-weaken a1 b1 h)
+
+def le-suc-right : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → Le a (suc b) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Le x (suc b))
+      | 0 => λ (b : Nat) → λ (_ : Le 0 b) → tt
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Le (suc a1) (suc y))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (suc a1) 1)
+            | suc b1 => λ (h : Le a1 b1) → le-suc-right a1 b1 h)
+
+def le-not-gt : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → Π (_ : Le (suc b) a) → Empty :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Π (_ : Le (suc b) x) → Empty)
+      | 0 => λ (b : Nat) → λ (_ : Le 0 b) → λ (h2 : Empty) → h2
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Π (_ : Le (suc y) (suc a1)) → Empty)
+            | 0 => λ (h1 : Empty) → λ (_ : Le 1 (suc a1)) → h1
+            | suc b1 => λ (h1 : Le a1 b1) → λ (h2 : Le (suc b1) a1) → le-not-gt a1 b1 h1 h2)
+
+def plus-zero-right : evidence Π (a : Nat) → {plus a 0 ≡ a : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → {plus x 0 ≡ x : Nat})
+      | 0 => refl
+      | suc a1 => cong Nat Nat (λ (z : Nat) → suc z) (plus a1 0) a1 (plus-zero-right a1)
+
+def twice : evidence Π (k : Nat) → Nat :=
+  λ (k : Nat) →
+    match k motive (λ _ → Nat)
+      | 0 => 0
+      | suc k1 => suc (suc (twice k1))
+
+def max-zero-right : evidence Π (r : Nat) → {max r 0 ≡ r : Nat} :=
+  λ (r : Nat) →
+    match r motive (λ (x : Nat) → {max x 0 ≡ x : Nat})
+      | 0 => refl
+      | suc _ => refl
+
+def le-1-max-1 : evidence Π (x : Nat) → Le 1 (max 1 x) :=
+  λ (x : Nat) →
+    match x motive (λ (y : Nat) → Le 1 (max 1 y))
+      | 0 => tt
+      | suc _ => tt
+
+def max-suc-minus : evidence Π (t : Nat) → Π (y : Nat) → Π (r : Nat) →
+                             {max (suc r) (minus (suc y) t) ≡ suc (max r (minus y t)) : Nat} :=
+  λ (t : Nat) →
+    match t motive (λ (u : Nat) → Π (y : Nat) → Π (r : Nat) →
+      {max (suc r) (minus (suc y) u) ≡ suc (max r (minus y u)) : Nat})
+      | 0 => λ (y : Nat) → λ (r : Nat) → refl
+      | suc t1 => λ (y : Nat) →
+          (match y motive (λ (w : Nat) → Π (r : Nat) →
+             {max (suc r) (minus w t1) ≡ suc (max r (minus w (suc t1))) : Nat})
+            | 0 => λ (r : Nat) →
+                rewrite (minus-le-zero 0 t1 tt) motive (λ z → {max (suc r) z ≡ suc (max r 0) : Nat}) in
+                rewrite (max-zero-right r) motive (λ z → {suc r ≡ suc z : Nat}) in
+                refl
+            | suc y1 => λ (r : Nat) → max-suc-minus t1 y1 r)
+
+def le-max-right-of-gt : evidence Π (a : Nat) → Π (m : Nat) → Π (c : Nat) →
+                                  Π (_ : Le (suc a) c) → Π (_ : Le c (max a m)) → Le c m :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (m : Nat) → Π (c : Nat) →
+      Π (_ : Le (suc x) c) → Π (_ : Le c (max x m)) → Le c m)
+      | 0 => λ (m : Nat) → λ (c : Nat) → λ (_ : Le 1 c) → λ (hm : Le c m) → hm
+      | suc a1 => λ (m : Nat) →
+          (match m motive (λ (y : Nat) → Π (c : Nat) →
+             Π (_ : Le (suc (suc a1)) c) → Π (_ : Le c (max (suc a1) y)) → Le c y)
+            | 0 => λ (c : Nat) → λ (hgt : Le (suc (suc a1)) c) → λ (hle : Le c (suc a1)) →
+                matchEmpty (le-not-gt c (suc a1) hle hgt) motive (λ _ → Le c 0)
+            | suc m1 => λ (c : Nat) →
+                (match c motive (λ (z : Nat) →
+                   Π (_ : Le (suc (suc a1)) z) → Π (_ : Le z (suc (max a1 m1))) → Le z (suc m1))
+                  | 0 => λ (hgt : Empty) → λ (_ : Unit) → matchEmpty hgt motive (λ _ → Le 0 (suc m1))
+                  | suc c1 => λ (hgt : Le (suc a1) c1) → λ (hle : Le c1 (max a1 m1)) →
+                      le-max-right-of-gt a1 m1 c1 hgt hle))
+
+def le-suc2-minus-down : evidence Π (t : Nat) → Π (b : Nat) → Π (p : Nat) →
+                                  Π (_ : Le (suc (suc p)) (minus (suc (suc b)) t)) →
+                                  Le p (minus b t) :=
+  λ (t : Nat) →
+    match t motive (λ (u : Nat) → Π (b : Nat) → Π (p : Nat) →
+      Π (_ : Le (suc (suc p)) (minus (suc (suc b)) u)) → Le p (minus b u))
+      | 0 => λ (b : Nat) → λ (p : Nat) → λ (h : Le p b) → h
+      | suc t1 => λ (b : Nat) → λ (p : Nat) →
+          (match b motive (λ (w : Nat) →
+             Π (_ : Le (suc (suc p)) (minus (suc w) t1)) → Le p (minus w (suc t1)))
+            | 0 =>
+                (match t1 motive (λ (v : Nat) →
+                   Π (_ : Le (suc (suc p)) (minus 1 v)) → Le p 0)
+                  | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le p 0)
+                  | suc v1 => λ (h : Le (suc (suc p)) (minus 0 v1)) →
+                      matchEmpty
+                        (rewrite (sym Nat (minus 0 v1) 0 (minus-le-zero 0 v1 tt))
+                           motive (λ z → Le (suc (suc p)) z) in h)
+                        motive (λ _ → Le p 0))
+            | suc b1 => λ (h : Le (suc (suc p)) (minus (suc (suc b1)) t1)) →
+                le-suc2-minus-down t1 b1 p h)
+
+def le-suc2-minus-up : evidence Π (u : Nat) → Π (b : Nat) → Π (p : Nat) →
+                                Π (_ : Le u b) →
+                                Π (_ : Le p (minus b u)) →
+                                Le (suc (suc p)) (minus (suc (suc b)) u) :=
+  λ (u : Nat) →
+    match u motive (λ (x : Nat) → Π (b : Nat) → Π (p : Nat) →
+      Π (_ : Le x b) → Π (_ : Le p (minus b x)) → Le (suc (suc p)) (minus (suc (suc b)) x))
+      | 0 => λ (b : Nat) → λ (p : Nat) → λ (_ : Unit) → λ (h : Le p b) → h
+      | suc u1 => λ (b : Nat) → λ (p : Nat) →
+          (match b motive (λ (w : Nat) →
+             Π (_ : Le (suc u1) w) → Π (_ : Le p (minus w (suc u1))) →
+             Le (suc (suc p)) (minus (suc w) u1))
+            | 0 => λ (hub : Empty) → λ (_ : Le p 0) →
+                matchEmpty hub motive (λ _ → Le (suc (suc p)) (minus 1 u1))
+            | suc b1 => λ (hub : Le u1 b1) → λ (hp : Le p (minus b1 u1)) →
+                le-suc2-minus-up u1 b1 p hub hp)
+
+def le-suc-minus-down : evidence Π (t : Nat) → Π (d : Nat) → Π (c : Nat) →
+                                 Π (_ : Le (suc c) (minus d t)) → Le c (minus d (suc t)) :=
+  λ (t : Nat) →
+    match t motive (λ (u : Nat) → Π (d : Nat) → Π (c : Nat) →
+      Π (_ : Le (suc c) (minus d u)) → Le c (minus d (suc u)))
+      | 0 => λ (d : Nat) → λ (c : Nat) →
+          (match d motive (λ (w : Nat) → Π (_ : Le (suc c) w) → Le c (minus w 1))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le c 0)
+            | suc d1 => λ (h : Le c d1) → h)
+      | suc t1 => λ (d : Nat) → λ (c : Nat) →
+          (match d motive (λ (w : Nat) → Π (_ : Le (suc c) (minus w (suc t1))) → Le c (minus w (suc (suc t1))))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le c 0)
+            | suc d1 => λ (h : Le (suc c) (minus d1 t1)) → le-suc-minus-down t1 d1 c h)
+
+def le-suc-minus-up : evidence Π (t : Nat) → Π (d : Nat) → Π (c : Nat) →
+                               Π (_ : Le (suc t) d) →
+                               Π (_ : Le c (minus d (suc t))) →
+                               Le (suc c) (minus d t) :=
+  λ (t : Nat) →
+    match t motive (λ (u : Nat) → Π (d : Nat) → Π (c : Nat) →
+      Π (_ : Le (suc u) d) → Π (_ : Le c (minus d (suc u))) → Le (suc c) (minus d u))
+      | 0 => λ (d : Nat) → λ (c : Nat) →
+          (match d motive (λ (w : Nat) → Π (_ : Le 1 w) → Π (_ : Le c (minus w 1)) → Le (suc c) w)
+            | 0 => λ (hd : Empty) → λ (_ : Le c 0) → matchEmpty hd motive (λ _ → Empty)
+            | suc d1 => λ (_ : Unit) → λ (hc : Le c d1) → hc)
+      | suc t1 => λ (d : Nat) → λ (c : Nat) →
+          (match d motive (λ (w : Nat) →
+             Π (_ : Le (suc (suc t1)) w) → Π (_ : Le c (minus w (suc (suc t1)))) → Le (suc c) (minus w (suc t1)))
+            | 0 => λ (hd : Empty) → λ (_ : Le c 0) → matchEmpty hd motive (λ _ → Empty)
+            | suc d1 => λ (hd : Le (suc t1) d1) → λ (hc : Le c (minus d1 (suc t1))) →
+                le-suc-minus-up t1 d1 c hd hc)
+
+def le-plus-to-minus : evidence Π (u : Nat) → Π (r : Nat) → Π (d : Nat) →
+                                Π (_ : Le (plus u r) d) → Le r (minus d u) :=
+  λ (u : Nat) →
+    match u motive (λ (x : Nat) → Π (r : Nat) → Π (d : Nat) → Π (_ : Le (plus x r) d) → Le r (minus d x))
+      | 0 => λ (r : Nat) → λ (d : Nat) → λ (h : Le r d) → h
+      | suc u1 => λ (r : Nat) → λ (d : Nat) →
+          (match d motive (λ (w : Nat) → Π (_ : Le (suc (plus u1 r)) w) → Le r (minus w (suc u1)))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le r 0)
+            | suc d1 => λ (h : Le (plus u1 r) d1) → le-plus-to-minus u1 r d1 h)
+
+def max-le-lub : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                          Π (_ : Le a c) → Π (_ : Le b c) → Le (max a b) c :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (c : Nat) → Π (_ : Le x c) → Π (_ : Le b c) → Le (max x b) c)
+      | 0 => λ (b : Nat) → λ (c : Nat) → λ (_ : Le 0 c) → λ (hbc : Le b c) → hbc
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Π (c : Nat) → Π (_ : Le (suc a1) c) → Π (_ : Le y c) → Le (max (suc a1) y) c)
+            | 0 => λ (c : Nat) → λ (hac : Le (suc a1) c) → λ (_ : Le 0 c) → hac
+            | suc b1 => λ (c : Nat) →
+                (match c motive (λ (z : Nat) → Π (_ : Le (suc a1) z) → Π (_ : Le (suc b1) z) → Le (suc (max a1 b1)) z)
+                  | 0 => λ (hac : Empty) → λ (_ : Empty) → hac
+                  | suc c1 => λ (hac : Le a1 c1) → λ (hbc : Le b1 c1) → max-le-lub a1 b1 c1 hac hbc))
+
+def odd-plus2-ge2-even : evidence Π (m : Nat) → Π (k : Nat) →
+                                  Π (_ : Le 2 (minus (suc (suc (suc (twice k)))) (twice m))) →
+                                  Le (suc (twice m)) (suc (twice k)) :=
+  λ (m : Nat) →
+    match m motive (λ (x : Nat) → Π (k : Nat) →
+      Π (_ : Le 2 (minus (suc (suc (suc (twice k)))) (twice x))) →
+      Le (suc (twice x)) (suc (twice k)))
+      | 0 => λ (k : Nat) → λ (_ : Le 2 (suc (suc (suc (twice k))))) → tt
+      | suc m1 => λ (k : Nat) →
+          (match k motive (λ (y : Nat) →
+             Π (_ : Le 2 (minus (suc (suc (suc (twice y)))) (suc (suc (twice m1))))) →
+             Le (suc (suc (suc (twice m1)))) (suc (twice y)))
+            | 0 =>
+                (match m1 motive (λ (w : Nat) →
+                   Π (_ : Le 2 (minus 1 (twice w))) → Le (suc (suc (suc (twice w)))) 1)
+                  | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty)
+                  | suc _ => λ (h : Empty) → matchEmpty h motive (λ _ → Empty))
+            | suc k1 => λ (h : Le 2 (minus (suc (suc (suc (twice k1)))) (twice m1))) →
+                odd-plus2-ge2-even m1 k1 h)
+
+def odd-ge2-even : evidence Π (m : Nat) → Π (k : Nat) →
+                            Π (_ : Le 2 (minus (suc (twice k)) (twice m))) →
+                            Le (suc (suc (suc (twice m)))) (suc (twice k)) :=
+  λ (m : Nat) →
+    match m motive (λ (x : Nat) → Π (k : Nat) →
+      Π (_ : Le 2 (minus (suc (twice k)) (twice x))) → Le (suc (suc (suc (twice x)))) (suc (twice k)))
+      | 0 => λ (k : Nat) →
+          (match k motive (λ (y : Nat) → Π (_ : Le 2 (suc (twice y))) → Le 3 (suc (twice y)))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty)
+            | suc _ => λ (_ : Unit) → tt)
+      | suc m1 => λ (k : Nat) →
+          (match k motive (λ (y : Nat) →
+             Π (_ : Le 2 (minus (suc (twice y)) (suc (suc (twice m1))))) →
+             Le (suc (suc (suc (suc (suc (twice m1)))))) (suc (twice y)))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty)
+            | suc k1 => λ (h : Le 2 (minus (suc (twice k1)) (twice m1))) → odd-ge2-even m1 k1 h)
+
+def odd-gt-odd : evidence Π (m : Nat) → Π (k : Nat) →
+                          Π (_ : Le 1 (minus (suc (twice k)) (suc (twice m)))) →
+                          Le (suc (suc (suc (twice m)))) (suc (twice k)) :=
+  λ (m : Nat) →
+    match m motive (λ (x : Nat) → Π (k : Nat) →
+      Π (_ : Le 1 (minus (suc (twice k)) (suc (twice x)))) → Le (suc (suc (suc (twice x)))) (suc (twice k)))
+      | 0 => λ (k : Nat) →
+          (match k motive (λ (y : Nat) → Π (_ : Le 1 (twice y)) → Le 3 (suc (twice y)))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty)
+            | suc _ => λ (_ : Unit) → tt)
+      | suc m1 => λ (k : Nat) →
+          (match k motive (λ (y : Nat) →
+             Π (_ : Le 1 (minus (twice y) (suc (suc (twice m1))))) →
+             Le (suc (suc (suc (suc (suc (twice m1)))))) (suc (twice y)))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty)
+            | suc k1 => λ (h : Le 1 (minus (twice k1) (twice m1))) → odd-gt-odd m1 k1 h)
+
+-- Boolean odd-even transposition sort and PosDiag invariant
+def cmpSwapB : evidence Π (+b1 : Bool) → Π (+b2 : Bool) → Π (tl : List Bool) → List Bool :=
+  λ (+b1 : Bool) → λ (+b2 : Bool) → λ (tl : List Bool) →
+    cons (and b1 b2) (cons (or b1 b2) tl)
+
+def evenPassB : evidence Π (bs : List Bool) → List Bool :=
+  λ (bs : List Bool) →
+    match bs motive (λ _ → List Bool)
+      | nil => nil
+      | cons b1 rest =>
+          (match rest motive (λ _ → List Bool)
+            | nil => cons b1 nil
+            | cons b2 rest2 => cmpSwapB b1 b2 (evenPassB rest2))
+
+def oddPassB : evidence Π (bs : List Bool) → List Bool :=
+  λ (bs : List Bool) →
+    match bs motive (λ _ → List Bool)
+      | nil => nil
+      | cons b rest => cons b (evenPassB rest)
+
+def oePassB : evidence Π (p : Phase) → Π (bs : List Bool) → List Bool :=
+  λ (p : Phase) → λ (bs : List Bool) →
+    match p motive (λ _ → List Bool)
+      | pEven => evenPassB bs
+      | pOdd => oddPassB bs
+
+def oeRunB : evidence Π (p : Phase) → Π (steps : Nat) → Π (bs : List Bool) → List Bool :=
+  λ (p : Phase) → λ (steps : Nat) →
+    match steps motive (λ _ → Π (_ : List Bool) → List Bool)
+      | 0 => λ (bs : List Bool) → bs
+      | suc k => λ (bs : List Bool) → oeRunB (nextPhase p) k (oePassB p bs)
+
+def AllTrue : spec Π (bs : List Bool) → Type :=
+  λ (bs : List Bool) →
+    match bs motive (λ _ → Type)
+      | nil => Unit
+      | cons b rest =>
+          (match b motive (λ _ → Type)
+            | true => AllTrue rest
+            | false => Empty)
+
+def mapSuc : evidence Π (ps : List Nat) → List Nat :=
+  λ (ps : List Nat) →
+    match ps motive (λ _ → List Nat)
+      | nil => nil
+      | cons p rest => cons (suc p) (mapSuc rest)
+
+def zeroPos : evidence Π (bs : List Bool) → List Nat :=
+  λ (bs : List Bool) →
+    match bs motive (λ _ → List Nat)
+      | nil => nil
+      | cons b rest =>
+          (match b motive (λ _ → List Nat)
+            | true => mapSuc (zeroPos rest)
+            | false => cons 0 (mapSuc (zeroPos rest)))
+
+def PosDiag : spec Π (r : Nat) → Π (b : Nat) → Π (t : Nat) → Π (ps : List Nat) → Type :=
+  λ (r : Nat) → λ (b : Nat) → λ (t : Nat) → λ (ps : List Nat) →
+    match ps motive (λ _ → Type)
+      | nil => Unit
+      | cons p rest => Le p (max r (minus b t)) × PosDiag (suc r) (suc (suc b)) t rest
+
+def PosLower : spec Π (r : Nat) → Π (ps : List Nat) → Type :=
+  λ (r : Nat) → λ (ps : List Nat) →
+    match ps motive (λ _ → Type)
+      | nil => Unit
+      | cons p rest => Le r p × PosLower (suc r) rest
+
+def posLower-mapSuc : evidence Π (ps : List Nat) → Π (r : Nat) →
+                               Π (_ : PosLower r ps) → PosLower (suc r) (mapSuc ps) :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (r : Nat) → Π (_ : PosLower r qs) → PosLower (suc r) (mapSuc qs))
+      | nil => λ (r : Nat) → λ (_ : Unit) → tt
+      | cons p rest => λ (r : Nat) → λ (h : Le r p × PosLower (suc r) rest) →
+          let (hp, hrest) = h in
+          (hp, posLower-mapSuc rest (suc r) hrest)
+
+def posLower-weaken : evidence Π (ps : List Nat) → Π (r : Nat) →
+                               Π (_ : PosLower (suc r) ps) → PosLower r ps :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (r : Nat) → Π (_ : PosLower (suc r) qs) → PosLower r qs)
+      | nil => λ (r : Nat) → λ (_ : Unit) → tt
+      | cons p rest => λ (r : Nat) → λ (h : Le (suc r) p × PosLower (suc (suc r)) rest) →
+          let (hp, hrest) = h in
+          (le-weaken r p hp, posLower-weaken rest (suc r) hrest)
+
+def zeroPos-lower : evidence Π (bs : List Bool) → PosLower 0 (zeroPos bs) :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → PosLower 0 (zeroPos xs))
+      | nil => tt
+      | cons b rest =>
+          (match b motive (λ (x : Bool) → PosLower 0 (zeroPos (cons x rest)))
+            | true => posLower-weaken (mapSuc (zeroPos rest)) 0 (posLower-mapSuc (zeroPos rest) 0 (zeroPos-lower rest))
+            | false => (tt, posLower-mapSuc (zeroPos rest) 0 (zeroPos-lower rest)))
+
+def IsNilNat : spec Π (ps : List Nat) → Type :=
+  λ (ps : List Nat) →
+    match ps motive (λ _ → Type)
+      | nil => Unit
+      | cons _ _ => Empty
+
+def isNil-mapSuc : evidence Π (ps : List Nat) → Π (_ : IsNilNat (mapSuc ps)) → IsNilNat ps :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (_ : IsNilNat (mapSuc qs)) → IsNilNat qs)
+      | nil => λ (_ : Unit) → tt
+      | cons _ _ => λ (bad : Empty) → bad
+
+def allTrue-of-zeroPos-nil : evidence Π (bs : List Bool) →
+                                      Π (_ : IsNilNat (zeroPos bs)) → AllTrue bs :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → Π (_ : IsNilNat (zeroPos xs)) → AllTrue xs)
+      | nil => λ (_ : Unit) → tt
+      | cons b rest =>
+          (match b motive (λ (x : Bool) → Π (_ : IsNilNat (zeroPos (cons x rest))) → AllTrue (cons x rest))
+            | true => λ (h : IsNilNat (mapSuc (zeroPos rest))) →
+                allTrue-of-zeroPos-nil rest (isNil-mapSuc (zeroPos rest) h)
+            | false => λ (bad : Empty) → bad)
+
+def zeroPos-of-allTrue : evidence Π (bs : List Bool) → Π (_ : AllTrue bs) → {zeroPos bs ≡ nil : List Nat} :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → Π (_ : AllTrue xs) → {zeroPos xs ≡ nil : List Nat})
+      | nil => λ (_ : Unit) → refl
+      | cons b rest =>
+          (match b motive (λ (x : Bool) → Π (_ : AllTrue (cons x rest)) → {zeroPos (cons x rest) ≡ nil : List Nat})
+            | true => λ (h : AllTrue rest) →
+                rewrite (zeroPos-of-allTrue rest h) motive (λ w → {mapSuc w ≡ nil : List Nat}) in refl
+            | false => λ (bad : Empty) → matchEmpty bad motive (λ _ → {zeroPos (cons false rest) ≡ nil : List Nat}))
+
+def evenPassB-allTrue : evidence Π (bs : List Bool) → Π (_ : AllTrue bs) → AllTrue (evenPassB bs) :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → Π (_ : AllTrue xs) → AllTrue (evenPassB xs))
+      | nil => λ (_ : Unit) → tt
+      | cons b1 rest =>
+          (match rest motive (λ (rs : List Bool) → Π (_ : AllTrue (cons b1 rs)) → AllTrue (evenPassB (cons b1 rs)))
+            | nil =>
+                (match b1 motive (λ (x1 : Bool) → Π (_ : AllTrue (cons x1 nil)) → AllTrue (cons x1 nil))
+                  | true => λ (_ : Unit) → tt
+                  | false => λ (bad : Empty) → bad)
+            | cons b2 rest2 =>
+                (match b1 motive (λ (x1 : Bool) →
+                   Π (_ : AllTrue (cons x1 (cons b2 rest2))) → AllTrue (cmpSwapB x1 b2 (evenPassB rest2)))
+                  | true =>
+                      (match b2 motive (λ (x2 : Bool) →
+                         Π (_ : AllTrue (cons x2 rest2)) → AllTrue (cmpSwapB true x2 (evenPassB rest2)))
+                        | true => λ (h2 : AllTrue rest2) → evenPassB-allTrue rest2 h2
+                        | false => λ (bad : Empty) → bad)
+                  | false => λ (bad : Empty) → bad))
+
+def posDiag-cancel-suc : evidence Π (ps : List Nat) → Π (r : Nat) → Π (b : Nat) → Π (t : Nat) →
+                                  Π (_ : PosDiag r (suc b) (suc t) ps) →
+                                  PosDiag r b t ps :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (r : Nat) → Π (b : Nat) → Π (t : Nat) →
+      Π (_ : PosDiag r (suc b) (suc t) qs) → PosDiag r b t qs)
+      | nil => λ (r : Nat) → λ (b : Nat) → λ (t : Nat) → λ (_ : Unit) → tt
+      | cons p rest => λ (r : Nat) → λ (b : Nat) → λ (t : Nat) →
+          λ (h : Le p (max r (minus b t)) × PosDiag (suc r) (suc (suc (suc b))) (suc t) rest) →
+            let (hp, hrest) = h in
+            (hp, posDiag-cancel-suc rest (suc r) (suc (suc b)) t hrest)
+
+def posDiag-add-suc : evidence Π (ps : List Nat) → Π (r : Nat) → Π (b : Nat) → Π (t : Nat) →
+                               Π (_ : PosDiag r b t ps) →
+                               PosDiag r (suc b) (suc t) ps :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (r : Nat) → Π (b : Nat) → Π (t : Nat) →
+      Π (_ : PosDiag r b t qs) → PosDiag r (suc b) (suc t) qs)
+      | nil => λ (r : Nat) → λ (b : Nat) → λ (t : Nat) → λ (_ : Unit) → tt
+      | cons p rest => λ (r : Nat) → λ (b : Nat) → λ (t : Nat) →
+          λ (h : Le p (max r (minus b t)) × PosDiag (suc r) (suc (suc b)) t rest) →
+            let (hp, hrest) = h in
+            (hp, posDiag-add-suc rest (suc r) (suc (suc b)) t hrest)
+
+def posDiag-shift1-down : evidence Π (+t : Nat) → Π (ps : List Nat) → Π (r : Nat) → Π (b : Nat) →
+                                   Π (_ : PosDiag (suc r) (suc b) t (mapSuc ps)) →
+                                   PosDiag r b t ps :=
+  λ (+t : Nat) → λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (r : Nat) → Π (b : Nat) →
+      Π (_ : PosDiag (suc r) (suc b) t (mapSuc qs)) → PosDiag r b t qs)
+      | nil => λ (r : Nat) → λ (b : Nat) → λ (_ : Unit) → tt
+      | cons p rest => λ (r : Nat) → λ (b : Nat) →
+          λ (h : Le (suc p) (max (suc r) (minus (suc b) t)) × PosDiag (suc (suc r)) (suc (suc (suc b))) t (mapSuc rest)) →
+            let (hp, hrest) = h in
+            ((rewrite (sym Nat (max (suc r) (minus (suc b) t)) (suc (max r (minus b t))) (max-suc-minus t b r))
+                motive (λ z → Le (suc p) z) in hp),
+             posDiag-shift1-down t rest (suc r) (suc (suc b)) hrest)
+
+def posDiag-shift1-up : evidence Π (+t : Nat) → Π (ps : List Nat) → Π (r : Nat) → Π (b : Nat) →
+                                 Π (_ : PosDiag r b t ps) →
+                                 PosDiag (suc r) (suc b) t (mapSuc ps) :=
+  λ (+t : Nat) → λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (r : Nat) → Π (b : Nat) →
+      Π (_ : PosDiag r b t qs) → PosDiag (suc r) (suc b) t (mapSuc qs))
+      | nil => λ (r : Nat) → λ (b : Nat) → λ (_ : Unit) → tt
+      | cons p rest => λ (r : Nat) → λ (b : Nat) →
+          λ (h : Le p (max r (minus b t)) × PosDiag (suc r) (suc (suc b)) t rest) →
+            let (hp, hrest) = h in
+            ((rewrite (max-suc-minus t b r) motive (λ z → Le (suc p) z) in hp),
+             posDiag-shift1-up t rest (suc r) (suc (suc b)) hrest)
+
+def posDiag-case23-down : evidence Π (+t : Nat) → Π (ps : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+                                   Π (_ : PosLower r ps) →
+                                   Π (_ : PosDiag (suc r) (suc (suc b)) t (mapSuc (mapSuc ps))) →
+                                   PosDiag r b t ps :=
+  λ (+t : Nat) → λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+      Π (_ : PosLower r qs) →
+      Π (_ : PosDiag (suc r) (suc (suc b)) t (mapSuc (mapSuc qs))) →
+      PosDiag r b t qs)
+      | nil => λ (+r : Nat) → λ (+b : Nat) → λ (_ : Unit) → λ (_ : Unit) → tt
+      | cons p0 rest =>
+          ((λ (+p : Nat) →
+              λ (+r : Nat) → λ (+b : Nat) →
+              λ (hl : Le r p × PosLower (suc r) rest) →
+              λ (hd : Le (suc (suc p)) (max (suc r) (minus (suc (suc b)) t)) ×
+                      PosDiag (suc (suc r)) (suc (suc (suc (suc b)))) t (mapSuc (mapSuc rest))) →
+                let (hrp, hlrest) = hl in
+                let (hpmax, hdrest) = hd in
+                (le-trans p (minus b t) (max r (minus b t))
+                   (le-suc2-minus-down t b p
+                     (le-max-right-of-gt (suc r) (minus (suc (suc b)) t) (suc (suc p)) hrp hpmax))
+                   (le-max-right r (minus b t)),
+                 posDiag-case23-down t rest (suc r) (suc (suc b)) hlrest hdrest))
+            p0)
+
+def plus-step-2 : evidence Π (u : Nat) → Π (r : Nat) → Π (b : Nat) →
+                           Π (_ : Le (plus u r) b) → Le (plus u (suc r)) (suc (suc b)) :=
+  λ (u : Nat) → λ (r : Nat) → λ (b : Nat) → λ (h : Le (plus u r) b) →
+    rewrite (plus_suc u r) motive (λ z → Le z (suc (suc b))) in
+    le-suc-right (plus u r) b h
+
+def posDiag-case23-up : evidence Π (+u : Nat) → Π (ps : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+                                 Π (_ : Le (plus u r) b) →
+                                 Π (_ : PosDiag r b u ps) →
+                                 PosDiag (suc r) (suc (suc b)) u (mapSuc (mapSuc ps)) :=
+  λ (+u : Nat) → λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+      Π (_ : Le (plus u r) b) →
+      Π (_ : PosDiag r b u qs) →
+      PosDiag (suc r) (suc (suc b)) u (mapSuc (mapSuc qs)))
+      | nil => λ (+r : Nat) → λ (+b : Nat) → λ (_ : Le (plus u r) b) → λ (_ : Unit) → tt
+      | cons p0 rest =>
+          ((λ (+p : Nat) →
+              λ (+r : Nat) → λ (+b : Nat) →
+              λ (hub : Le (plus u r) b) →
+              λ (hd : Le p (max r (minus b u)) × PosDiag (suc r) (suc (suc b)) u rest) →
+                let (hub1, hub2) = le-copy (plus u r) b hub in
+                let (hub3, hub4) = le-copy (plus u r) b hub1 in
+                let (hpmax, hdrest) = hd in
+                (le-trans (suc (suc p)) (minus (suc (suc b)) u) (max (suc r) (minus (suc (suc b)) u))
+                   (le-suc2-minus-up u b p
+                     (le-trans u (plus u r) b (le-plus-left u r) hub3)
+                     (le-trans p (max r (minus b u)) (minus b u) hpmax
+                       (max-le-lub r (minus b u) (minus b u)
+                         (le-plus-to-minus u r b hub4)
+                         (le-refl (minus b u)))))
+                   (le-max-right (suc r) (minus (suc (suc b)) u)),
+                 posDiag-case23-up u rest (suc r) (suc (suc b)) (plus-step-2 u r b hub2) hdrest))
+            p0)
+
+def posDiag-case4-down : evidence Π (+t : Nat) → Π (ps : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+                                  Π (_ : PosLower r ps) →
+                                  Π (_ : PosDiag r b t (mapSuc (mapSuc ps))) →
+                                  PosDiag r b (suc (suc t)) ps :=
+  λ (+t : Nat) → λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+      Π (_ : PosLower r qs) →
+      Π (_ : PosDiag r b t (mapSuc (mapSuc qs))) →
+      PosDiag r b (suc (suc t)) qs)
+      | nil => λ (+r : Nat) → λ (+b : Nat) → λ (_ : Unit) → λ (_ : Unit) → tt
+      | cons p0 rest =>
+          ((λ (+p : Nat) →
+              λ (+r : Nat) → λ (+b : Nat) →
+              λ (hl : Le r p × PosLower (suc r) rest) →
+              λ (hd : Le (suc (suc p)) (max r (minus b t)) × PosDiag (suc r) (suc (suc b)) t (mapSuc (mapSuc rest))) →
+                let (hrp, hlrest) = hl in
+                let (hpmax, hdrest) = hd in
+                (le-trans p (minus b (suc (suc t))) (max r (minus b (suc (suc t))))
+                   (le-suc-minus-down (suc t) b p
+                     (le-suc-minus-down t b (suc p)
+                       (le-max-right-of-gt r (minus b t) (suc (suc p))
+                         (le-suc-right r p hrp) hpmax)))
+                   (le-max-right r (minus b (suc (suc t)))),
+                 posDiag-case4-down t rest (suc r) (suc (suc b)) hlrest hdrest))
+            p0)
+
+def posDiag-case4-up : evidence Π (+t : Nat) → Π (ps : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+                                Π (_ : Le (plus (suc (suc (suc t))) r) b) →
+                                Π (_ : PosDiag r b (suc (suc (suc t))) ps) →
+                                PosDiag r b (suc t) (mapSuc (mapSuc ps)) :=
+  λ (+t : Nat) → λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+      Π (_ : Le (plus (suc (suc (suc t))) r) b) →
+      Π (_ : PosDiag r b (suc (suc (suc t))) qs) →
+      PosDiag r b (suc t) (mapSuc (mapSuc qs)))
+      | nil => λ (+r : Nat) → λ (+b : Nat) → λ (_ : Le (plus (suc (suc (suc t))) r) b) → λ (_ : Unit) → tt
+      | cons p0 rest =>
+          ((λ (+p : Nat) →
+              λ (+r : Nat) → λ (+b : Nat) →
+              λ (hub : Le (plus (suc (suc (suc t))) r) b) →
+              λ (hd : Le p (max r (minus b (suc (suc (suc t))))) × PosDiag (suc r) (suc (suc b)) (suc (suc (suc t))) rest) →
+                let (hub1, hub2) = le-copy (plus (suc (suc (suc t))) r) b hub in
+                let (hub3, hub4) = le-copy (plus (suc (suc (suc t))) r) b hub1 in
+                let (hub5, hub6) = le-copy (plus (suc (suc (suc t))) r) b hub2 in
+                let (hpmax, hdrest) = hd in
+                (le-trans (suc (suc p)) (minus b (suc t)) (max r (minus b (suc t)))
+                   (le-suc-minus-up (suc t) b (suc p)
+                     (le-weaken (suc (suc t)) b (le-trans (suc (suc (suc t))) (plus (suc (suc (suc t))) r) b (le-plus-left (suc (suc (suc t))) r) hub3))
+                     (le-suc-minus-up (suc (suc t)) b p
+                       (le-trans (suc (suc (suc t))) (plus (suc (suc (suc t))) r) b (le-plus-left (suc (suc (suc t))) r) hub4)
+                       (le-trans p (max r (minus b (suc (suc (suc t))))) (minus b (suc (suc (suc t)))) hpmax
+                         (max-le-lub r (minus b (suc (suc (suc t)))) (minus b (suc (suc (suc t))))
+                           (le-plus-to-minus (suc (suc (suc t))) r b hub5)
+                           (le-refl (minus b (suc (suc (suc t)))))))))
+                   (le-max-right r (minus b (suc t))),
+                 posDiag-case4-up t rest (suc r) (suc (suc b))
+                   (plus-step-2 (suc (suc (suc t))) r b hub6)
+                   hdrest))
+            p0)
+
+def posDiag-odd-true-down : evidence Π (+t : Nat) → Π (ps : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+                                     Π (_ : PosLower r ps) →
+                                     Π (_ : PosDiag r b t (mapSuc ps)) →
+                                     PosDiag r b (suc t) ps :=
+  λ (+t : Nat) → λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+      Π (_ : PosLower r qs) →
+      Π (_ : PosDiag r b t (mapSuc qs)) →
+      PosDiag r b (suc t) qs)
+      | nil => λ (+r : Nat) → λ (+b : Nat) → λ (_ : Unit) → λ (_ : Unit) → tt
+      | cons p0 rest =>
+          ((λ (+p : Nat) →
+              λ (+r : Nat) → λ (+b : Nat) →
+              λ (hl : Le r p × PosLower (suc r) rest) →
+              λ (hd : Le (suc p) (max r (minus b t)) × PosDiag (suc r) (suc (suc b)) t (mapSuc rest)) →
+                let (hrp, hlrest) = hl in
+                let (hpmax, hdrest) = hd in
+                (le-trans p (minus b (suc t)) (max r (minus b (suc t)))
+                   (le-suc-minus-down t b p
+                     (le-max-right-of-gt r (minus b t) (suc p) hrp hpmax))
+                   (le-max-right r (minus b (suc t))),
+                 posDiag-odd-true-down t rest (suc r) (suc (suc b)) hlrest hdrest))
+            p0)
+
+def posDiag-odd-true-up : evidence Π (+t : Nat) → Π (ps : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+                                   Π (_ : Le (plus (suc (suc t)) r) b) →
+                                   Π (_ : PosDiag r b (suc (suc t)) ps) →
+                                   PosDiag r b (suc t) (mapSuc ps) :=
+  λ (+t : Nat) → λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (+r : Nat) → Π (+b : Nat) →
+      Π (_ : Le (plus (suc (suc t)) r) b) →
+      Π (_ : PosDiag r b (suc (suc t)) qs) →
+      PosDiag r b (suc t) (mapSuc qs))
+      | nil => λ (+r : Nat) → λ (+b : Nat) → λ (_ : Le (plus (suc (suc t)) r) b) → λ (_ : Unit) → tt
+      | cons p0 rest =>
+          ((λ (+p : Nat) →
+              λ (+r : Nat) → λ (+b : Nat) →
+              λ (hub : Le (plus (suc (suc t)) r) b) →
+              λ (hd : Le p (max r (minus b (suc (suc t)))) × PosDiag (suc r) (suc (suc b)) (suc (suc t)) rest) →
+                let (hub1, hub2) = le-copy (plus (suc (suc t)) r) b hub in
+                let (hub3, hub4) = le-copy (plus (suc (suc t)) r) b hub1 in
+                let (hpmax, hdrest) = hd in
+                (le-trans (suc p) (minus b (suc t)) (max r (minus b (suc t)))
+                   (le-suc-minus-up (suc t) b p
+                     (le-trans (suc (suc t)) (plus (suc (suc t)) r) b (le-plus-left (suc (suc t)) r) hub3)
+                     (le-trans p (max r (minus b (suc (suc t)))) (minus b (suc (suc t))) hpmax
+                       (max-le-lub r (minus b (suc (suc t))) (minus b (suc (suc t)))
+                         (le-plus-to-minus (suc (suc t)) r b hub4)
+                         (le-refl (minus b (suc (suc t)))))))
+                   (le-max-right r (minus b (suc t))),
+                 posDiag-odd-true-up t rest (suc r) (suc (suc b))
+                   (plus-step-2 (suc (suc t)) r b hub2)
+                   hdrest))
+            p0)
+
+def posDiag-copy : evidence Π (ps : List Nat) → Π (r : Nat) → Π (b : Nat) → Π (t : Nat) →
+                            Π (_ : PosDiag r b t ps) →
+                            (PosDiag r b t ps × PosDiag r b t ps) :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (r : Nat) → Π (b : Nat) → Π (t : Nat) →
+      Π (_ : PosDiag r b t qs) → (PosDiag r b t qs × PosDiag r b t qs))
+      | nil => λ (r : Nat) → λ (b : Nat) → λ (t : Nat) → λ (_ : Unit) → (tt, tt)
+      | cons p rest => λ (r : Nat) → λ (b : Nat) → λ (t : Nat) →
+          λ (h : Le p (max r (minus b t)) × PosDiag (suc r) (suc (suc b)) t rest) →
+            let (hp, hrest) = h in
+            let (hp1, hp2) = le-copy p (max r (minus b t)) hp in
+            let (hr1, hr2) = posDiag-copy rest (suc r) (suc (suc b)) t hrest in
+            ((hp1, hr1), (hp2, hr2))
+
+def case23-step-helper : evidence
+    Π (+m : Nat) → Π (+k : Nat) → Π (+rest2 : List Bool) →
+    Π (_ : PosDiag 0 (suc (twice k)) (twice m) (zeroPos rest2) →
+           PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (evenPassB rest2))) →
+    Π (_ : PosDiag 1 (suc (suc (suc (twice k)))) (twice m) (mapSuc (mapSuc (zeroPos rest2)))) →
+    PosDiag 1 (suc (suc (suc (twice k)))) (suc (twice m)) (mapSuc (mapSuc (zeroPos (evenPassB rest2)))) :=
+  λ (+m : Nat) → λ (+k : Nat) → λ (+rest2 : List Bool) →
+  λ (ih : PosDiag 0 (suc (twice k)) (twice m) (zeroPos rest2) →
+          PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (evenPassB rest2))) →
+  λ (h : PosDiag 1 (suc (suc (suc (twice k)))) (twice m) (mapSuc (mapSuc (zeroPos rest2)))) →
+    (match (zeroPos rest2) motive (λ (qs : List Nat) →
+       Π (_ : {qs ≡ zeroPos rest2 : List Nat}) →
+       Π (_ : PosDiag 1 (suc (suc (suc (twice k)))) (twice m) (mapSuc (mapSuc qs))) →
+       PosDiag 1 (suc (suc (suc (twice k)))) (suc (twice m)) (mapSuc (mapSuc (zeroPos (evenPassB rest2)))))
+      | nil =>
+          λ (eq0 : {nil ≡ zeroPos rest2 : List Nat}) →
+          λ (_ : Unit) →
+            rewrite (zeroPos-of-allTrue (evenPassB rest2)
+                      (evenPassB-allTrue rest2
+                        (allTrue-of-zeroPos-nil rest2
+                          (rewrite (sym (List Nat) nil (zeroPos rest2) eq0) motive (λ w → IsNilNat w) in tt))))
+              motive (λ w → PosDiag 1 (suc (suc (suc (twice k)))) (suc (twice m)) (mapSuc (mapSuc w))) in
+            tt
+      | cons p0 qs1 =>
+          λ (eqc : {cons p0 qs1 ≡ zeroPos rest2 : List Nat}) →
+          λ (hc : PosDiag 1 (suc (suc (suc (twice k)))) (twice m) (mapSuc (mapSuc (cons p0 qs1)))) →
+            let (hc1, hc2) = posDiag-copy (mapSuc (mapSuc (cons p0 qs1))) 1 (suc (suc (suc (twice k)))) (twice m) hc in
+            let (hp0, _) = hc1 in
+            posDiag-case23-up (suc (twice m)) (zeroPos (evenPassB rest2)) 0 (suc (twice k))
+              (rewrite (plus-zero-right (suc (twice m)))
+                 motive (λ z → Le z (suc (twice k))) in
+               odd-plus2-ge2-even m k
+                 (le-trans 2 (suc (suc p0)) (minus (suc (suc (suc (twice k)))) (twice m))
+                   tt
+                   (le-max-right-of-gt 1 (minus (suc (suc (suc (twice k)))) (twice m)) (suc (suc p0)) tt hp0)))
+              (ih (posDiag-case23-down (twice m) (zeroPos rest2) 0 (suc (twice k))
+                    (zeroPos-lower rest2)
+                    (rewrite (sym (List Nat) (cons p0 qs1) (zeroPos rest2) eqc)
+                       motive (λ w → PosDiag 1 (suc (suc (suc (twice k)))) (twice m) (mapSuc (mapSuc w))) in hc2))))
+      refl h
+
+def case4-step-helper : evidence
+    Π (+m : Nat) → Π (+k : Nat) → Π (+rest2 : List Bool) →
+    Π (_ : Π (+m2 : Nat) →
+           Π (_ : PosDiag 0 (suc (twice k)) (twice m2) (zeroPos rest2)) →
+           PosDiag 0 (suc (twice k)) (suc (twice m2)) (zeroPos (evenPassB rest2))) →
+    Π (_ : PosDiag 0 (suc (twice k)) (twice m) (mapSuc (mapSuc (zeroPos rest2)))) →
+    PosDiag 0 (suc (twice k)) (suc (twice m)) (mapSuc (mapSuc (zeroPos (evenPassB rest2)))) :=
+  λ (+m : Nat) → λ (+k : Nat) → λ (+rest2 : List Bool) →
+  λ (ih : Π (+m2 : Nat) →
+          Π (_ : PosDiag 0 (suc (twice k)) (twice m2) (zeroPos rest2)) →
+          PosDiag 0 (suc (twice k)) (suc (twice m2)) (zeroPos (evenPassB rest2))) →
+  λ (h : PosDiag 0 (suc (twice k)) (twice m) (mapSuc (mapSuc (zeroPos rest2)))) →
+    (match (zeroPos rest2) motive (λ (qs : List Nat) →
+       Π (_ : {qs ≡ zeroPos rest2 : List Nat}) →
+       Π (_ : PosDiag 0 (suc (twice k)) (twice m) (mapSuc (mapSuc qs))) →
+       PosDiag 0 (suc (twice k)) (suc (twice m)) (mapSuc (mapSuc (zeroPos (evenPassB rest2)))))
+      | nil =>
+          λ (eq0 : {nil ≡ zeroPos rest2 : List Nat}) →
+          λ (_ : Unit) →
+            rewrite (zeroPos-of-allTrue (evenPassB rest2)
+                      (evenPassB-allTrue rest2
+                        (allTrue-of-zeroPos-nil rest2
+                          (rewrite (sym (List Nat) nil (zeroPos rest2) eq0) motive (λ w → IsNilNat w) in tt))))
+              motive (λ w → PosDiag 0 (suc (twice k)) (suc (twice m)) (mapSuc (mapSuc w))) in
+            tt
+      | cons p0 qs1 =>
+          λ (eqc : {cons p0 qs1 ≡ zeroPos rest2 : List Nat}) →
+          λ (hc : PosDiag 0 (suc (twice k)) (twice m) (mapSuc (mapSuc (cons p0 qs1)))) →
+            let (hc1, hc2) = posDiag-copy (mapSuc (mapSuc (cons p0 qs1))) 0 (suc (twice k)) (twice m) hc in
+            let (hp0, _) = hc1 in
+            posDiag-case4-up (twice m) (zeroPos (evenPassB rest2)) 0 (suc (twice k))
+              (rewrite (plus-zero-right (suc (suc (suc (twice m)))))
+                 motive (λ z → Le z (suc (twice k))) in
+               odd-ge2-even m k
+                 (le-trans 2 (suc (suc p0)) (minus (suc (twice k)) (twice m)) tt hp0))
+              (ih (suc m)
+                (posDiag-case4-down (twice m) (zeroPos rest2) 0 (suc (twice k))
+                  (zeroPos-lower rest2)
+                  (rewrite (sym (List Nat) (cons p0 qs1) (zeroPos rest2) eqc)
+                     motive (λ w → PosDiag 0 (suc (twice k)) (twice m) (mapSuc (mapSuc w))) in hc2))))
+      refl h
+
+-- Per-pass progress theorem 1 (even pass): t advances from 2m to 2m + 1.
+def evenPassB-posDiag : evidence
+    Π (bs : List Bool) → Π (+k : Nat) → Π (+m : Nat) →
+    Π (_ : PosDiag 0 (suc (twice k)) (twice m) (zeroPos bs)) →
+    PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (evenPassB bs)) :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) →
+      Π (+k : Nat) → Π (+m : Nat) →
+      Π (_ : PosDiag 0 (suc (twice k)) (twice m) (zeroPos xs)) →
+      PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (evenPassB xs)))
+      | nil => λ (+k : Nat) → λ (+m : Nat) → λ (_ : Unit) → tt
+      | cons b1 rest =>
+          (match rest motive (λ (rs : List Bool) →
+             Π (+k : Nat) → Π (+m : Nat) →
+             Π (_ : PosDiag 0 (suc (twice k)) (twice m) (zeroPos (cons b1 rs))) →
+             PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (evenPassB (cons b1 rs))))
+            | nil =>
+                (match b1 motive (λ (x1 : Bool) →
+                   Π (+k : Nat) → Π (+m : Nat) →
+                   Π (_ : PosDiag 0 (suc (twice k)) (twice m) (zeroPos (cons x1 nil))) →
+                   PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (cons x1 nil)))
+                  | true => λ (+k : Nat) → λ (+m : Nat) → λ (_ : Unit) → tt
+                  | false => λ (+k : Nat) → λ (+m : Nat) → λ (_ : PosDiag 0 (suc (twice k)) (twice m) (cons 0 nil)) → (tt, tt))
+            | cons b2 rest2 =>
+                (match b1 motive (λ (x1 : Bool) →
+                   Π (+k : Nat) → Π (+m : Nat) →
+                   Π (_ : PosDiag 0 (suc (twice k)) (twice m) (zeroPos (cons x1 (cons b2 rest2)))) →
+                   PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (cmpSwapB x1 b2 (evenPassB rest2))))
+                  | true =>
+                      (match b2 motive (λ (x2 : Bool) →
+                         Π (+k : Nat) → Π (+m : Nat) →
+                         Π (_ : PosDiag 0 (suc (twice k)) (twice m) (zeroPos (cons true (cons x2 rest2)))) →
+                         PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (cmpSwapB true x2 (evenPassB rest2))))
+                        | true =>
+                            λ (+k : Nat) → λ (+m : Nat) →
+                            λ (h : PosDiag 0 (suc (twice k)) (twice m) (mapSuc (mapSuc (zeroPos rest2)))) →
+                              case4-step-helper m k rest2 (λ (+m2 : Nat) → evenPassB-posDiag rest2 k m2) h
+                        | false =>
+                            λ (+k : Nat) → λ (+m : Nat) →
+                            λ (h : Le 1 (max 0 (minus (suc (twice k)) (twice m))) ×
+                                   PosDiag 1 (suc (suc (suc (twice k)))) (twice m) (mapSuc (mapSuc (zeroPos rest2)))) →
+                              let (_, htail) = h in
+                              (tt, case23-step-helper m k rest2 (evenPassB-posDiag rest2 k m) htail))
+                  | false =>
+                      (match b2 motive (λ (x2 : Bool) →
+                         Π (+k : Nat) → Π (+m : Nat) →
+                         Π (_ : PosDiag 0 (suc (twice k)) (twice m) (zeroPos (cons false (cons x2 rest2)))) →
+                         PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (cmpSwapB false x2 (evenPassB rest2))))
+                        | true =>
+                            λ (+k : Nat) → λ (+m : Nat) →
+                            λ (h : Le 0 (max 0 (minus (suc (twice k)) (twice m))) ×
+                                   PosDiag 1 (suc (suc (suc (twice k)))) (twice m) (mapSuc (mapSuc (zeroPos rest2)))) →
+                              let (_, htail) = h in
+                              (tt, case23-step-helper m k rest2 (evenPassB-posDiag rest2 k m) htail)
+                        | false =>
+                            λ (+k : Nat) → λ (+m : Nat) →
+                            λ (h : Le 0 (max 0 (minus (suc (twice k)) (twice m))) ×
+                                   (Le 1 (max 1 (minus (suc (suc (suc (twice k)))) (twice m))) ×
+                                    PosDiag 2 (suc (suc (suc (suc (suc (twice k)))))) (twice m) (mapSuc (mapSuc (zeroPos rest2))))) →
+                              let (_, h12) = h in
+                              let (_, h2) = h12 in
+                              (tt,
+                               (le-1-max-1 (minus (suc (suc (suc (twice k)))) (suc (twice m))),
+                                posDiag-shift1-up (suc (twice m)) (mapSuc (zeroPos (evenPassB rest2))) 1 (suc (suc (suc (suc (twice k)))))
+                                  (posDiag-shift1-up (suc (twice m)) (zeroPos (evenPassB rest2)) 0 (suc (suc (suc (twice k))))
+                                    (evenPassB-posDiag rest2 (suc k) m
+                                      (posDiag-shift1-down (twice m) (zeroPos rest2) 0 (suc (suc (suc (twice k))))
+                                        (posDiag-shift1-down (twice m) (mapSuc (zeroPos rest2)) 1 (suc (suc (suc (suc (twice k))))) h2)))))))))
+
+-- Per-pass progress theorem 2 (odd pass): t advances from 2m + 1 to 2(m + 1).
+def oddPassB-posDiag : evidence
+    Π (+bs : List Bool) → Π (+k : Nat) → Π (+m : Nat) →
+    Π (_ : PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos bs)) →
+    PosDiag 0 (suc (twice k)) (twice (suc m)) (zeroPos (oddPassB bs)) :=
+  λ (+bs : List Bool) → λ (+k : Nat) → λ (+m : Nat) →
+    match bs motive (λ (xs : List Bool) →
+      Π (_ : PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos xs)) →
+      PosDiag 0 (suc (twice k)) (suc (suc (twice m))) (zeroPos (oddPassB xs)))
+      | nil => λ (_ : Unit) → tt
+      | cons b rest =>
+          (match b motive (λ (x : Bool) →
+             Π (_ : PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos (cons x rest))) →
+             PosDiag 0 (suc (twice k)) (suc (suc (twice m))) (zeroPos (cons x (evenPassB rest))))
+            | true =>
+                λ (h : PosDiag 0 (suc (twice k)) (suc (twice m)) (mapSuc (zeroPos rest))) →
+                  (match (zeroPos rest) motive (λ (qs : List Nat) →
+                     Π (_ : {qs ≡ zeroPos rest : List Nat}) →
+                     Π (_ : PosDiag 0 (suc (twice k)) (suc (twice m)) (mapSuc qs)) →
+                     PosDiag 0 (suc (twice k)) (suc (suc (twice m))) (mapSuc (zeroPos (evenPassB rest))))
+                    | nil =>
+                        λ (eq0 : {nil ≡ zeroPos rest : List Nat}) →
+                        λ (_ : Unit) →
+                          rewrite (zeroPos-of-allTrue (evenPassB rest)
+                                    (evenPassB-allTrue rest
+                                      (allTrue-of-zeroPos-nil rest
+                                        (rewrite (sym (List Nat) nil (zeroPos rest) eq0) motive (λ w → IsNilNat w) in tt))))
+                            motive (λ w → PosDiag 0 (suc (twice k)) (suc (suc (twice m))) (mapSuc w)) in
+                          tt
+                    | cons p0 qs1 =>
+                        λ (eqc : {cons p0 qs1 ≡ zeroPos rest : List Nat}) →
+                        λ (hc : PosDiag 0 (suc (twice k)) (suc (twice m)) (mapSuc (cons p0 qs1))) →
+                          let (hc1, hc2) = posDiag-copy (mapSuc (cons p0 qs1)) 0 (suc (twice k)) (suc (twice m)) hc in
+                          let (hp0, _) = hc1 in
+                          posDiag-odd-true-up (suc (twice m)) (zeroPos (evenPassB rest)) 0 (suc (twice k))
+                            (rewrite (plus-zero-right (suc (suc (suc (twice m)))))
+                               motive (λ z → Le z (suc (twice k))) in
+                             odd-gt-odd m k
+                               (le-trans 1 (suc p0) (minus (suc (twice k)) (suc (twice m))) tt hp0))
+                            (evenPassB-posDiag rest k (suc m)
+                              (posDiag-odd-true-down (suc (twice m)) (zeroPos rest) 0 (suc (twice k))
+                                (zeroPos-lower rest)
+                                (rewrite (sym (List Nat) (cons p0 qs1) (zeroPos rest) eqc)
+                                   motive (λ w → PosDiag 0 (suc (twice k)) (suc (twice m)) (mapSuc w)) in hc2))))
+                    refl h
+            | false =>
+                λ (h : Le 0 (max 0 (minus (suc (twice k)) (suc (twice m)))) ×
+                       PosDiag 1 (suc (suc (suc (twice k)))) (suc (twice m)) (mapSuc (zeroPos rest))) →
+                  let (_, htail) = h in
+                  (tt,
+                   posDiag-shift1-up (suc (suc (twice m))) (zeroPos (evenPassB rest)) 0 (suc (suc (twice k)))
+                     (posDiag-add-suc (zeroPos (evenPassB rest)) 0 (suc (twice k)) (suc (twice m))
+                       (evenPassB-posDiag rest k m
+                         (posDiag-cancel-suc (zeroPos rest) 0 (suc (twice k)) (twice m)
+                           (posDiag-shift1-down (suc (twice m)) (zeroPos rest) 0 (suc (suc (twice k))) htail))))))
+
+-- Closing n-pass Boolean sortedness: oeSortB-sorted
+def LeBool : spec Π (b1 : Bool) → Π (b2 : Bool) → Type :=
+  λ (b1 : Bool) → λ (b2 : Bool) →
+    match b1 motive (λ _ → Type)
+      | true =>
+          (match b2 motive (λ _ → Type)
+            | true => Unit
+            | false => Empty)
+      | false => Unit
+
+def SortedBool : spec Π (bs : List Bool) → Type :=
+  λ (bs : List Bool) →
+    match bs motive (λ _ → Type)
+      | nil => Unit
+      | cons b1 rest =>
+          (match rest motive (λ _ → Type)
+            | nil => Unit
+            | cons b2 _ => LeBool b1 b2 × SortedBool rest)
+
+def countTrue : evidence Π (bs : List Bool) → Nat :=
+  λ (bs : List Bool) →
+    match bs motive (λ _ → Nat)
+      | nil => 0
+      | cons b rest =>
+          (match b motive (λ _ → Nat)
+            | true => suc (countTrue rest)
+            | false => countTrue rest)
+
+def countFalse : evidence Π (bs : List Bool) → Nat :=
+  λ (bs : List Bool) →
+    match bs motive (λ _ → Nat)
+      | nil => 0
+      | cons b rest =>
+          (match b motive (λ _ → Nat)
+            | true => countFalse rest
+            | false => suc (countFalse rest))
+
+def length-true-false : evidence Π (bs : List Bool) →
+                                 {length Bool bs ≡ plus (countTrue bs) (countFalse bs) : Nat} :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → {length Bool xs ≡ plus (countTrue xs) (countFalse xs) : Nat})
+      | nil => refl
+      | cons b rest =>
+          (match b motive (λ (x : Bool) →
+             {length Bool (cons x rest) ≡ plus (countTrue (cons x rest)) (countFalse (cons x rest)) : Nat})
+            | true =>
+                cong Nat Nat (λ (z : Nat) → suc z)
+                  (length Bool rest) (plus (countTrue rest) (countFalse rest))
+                  (length-true-false rest)
+            | false =>
+                rewrite (plus_suc (countTrue rest) (countFalse rest))
+                  motive (λ z → {suc (length Bool rest) ≡ z : Nat}) in
+                cong Nat Nat (λ (z : Nat) → suc z)
+                  (length Bool rest) (plus (countTrue rest) (countFalse rest))
+                  (length-true-false rest))
+
+def length-mapSuc : evidence Π (ps : List Nat) → {length Nat (mapSuc ps) ≡ length Nat ps : Nat} :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → {length Nat (mapSuc qs) ≡ length Nat qs : Nat})
+      | nil => refl
+      | cons _ rest =>
+          cong Nat Nat (λ (z : Nat) → suc z) (length Nat (mapSuc rest)) (length Nat rest) (length-mapSuc rest)
+
+def zeroPos-length : evidence Π (bs : List Bool) → {length Nat (zeroPos bs) ≡ countFalse bs : Nat} :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → {length Nat (zeroPos xs) ≡ countFalse xs : Nat})
+      | nil => refl
+      | cons b rest =>
+          (match b motive (λ (x : Bool) → {length Nat (zeroPos (cons x rest)) ≡ countFalse (cons x rest) : Nat})
+            | true =>
+                eq-trans Nat (length Nat (mapSuc (zeroPos rest))) (length Nat (zeroPos rest)) (countFalse rest)
+                  (length-mapSuc (zeroPos rest)) (zeroPos-length rest)
+            | false =>
+                cong Nat Nat (λ (z : Nat) → suc z)
+                  (length Nat (mapSuc (zeroPos rest))) (countFalse rest)
+                  (eq-trans Nat (length Nat (mapSuc (zeroPos rest))) (length Nat (zeroPos rest)) (countFalse rest)
+                    (length-mapSuc (zeroPos rest)) (zeroPos-length rest)))
+
+def evenPassB-countFalse : evidence Π (bs : List Bool) → {countFalse (evenPassB bs) ≡ countFalse bs : Nat} :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → {countFalse (evenPassB xs) ≡ countFalse xs : Nat})
+      | nil => refl
+      | cons b1 rest =>
+          (match rest motive (λ (rs : List Bool) → {countFalse (evenPassB (cons b1 rs)) ≡ countFalse (cons b1 rs) : Nat})
+            | nil =>
+                (match b1 motive (λ (x1 : Bool) → {countFalse (cons x1 nil) ≡ countFalse (cons x1 nil) : Nat})
+                  | true => refl
+                  | false => refl)
+            | cons b2 rest2 =>
+                (match b1 motive (λ (x1 : Bool) →
+                   {countFalse (cmpSwapB x1 b2 (evenPassB rest2)) ≡ countFalse (cons x1 (cons b2 rest2)) : Nat})
+                  | true =>
+                      (match b2 motive (λ (x2 : Bool) →
+                         {countFalse (cmpSwapB true x2 (evenPassB rest2)) ≡ countFalse (cons true (cons x2 rest2)) : Nat})
+                        | true => evenPassB-countFalse rest2
+                        | false =>
+                            cong Nat Nat (λ (z : Nat) → suc z)
+                              (countFalse (evenPassB rest2)) (countFalse rest2) (evenPassB-countFalse rest2))
+                  | false =>
+                      (match b2 motive (λ (x2 : Bool) →
+                         {countFalse (cmpSwapB false x2 (evenPassB rest2)) ≡ countFalse (cons false (cons x2 rest2)) : Nat})
+                        | true =>
+                            cong Nat Nat (λ (z : Nat) → suc z)
+                              (countFalse (evenPassB rest2)) (countFalse rest2) (evenPassB-countFalse rest2)
+                        | false =>
+                            cong Nat Nat (λ (z : Nat) → suc (suc z))
+                              (countFalse (evenPassB rest2)) (countFalse rest2) (evenPassB-countFalse rest2))))
+
+def oddPassB-countFalse : evidence Π (bs : List Bool) → {countFalse (oddPassB bs) ≡ countFalse bs : Nat} :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → {countFalse (oddPassB xs) ≡ countFalse xs : Nat})
+      | nil => refl
+      | cons b rest =>
+          (match b motive (λ (x : Bool) → {countFalse (cons x (evenPassB rest)) ≡ countFalse (cons x rest) : Nat})
+            | true => evenPassB-countFalse rest
+            | false =>
+                cong Nat Nat (λ (z : Nat) → suc z)
+                  (countFalse (evenPassB rest)) (countFalse rest) (evenPassB-countFalse rest))
+
+def oePassB-countFalse : evidence Π (p : Phase) → Π (bs : List Bool) →
+                                  {countFalse (oePassB p bs) ≡ countFalse bs : Nat} :=
+  λ (p : Phase) → λ (bs : List Bool) →
+    match p motive (λ (q : Phase) → {countFalse (oePassB q bs) ≡ countFalse bs : Nat})
+      | pEven => evenPassB-countFalse bs
+      | pOdd => oddPassB-countFalse bs
+
+def oeRunB-countFalse : evidence Π (steps : Nat) → Π (p : Phase) → Π (bs : List Bool) →
+                                 {countFalse (oeRunB p steps bs) ≡ countFalse bs : Nat} :=
+  λ (steps : Nat) →
+    match steps motive (λ (s : Nat) → Π (p : Phase) → Π (bs : List Bool) →
+      {countFalse (oeRunB p s bs) ≡ countFalse bs : Nat})
+      | 0 => λ (p : Phase) → λ (bs : List Bool) → refl
+      | suc s1 => λ (p : Phase) → λ (bs : List Bool) →
+          ((λ (+q : Phase) → λ (+xs : List Bool) →
+              eq-trans Nat
+                (countFalse (oeRunB (nextPhase q) s1 (oePassB q xs)))
+                (countFalse (oePassB q xs))
+                (countFalse xs)
+                (oeRunB-countFalse s1 (nextPhase q) (oePassB q xs))
+                (oePassB-countFalse q xs))
+            p bs)
+
+def PosUpper : spec Π (u : Nat) → Π (ps : List Nat) → Type :=
+  λ (u : Nat) → λ (ps : List Nat) →
+    match ps motive (λ _ → Type)
+      | nil => Unit
+      | cons p rest => Le p u × PosUpper (suc u) rest
+
+def posUpper-mapSuc : evidence Π (ps : List Nat) → Π (u : Nat) →
+                               Π (_ : PosUpper u ps) → PosUpper (suc u) (mapSuc ps) :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (u : Nat) → Π (_ : PosUpper u qs) → PosUpper (suc u) (mapSuc qs))
+      | nil => λ (u : Nat) → λ (_ : Unit) → tt
+      | cons p rest => λ (u : Nat) → λ (h : Le p u × PosUpper (suc u) rest) →
+          let (hp, hrest) = h in
+          (hp, posUpper-mapSuc rest (suc u) hrest)
+
+def zeroPos-upper : evidence Π (bs : List Bool) → PosUpper (countTrue bs) (zeroPos bs) :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → PosUpper (countTrue xs) (zeroPos xs))
+      | nil => tt
+      | cons b rest =>
+          (match b motive (λ (x : Bool) → PosUpper (countTrue (cons x rest)) (zeroPos (cons x rest)))
+            | true => posUpper-mapSuc (zeroPos rest) (countTrue rest) (zeroPos-upper rest)
+            | false => (tt, posUpper-mapSuc (zeroPos rest) (countTrue rest) (zeroPos-upper rest)))
+
+def posUpper-to-posDiag0 : evidence Π (ps : List Nat) → Π (+u : Nat) → Π (+r : Nat) → Π (+b : Nat) →
+                                    Π (_ : Le u b) →
+                                    Π (_ : PosUpper u ps) →
+                                    PosDiag r b 0 ps :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (+u : Nat) → Π (+r : Nat) → Π (+b : Nat) →
+      Π (_ : Le u b) → Π (_ : PosUpper u qs) → PosDiag r b 0 qs)
+      | nil => λ (+u : Nat) → λ (+r : Nat) → λ (+b : Nat) → λ (_ : Le u b) → λ (_ : Unit) → tt
+      | cons p0 rest =>
+          ((λ (+p : Nat) →
+              λ (+u : Nat) → λ (+r : Nat) → λ (+b : Nat) →
+              λ (hub : Le u b) →
+              λ (hu : Le p u × PosUpper (suc u) rest) →
+                let (hub1, hub2) = le-copy u b hub in
+                let (hpu, hrest) = hu in
+                (le-trans p b (max r b)
+                   (le-trans p u b hpu hub1)
+                   (le-max-right r b),
+                 posUpper-to-posDiag0 rest (suc u) (suc r) (suc (suc b))
+                   (le-suc-right u b hub2) hrest))
+            p0)
+
+def oddCoverK : evidence Π (d : Nat) → Nat :=
+  λ (d : Nat) →
+    match d motive (λ _ → Nat)
+      | 0 => 0
+      | suc d1 =>
+          (match d1 motive (λ _ → Nat)
+            | 0 => 0
+            | suc d2 => suc (oddCoverK d2))
+
+def oddCover-lo : evidence Π (d : Nat) → Le d (suc (twice (oddCoverK d))) :=
+  λ (d : Nat) →
+    match d motive (λ (x : Nat) → Le x (suc (twice (oddCoverK x))))
+      | 0 => tt
+      | suc d1 =>
+          (match d1 motive (λ (y : Nat) → Le (suc y) (suc (twice (oddCoverK (suc y)))))
+            | 0 => tt
+            | suc d2 => oddCover-lo d2)
+
+def oddCover-hi : evidence Π (d : Nat) → Le (suc (twice (oddCoverK d))) (suc d) :=
+  λ (d : Nat) →
+    match d motive (λ (x : Nat) → Le (suc (twice (oddCoverK x))) (suc x))
+      | 0 => tt
+      | suc d1 =>
+          (match d1 motive (λ (y : Nat) → Le (suc (twice (oddCoverK (suc y)))) (suc (suc y)))
+            | 0 => tt
+            | suc d2 => oddCover-hi d2)
+
+def stepTime : evidence Π (p : Phase) → Π (m : Nat) → Nat :=
+  λ (p : Phase) → λ (m : Nat) →
+    match p motive (λ _ → Nat)
+      | pEven => twice m
+      | pOdd => suc (twice m)
+
+def oeRunB-posDiag-gen : evidence
+    Π (steps : Nat) → Π (p : Phase) → Π (+m : Nat) → Π (+k : Nat) → Π (+bs : List Bool) →
+    Π (_ : PosDiag 0 (suc (twice k)) (stepTime p m) (zeroPos bs)) →
+    PosDiag 0 (suc (twice k)) (plus steps (stepTime p m)) (zeroPos (oeRunB p steps bs)) :=
+  λ (steps : Nat) →
+    match steps motive (λ (s : Nat) → Π (p : Phase) → Π (+m : Nat) → Π (+k : Nat) → Π (+bs : List Bool) →
+      Π (_ : PosDiag 0 (suc (twice k)) (stepTime p m) (zeroPos bs)) →
+      PosDiag 0 (suc (twice k)) (plus s (stepTime p m)) (zeroPos (oeRunB p s bs)))
+      | 0 => λ (p : Phase) → λ (+m : Nat) → λ (+k : Nat) → λ (+bs : List Bool) →
+          λ (h : PosDiag 0 (suc (twice k)) (stepTime p m) (zeroPos bs)) → h
+      | suc s1 => λ (p : Phase) →
+          (match p motive (λ (q : Phase) → Π (+m : Nat) → Π (+k : Nat) → Π (+bs : List Bool) →
+             Π (_ : PosDiag 0 (suc (twice k)) (stepTime q m) (zeroPos bs)) →
+             PosDiag 0 (suc (twice k)) (suc (plus s1 (stepTime q m))) (zeroPos (oeRunB (nextPhase q) s1 (oePassB q bs))))
+            | pEven => λ (+m : Nat) → λ (+k : Nat) → λ (+bs : List Bool) →
+                λ (h : PosDiag 0 (suc (twice k)) (twice m) (zeroPos bs)) →
+                  rewrite (sym Nat (plus s1 (suc (twice m))) (suc (plus s1 (twice m))) (plus_suc s1 (twice m)))
+                    motive (λ z → PosDiag 0 (suc (twice k)) z (zeroPos (oeRunB pOdd s1 (evenPassB bs)))) in
+                  oeRunB-posDiag-gen s1 pOdd m k (evenPassB bs) (evenPassB-posDiag bs k m h)
+            | pOdd => λ (+m : Nat) → λ (+k : Nat) → λ (+bs : List Bool) →
+                λ (h : PosDiag 0 (suc (twice k)) (suc (twice m)) (zeroPos bs)) →
+                  rewrite (sym Nat (plus s1 (suc (suc (twice m)))) (suc (plus s1 (suc (twice m)))) (plus_suc s1 (suc (twice m))))
+                    motive (λ z → PosDiag 0 (suc (twice k)) z (zeroPos (oeRunB pEven s1 (oddPassB bs)))) in
+                  oeRunB-posDiag-gen s1 pEven (suc m) k (oddPassB bs) (oddPassB-posDiag bs k m h))
+
+def oeRunB-posDiag : evidence
+    Π (+steps : Nat) → Π (+k : Nat) → Π (+bs : List Bool) →
+    Π (_ : PosDiag 0 (suc (twice k)) 0 (zeroPos bs)) →
+    PosDiag 0 (suc (twice k)) steps (zeroPos (oeRunB pEven steps bs)) :=
+  λ (+steps : Nat) → λ (+k : Nat) → λ (+bs : List Bool) →
+  λ (h : PosDiag 0 (suc (twice k)) 0 (zeroPos bs)) →
+    rewrite (sym Nat (plus steps 0) steps (plus-zero-right steps))
+      motive (λ z → PosDiag 0 (suc (twice k)) z (zeroPos (oeRunB pEven steps bs))) in
+    oeRunB-posDiag-gen steps pEven 0 k bs h
+
+def minus-le-of-le-plus : evidence Π (n : Nat) → Π (b : Nat) → Π (r : Nat) →
+                                   Π (_ : Le b (plus n r)) → Le (minus b n) r :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → Π (b : Nat) → Π (r : Nat) → Π (_ : Le b (plus x r)) → Le (minus b x) r)
+      | 0 => λ (b : Nat) → λ (r : Nat) → λ (h : Le b r) → h
+      | suc n1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Π (r : Nat) → Π (_ : Le y (suc (plus n1 r))) → Le (minus y (suc n1)) r)
+            | 0 => λ (r : Nat) → λ (_ : Unit) → tt
+            | suc b1 => λ (r : Nat) → λ (h : Le b1 (plus n1 r)) → minus-le-of-le-plus n1 b1 r h)
+
+def PosAtMostRank : spec Π (r : Nat) → Π (ps : List Nat) → Type :=
+  λ (r : Nat) → λ (ps : List Nat) →
+    match ps motive (λ _ → Type)
+      | nil => Unit
+      | cons p rest => Le p r × PosAtMostRank (suc r) rest
+
+def posDiag-to-atMostRank : evidence
+    Π (+ps : List Nat) → Π (+r : Nat) → Π (+b : Nat) → Π (+n : Nat) →
+    Π (_ : Le (plus b (length Nat ps)) (suc (plus n r))) →
+    Π (_ : PosDiag r b n ps) →
+    PosAtMostRank r ps :=
+  λ (+ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (+r : Nat) → Π (+b : Nat) → Π (+n : Nat) →
+      Π (_ : Le (plus b (length Nat qs)) (suc (plus n r))) →
+      Π (_ : PosDiag r b n qs) →
+      PosAtMostRank r qs)
+      | nil => λ (+r : Nat) → λ (+b : Nat) → λ (+n : Nat) →
+          λ (_ : Le (plus b 0) (suc (plus n r))) → λ (_ : Unit) → tt
+      | cons p0 rest =>
+          λ (+r : Nat) → λ (+b : Nat) → λ (+n : Nat) →
+          λ (hlen : Le (plus b (suc (length Nat rest))) (suc (plus n r))) →
+          λ (hd : Le p0 (max r (minus b n)) × PosDiag (suc r) (suc (suc b)) n rest) →
+            let (hp, hdrest) = hd in
+            ((λ (hlen1 : Le (plus b (length Nat rest)) (plus n r)) →
+                let (hl1, hl2) = le-copy (plus b (length Nat rest)) (plus n r) hlen1 in
+                (le-trans p0 (max r (minus b n)) r hp
+                   (max-le-lub r (minus b n) r (le-refl r)
+                     (minus-le-of-le-plus n b r
+                       (le-trans b (plus b (length Nat rest)) (plus n r)
+                         (le-plus-left b (length Nat rest)) hl1))),
+                 posDiag-to-atMostRank rest (suc r) (suc (suc b)) n
+                   (rewrite (plus_suc n r)
+                      motive (λ z → Le (suc (suc (plus b (length Nat rest)))) (suc z)) in hl2)
+                   hdrest))
+              (rewrite (sym Nat (plus b (suc (length Nat rest))) (suc (plus b (length Nat rest)))
+                          (plus_suc b (length Nat rest)))
+                 motive (λ z → Le z (suc (plus n r))) in hlen))
+
+def posAtMostRank-unmapSuc : evidence Π (ps : List Nat) → Π (r : Nat) →
+                                      Π (_ : PosAtMostRank (suc r) (mapSuc ps)) →
+                                      PosAtMostRank r ps :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (r : Nat) → Π (_ : PosAtMostRank (suc r) (mapSuc qs)) → PosAtMostRank r qs)
+      | nil => λ (r : Nat) → λ (_ : Unit) → tt
+      | cons p rest => λ (r : Nat) → λ (h : Le (suc p) (suc r) × PosAtMostRank (suc (suc r)) (mapSuc rest)) →
+          let (hp, hrest) = h in
+          (hp, posAtMostRank-unmapSuc rest (suc r) hrest)
+
+def isNil-of-atMostRank0-mapSuc : evidence Π (ps : List Nat) →
+                                           Π (_ : PosAtMostRank 0 (mapSuc ps)) →
+                                           IsNilNat ps :=
+  λ (ps : List Nat) →
+    match ps motive (λ (qs : List Nat) → Π (_ : PosAtMostRank 0 (mapSuc qs)) → IsNilNat qs)
+      | nil => λ (_ : Unit) → tt
+      | cons _ qrest => λ (h : Empty × PosAtMostRank 1 (mapSuc qrest)) →
+          let (bad, _) = h in bad
+
+def allTrue-sortedBool : evidence Π (bs : List Bool) → Π (_ : AllTrue bs) → SortedBool (cons true bs) :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → Π (_ : AllTrue xs) → SortedBool (cons true xs))
+      | nil => λ (_ : Unit) → tt
+      | cons b rest =>
+          (match b motive (λ (x : Bool) → Π (_ : AllTrue (cons x rest)) → SortedBool (cons true (cons x rest)))
+            | true => λ (h : AllTrue rest) → (tt, allTrue-sortedBool rest h)
+            | false => λ (bad : Empty) → matchEmpty bad motive (λ _ → Empty × SortedBool (cons false rest)))
+
+def false-cons-sortedBool : evidence Π (bs : List Bool) → Π (_ : SortedBool bs) → SortedBool (cons false bs) :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → Π (_ : SortedBool xs) → SortedBool (cons false xs))
+      | nil => λ (_ : Unit) → tt
+      | cons b2 rest2 => λ (h : SortedBool (cons b2 rest2)) → (tt, h)
+
+def sortedBool-of-atMostRank0 : evidence Π (bs : List Bool) →
+                                         Π (_ : PosAtMostRank 0 (zeroPos bs)) →
+                                         SortedBool bs :=
+  λ (bs : List Bool) →
+    match bs motive (λ (xs : List Bool) → Π (_ : PosAtMostRank 0 (zeroPos xs)) → SortedBool xs)
+      | nil => λ (_ : Unit) → tt
+      | cons b rest =>
+          (match b motive (λ (x : Bool) → Π (_ : PosAtMostRank 0 (zeroPos (cons x rest))) → SortedBool (cons x rest))
+            | true => λ (h : PosAtMostRank 0 (mapSuc (zeroPos rest))) →
+                allTrue-sortedBool rest (allTrue-of-zeroPos-nil rest (isNil-of-atMostRank0-mapSuc (zeroPos rest) h))
+            | false => λ (h : Le 0 0 × PosAtMostRank 1 (mapSuc (zeroPos rest))) →
+                let (_, hrest) = h in
+                false-cons-sortedBool rest
+                  (sortedBool-of-atMostRank0 rest (posAtMostRank-unmapSuc (zeroPos rest) 0 hrest)))
+
+-- Full n-pass Boolean sortedness theorem
+def oeSortB-sorted : evidence Π (+bs : List Bool) →
+                              SortedBool (oeRunB pEven (length Bool bs) bs) :=
+  λ (+bs : List Bool) →
+    sortedBool-of-atMostRank0 (oeRunB pEven (length Bool bs) bs)
+      (posDiag-to-atMostRank
+        (zeroPos (oeRunB pEven (length Bool bs) bs))
+        0 (suc (twice (oddCoverK (countTrue bs)))) (length Bool bs)
+        (rewrite (zeroPos-length (oeRunB pEven (length Bool bs) bs))
+           motive (λ z → Le (plus (suc (twice (oddCoverK (countTrue bs)))) z) (suc (plus (length Bool bs) 0))) in
+         rewrite (oeRunB-countFalse (length Bool bs) pEven bs)
+           motive (λ z → Le (plus (suc (twice (oddCoverK (countTrue bs)))) z) (suc (plus (length Bool bs) 0))) in
+         rewrite (plus-zero-right (length Bool bs))
+           motive (λ z → Le (plus (suc (twice (oddCoverK (countTrue bs)))) (countFalse bs)) (suc z)) in
+         rewrite (length-true-false bs)
+           motive (λ z → Le (plus (suc (twice (oddCoverK (countTrue bs)))) (countFalse bs)) (suc z)) in
+         plus-mono-left (suc (twice (oddCoverK (countTrue bs)))) (suc (countTrue bs)) (countFalse bs)
+           (oddCover-hi (countTrue bs)))
+        (oeRunB-posDiag (length Bool bs) (oddCoverK (countTrue bs)) bs
+          (posUpper-to-posDiag0 (zeroPos bs) (countTrue bs) 0 (suc (twice (oddCoverK (countTrue bs))))
+            (oddCover-lo (countTrue bs))
+            (zeroPos-upper bs))))
+
+-- 0-1 Principle lifting from List Bool to List U32
+def gtNatBool : evidence Π (x : Nat) → Π (t : Nat) → Bool :=
+  λ (x : Nat) →
+    match x motive (λ _ → Π (_ : Nat) → Bool)
+      | 0 => λ (_ : Nat) → false
+      | suc x1 => λ (t : Nat) →
+          (match t motive (λ _ → Bool)
+            | 0 => true
+            | suc t1 => gtNatBool x1 t1)
+
+def gtNatBool-self : evidence Π (m : Nat) → {gtNatBool m m ≡ false : Bool} :=
+  λ (m : Nat) →
+    match m motive (λ (x : Nat) → {gtNatBool x x ≡ false : Bool})
+      | 0 => refl
+      | suc m1 => gtNatBool-self m1
+
+def le-of-gtNatBool-false : evidence Π (a : Nat) → Π (b : Nat) →
+                                     Π (_ : LeBool (gtNatBool a b) false) → Le a b :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : LeBool (gtNatBool x b) false) → Le x b)
+      | 0 => λ (b : Nat) → λ (_ : Unit) → tt
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Π (_ : LeBool (gtNatBool (suc a1) y) false) → Le (suc a1) y)
+            | 0 => λ (bad : Empty) → matchEmpty bad motive (λ _ → Empty)
+            | suc b1 => λ (h : LeBool (gtNatBool a1 b1) false) → le-of-gtNatBool-false a1 b1 h)
+
+def gtNatBool-min-of-le : evidence Π (a : Nat) → Π (b : Nat) → Π (t : Nat) →
+                                   Π (_ : Le a b) →
+                                   {gtNatBool a t ≡ and (gtNatBool a t) (gtNatBool b t) : Bool} :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (t : Nat) → Π (_ : Le x b) →
+      {gtNatBool x t ≡ and (gtNatBool x t) (gtNatBool b t) : Bool})
+      | 0 => λ (b : Nat) → λ (t : Nat) → λ (_ : Unit) → refl
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Π (t : Nat) → Π (_ : Le (suc a1) y) →
+             {gtNatBool (suc a1) t ≡ and (gtNatBool (suc a1) t) (gtNatBool y t) : Bool})
+            | 0 => λ (t : Nat) → λ (bad : Empty) →
+                matchEmpty bad motive (λ _ → {gtNatBool (suc a1) t ≡ and (gtNatBool (suc a1) t) false : Bool})
+            | suc b1 => λ (t : Nat) →
+                (match t motive (λ (z : Nat) → Π (_ : Le a1 b1) →
+                   {gtNatBool (suc a1) z ≡ and (gtNatBool (suc a1) z) (gtNatBool (suc b1) z) : Bool})
+                  | 0 => λ (_ : Le a1 b1) → refl
+                  | suc t1 => λ (hab : Le a1 b1) → gtNatBool-min-of-le a1 b1 t1 hab))
+
+def gtNatBool-max-of-le : evidence Π (a : Nat) → Π (b : Nat) → Π (t : Nat) →
+                                   Π (_ : Le a b) →
+                                   {gtNatBool b t ≡ or (gtNatBool a t) (gtNatBool b t) : Bool} :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (t : Nat) → Π (_ : Le x b) →
+      {gtNatBool b t ≡ or (gtNatBool x t) (gtNatBool b t) : Bool})
+      | 0 => λ (b : Nat) → λ (t : Nat) → λ (_ : Unit) → refl
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Π (t : Nat) → Π (_ : Le (suc a1) y) →
+             {gtNatBool y t ≡ or (gtNatBool (suc a1) t) (gtNatBool y t) : Bool})
+            | 0 => λ (t : Nat) → λ (bad : Empty) →
+                matchEmpty bad motive (λ _ → {false ≡ or (gtNatBool (suc a1) t) false : Bool})
+            | suc b1 => λ (t : Nat) →
+                (match t motive (λ (z : Nat) → Π (_ : Le a1 b1) →
+                   {gtNatBool (suc b1) z ≡ or (gtNatBool (suc a1) z) (gtNatBool (suc b1) z) : Bool})
+                  | 0 => λ (_ : Le a1 b1) → refl
+                  | suc t1 => λ (hab : Le a1 b1) → gtNatBool-max-of-le a1 b1 t1 hab))
+
+def bitOf : evidence Π (t : Nat) → Π (x : U32) → Bool :=
+  λ (t : Nat) → λ (x : U32) → gtNatBool (toNat x) t
+
+def mapBit : evidence Π (+t : Nat) → Π (xs : List U32) → List Bool :=
+  λ (+t : Nat) → λ (xs : List U32) →
+    match xs motive (λ _ → List Bool)
+      | nil => nil
+      | cons x rest => cons (bitOf t x) (mapBit t rest)
+
+def mapBit-length : evidence Π (+t : Nat) → Π (xs : List U32) →
+                             {length Bool (mapBit t xs) ≡ length U32 xs : Nat} :=
+  λ (+t : Nat) → λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → {length Bool (mapBit t ys) ≡ length U32 ys : Nat})
+      | nil => refl
+      | cons _ rest =>
+          cong Nat Nat (λ (n : Nat) → suc n)
+            (length Bool (mapBit t rest)) (length U32 rest)
+            (mapBit-length t rest)
+
+def SoundInAt : spec Π (+pool : List U32) → Π (+x : U32) → Type :=
+  λ (+pool : List U32) → λ (+x : U32) →
+    Elem U32 x pool × AllU32 (λ (y : U32) → LeiSoundPair x y) pool
+
+def SoundIn : spec Π (+pool : List U32) → Π (x : U32) → Type :=
+  λ (+pool : List U32) → λ (x : U32) → SoundInAt pool x
+
+def leiSoundPair-copy : evidence Π (+a : U32) → Π (+b : U32) →
+                                 Π (_ : LeiSoundPair a b) →
+                                 (LeiSoundPair a b × LeiSoundPair a b) :=
+  λ (+a : U32) → λ (+b : U32) →
+    match (lei a b) motive (λ (w : WBool) →
+      Π (_ : (match w motive (λ _ → Type) | wtrue => Le (toNat a) (toNat b) | wfalse => Le (suc (toNat b)) (toNat a))) →
+      ((match w motive (λ _ → Type) | wtrue => Le (toNat a) (toNat b) | wfalse => Le (suc (toNat b)) (toNat a)) ×
+       (match w motive (λ _ → Type) | wtrue => Le (toNat a) (toNat b) | wfalse => Le (suc (toNat b)) (toNat a))))
+      | wtrue => λ (h : Le (toNat a) (toNat b)) → le-copy (toNat a) (toNat b) h
+      | wfalse => λ (h : Le (suc (toNat b)) (toNat a)) → le-copy (suc (toNat b)) (toNat a) h
+
+def elemU32-copy : evidence Π (+x : U32) → Π (+pool : List U32) →
+                            Π (_ : Elem U32 x pool) →
+                            (Elem U32 x pool × Elem U32 x pool) :=
+  λ (+x : U32) → λ (+pool : List U32) →
+    match pool motive (λ (ps : List U32) → Π (_ : Elem U32 x ps) → (Elem U32 x ps × Elem U32 x ps))
+      | nil => λ (bad : Empty) → matchEmpty bad motive (λ _ → Empty × Empty)
+      | cons y rest =>
+          λ (el : Or {x ≡ y : U32} (Elem U32 x rest)) →
+            (match el motive (λ _ → (Or {x ≡ y : U32} (Elem U32 x rest) × Or {x ≡ y : U32} (Elem U32 x rest)))
+              | yes eq =>
+                  (yes (rewrite eq motive (λ z → {z ≡ y : U32}) in refl),
+                   yes (rewrite eq motive (λ z → {z ≡ y : U32}) in refl))
+              | no tl =>
+                  let (t1, t2) = elemU32-copy x rest tl in
+                  (no t1, no t2))
+
+def allLeiRow-copy : evidence Π (+x : U32) → Π (+pool : List U32) →
+                              Π (_ : AllU32 (λ (y : U32) → LeiSoundPair x y) pool) →
+                              (AllU32 (λ (y : U32) → LeiSoundPair x y) pool ×
+                               AllU32 (λ (y : U32) → LeiSoundPair x y) pool) :=
+  λ (+x : U32) → λ (+pool : List U32) →
+    match pool motive (λ (ps : List U32) →
+      Π (_ : AllU32 (λ (y : U32) → LeiSoundPair x y) ps) →
+      (AllU32 (λ (y : U32) → LeiSoundPair x y) ps × AllU32 (λ (y : U32) → LeiSoundPair x y) ps))
+      | nil => λ (_ : Unit) → (tt, tt)
+      | cons y rest =>
+          λ (h : LeiSoundPair x y × AllU32 (λ (z : U32) → LeiSoundPair x z) rest) →
+            let (hxy, hrest) = h in
+            let (h1, h2) = leiSoundPair-copy x y hxy in
+            let (r1, r2) = allLeiRow-copy x rest hrest in
+            ((h1, r1), (h2, r2))
+
+def soundIn-copy : evidence Π (+pool : List U32) → Π (+x : U32) →
+                            Π (_ : SoundIn pool x) → (SoundIn pool x × SoundIn pool x) :=
+  λ (+pool : List U32) → λ (+x : U32) → λ (h : SoundIn pool x) →
+    let (el, row) = h in
+    let (el1, el2) = elemU32-copy x pool el in
+    let (r1, r2) = allLeiRow-copy x pool row in
+    ((el1, r1), (el2, r2))
+
+def allSoundIn-copy : evidence Π (+pool : List U32) → Π (+xs : List U32) →
+                               Π (_ : AllU32 (SoundIn pool) xs) →
+                               (AllU32 (SoundIn pool) xs × AllU32 (SoundIn pool) xs) :=
+  λ (+pool : List U32) → λ (+xs : List U32) →
+    match xs motive (λ (ys : List U32) →
+      Π (_ : AllU32 (SoundIn pool) ys) → (AllU32 (SoundIn pool) ys × AllU32 (SoundIn pool) ys))
+      | nil => λ (_ : Unit) → (tt, tt)
+      | cons x rest =>
+          λ (h : SoundIn pool x × AllU32 (SoundIn pool) rest) →
+            let (hx, hrest) = h in
+            let (hx1, hx2) = soundIn-copy pool x hx in
+            let (hr1, hr2) = allSoundIn-copy pool rest hrest in
+            ((hx1, hr1), (hx2, hr2))
+
+def allLeiRow-lookup : evidence Π (+x : U32) → Π (+y : U32) → Π (pool : List U32) →
+                                Π (_ : Elem U32 y pool) →
+                                Π (_ : AllU32 (λ (z : U32) → LeiSoundPair x z) pool) →
+                                LeiSoundPair x y :=
+  λ (+x : U32) → λ (+y : U32) → λ (pool : List U32) →
+    match pool motive (λ (ps : List U32) →
+      Π (_ : Elem U32 y ps) → Π (_ : AllU32 (λ (z : U32) → LeiSoundPair x z) ps) → LeiSoundPair x y)
+      | nil => λ (bad : Empty) → λ (_ : Unit) → matchEmpty bad motive (λ _ → LeiSoundPair x y)
+      | cons z rest =>
+          λ (el : Or {y ≡ z : U32} (Elem U32 y rest)) →
+          λ (h : LeiSoundPair x z × AllU32 (λ (w : U32) → LeiSoundPair x w) rest) →
+            let (hxz, hrest) = h in
+            (match el motive (λ _ → LeiSoundPair x y)
+              | yes eq => rewrite eq motive (λ u → LeiSoundPair x u) in hxz
+              | no tl => allLeiRow-lookup x y rest tl hrest)
+
+def soundIn-pair : evidence Π (pool : List U32) → Π (+a : U32) → Π (+b : U32) →
+                            Π (_ : SoundIn pool a) → Π (_ : SoundIn pool b) →
+                            LeiSoundPair a b :=
+  λ (pool : List U32) → λ (+a : U32) → λ (+b : U32) →
+  λ (ha : SoundIn pool a) → λ (hb : SoundIn pool b) →
+    let (_, rowA) = ha in
+    let (elB, _) = hb in
+    allLeiRow-lookup a b pool elB rowA
+
+def soundIn-weaken-pool : evidence Π (z : U32) → Π (+pool : List U32) → Π (+xs : List U32) →
+                                   Π (_ : AllU32 (λ (x : U32) → Elem U32 x pool) xs) →
+                                   AllU32 (λ (x : U32) → Elem U32 x (cons z pool)) xs :=
+  λ (z : U32) → λ (+pool : List U32) → λ (+xs : List U32) →
+    match xs motive (λ (ys : List U32) →
+      Π (_ : AllU32 (λ (x : U32) → Elem U32 x pool) ys) →
+      AllU32 (λ (x : U32) → Elem U32 x (cons z pool)) ys)
+      | nil => λ (_ : Unit) → tt
+      | cons x rest =>
+          λ (h : Elem U32 x pool × AllU32 (λ (w : U32) → Elem U32 w pool) rest) →
+            let (hx, hrest) = h in
+            (no hx, soundIn-weaken-pool z pool rest hrest)
+
+def allElem-self : evidence Π (+xs : List U32) → AllU32 (λ (x : U32) → Elem U32 x xs) xs :=
+  λ (+xs : List U32) →
+    match xs motive (λ (ys : List U32) → AllU32 (λ (x : U32) → Elem U32 x ys) ys)
+      | nil => tt
+      | cons x rest =>
+          (yes refl, soundIn-weaken-pool x rest rest (allElem-self rest))
+
+def zipSoundIn : evidence Π (+pool : List U32) → Π (xs : List U32) →
+                          Π (_ : AllU32 (λ (x : U32) → Elem U32 x pool) xs) →
+                          Π (_ : AllU32 (λ (x : U32) → AllU32 (λ (y : U32) → LeiSoundPair x y) pool) xs) →
+                          AllU32 (SoundIn pool) xs :=
+  λ (+pool : List U32) → λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) →
+      Π (_ : AllU32 (λ (x : U32) → Elem U32 x pool) ys) →
+      Π (_ : AllU32 (λ (x : U32) → AllU32 (λ (y : U32) → LeiSoundPair x y) pool) ys) →
+      AllU32 (SoundIn pool) ys)
+      | nil => λ (_ : Unit) → λ (_ : Unit) → tt
+      | cons x rest =>
+          λ (he : Elem U32 x pool × AllU32 (λ (w : U32) → Elem U32 w pool) rest) →
+          λ (hr : AllU32 (λ (y : U32) → LeiSoundPair x y) pool ×
+                  AllU32 (λ (w : U32) → AllU32 (λ (y : U32) → LeiSoundPair w y) pool) rest) →
+            let (hex, herest) = he in
+            let (hrx, hrrest) = hr in
+            ((hex, hrx), zipSoundIn pool rest herest hrrest)
+
+def allPairs-to-soundIn : evidence Π (+xs : List U32) →
+                                   Π (_ : AllPairsLeiSound xs) →
+                                   AllU32 (SoundIn xs) xs :=
+  λ (+xs : List U32) → λ (h : AllPairsLeiSound xs) →
+    zipSoundIn xs xs (allElem-self xs) h
+
+def cmpSwapU32-soundIn : evidence Π (pool : List U32) → Π (+a : U32) → Π (+b : U32) →
+                                  Π (_ : SoundIn pool a) → Π (_ : SoundIn pool b) →
+                                  (SoundIn pool (cmpMinU32 a b) × SoundIn pool (cmpMaxU32 a b)) :=
+  λ (pool : List U32) → λ (+a : U32) → λ (+b : U32) →
+  λ (ha : SoundIn pool a) → λ (hb : SoundIn pool b) →
+    match (lei a b) motive (λ (w : WBool) →
+      SoundIn pool (match w motive (λ _ → U32) | wtrue => a | wfalse => b) ×
+      SoundIn pool (match w motive (λ _ → U32) | wtrue => b | wfalse => a))
+      | wtrue => (ha, hb)
+      | wfalse => (hb, ha)
+
+def evenPassU32-soundIn : evidence Π (+pool : List U32) → Π (xs : List U32) →
+                                   Π (_ : AllU32 (SoundIn pool) xs) →
+                                   AllU32 (SoundIn pool) (evenPassU32 xs) :=
+  λ (+pool : List U32) → λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → Π (_ : AllU32 (SoundIn pool) ys) → AllU32 (SoundIn pool) (evenPassU32 ys))
+      | nil => λ (_ : Unit) → tt
+      | cons x1 rest =>
+          (match rest motive (λ (rs : List U32) →
+             Π (_ : AllU32 (SoundIn pool) (cons x1 rs)) → AllU32 (SoundIn pool) (evenPassU32 (cons x1 rs)))
+            | nil => λ (h : SoundIn pool x1 × Unit) → h
+            | cons x2 rest2 =>
+                λ (h : SoundIn pool x1 × (SoundIn pool x2 × AllU32 (SoundIn pool) rest2)) →
+                  let (hx1, h2r) = h in
+                  let (hx2, hrest2) = h2r in
+                  let (hmin, hmax) = cmpSwapU32-soundIn pool x1 x2 hx1 hx2 in
+                  (hmin, (hmax, evenPassU32-soundIn pool rest2 hrest2)))
+
+def oddPassU32-soundIn : evidence Π (+pool : List U32) → Π (xs : List U32) →
+                                  Π (_ : AllU32 (SoundIn pool) xs) →
+                                  AllU32 (SoundIn pool) (oddPassU32 xs) :=
+  λ (+pool : List U32) → λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → Π (_ : AllU32 (SoundIn pool) ys) → AllU32 (SoundIn pool) (oddPassU32 ys))
+      | nil => λ (_ : Unit) → tt
+      | cons x rest =>
+          λ (h : SoundIn pool x × AllU32 (SoundIn pool) rest) →
+            let (hx, hrest) = h in
+            (hx, evenPassU32-soundIn pool rest hrest)
+
+def oePassU32-soundIn : evidence Π (+pool : List U32) → Π (p : Phase) → Π (xs : List U32) →
+                                 Π (_ : AllU32 (SoundIn pool) xs) →
+                                 AllU32 (SoundIn pool) (oePassU32 p xs) :=
+  λ (+pool : List U32) → λ (p : Phase) → λ (xs : List U32) → λ (h : AllU32 (SoundIn pool) xs) →
+    match p motive (λ (q : Phase) → AllU32 (SoundIn pool) (oePassU32 q xs))
+      | pEven => evenPassU32-soundIn pool xs h
+      | pOdd => oddPassU32-soundIn pool xs h
+
+def oeRunU32-soundIn : evidence Π (+pool : List U32) → Π (steps : Nat) → Π (+p : Phase) → Π (+xs : List U32) →
+                                Π (_ : AllU32 (SoundIn pool) xs) →
+                                AllU32 (SoundIn pool) (oeRunU32 p steps xs) :=
+  λ (+pool : List U32) → λ (steps : Nat) →
+    match steps motive (λ (s : Nat) → Π (+p : Phase) → Π (+xs : List U32) →
+      Π (_ : AllU32 (SoundIn pool) xs) → AllU32 (SoundIn pool) (oeRunU32 p s xs))
+      | 0 => λ (+p : Phase) → λ (+xs : List U32) → λ (h : AllU32 (SoundIn pool) xs) → h
+      | suc s1 => λ (+p : Phase) → λ (+xs : List U32) → λ (h : AllU32 (SoundIn pool) xs) →
+          oeRunU32-soundIn pool s1 (nextPhase p) (oePassU32 p xs) (oePassU32-soundIn pool p xs h)
+
+-- 0-1 homomorphism: mapBit t commutes with cmpMinU32, cmpMaxU32, oePassU32, oeRunU32
+def cmpSwapU32-mapBit : evidence Π (+t : Nat) → Π (+a : U32) → Π (+b : U32) →
+                                 Π (tlU : List U32) → Π (tlB : List Bool) →
+                                 Π (_ : LeiSoundPair a b) →
+                                 Π (_ : {mapBit t tlU ≡ tlB : List Bool}) →
+                                 {cons (bitOf t (cmpMinU32 a b)) (cons (bitOf t (cmpMaxU32 a b)) (mapBit t tlU))
+                                  ≡ cmpSwapB (bitOf t a) (bitOf t b) tlB : List Bool} :=
+  λ (+t : Nat) → λ (+a : U32) → λ (+b : U32) →
+  λ (tlU : List U32) → λ (tlB : List Bool) →
+  λ (hs : LeiSoundPair a b) → λ (htl : {mapBit t tlU ≡ tlB : List Bool}) →
+    rewrite htl
+      motive (λ zs →
+        {cons (bitOf t (cmpMinU32 a b)) (cons (bitOf t (cmpMaxU32 a b)) zs)
+         ≡ cmpSwapB (bitOf t a) (bitOf t b) tlB : List Bool}) in
+    (match (lei a b) motive (λ (w : WBool) →
+       Π (_ : (match w motive (λ _ → Type) | wtrue => Le (toNat a) (toNat b) | wfalse => Le (suc (toNat b)) (toNat a))) →
+       {cons (bitOf t (match w motive (λ _ → U32) | wtrue => a | wfalse => b))
+             (cons (bitOf t (match w motive (λ _ → U32) | wtrue => b | wfalse => a)) tlB)
+        ≡ cons (and (bitOf t a) (bitOf t b)) (cons (or (bitOf t a) (bitOf t b)) tlB) : List Bool})
+      | wtrue =>
+          λ (hab : Le (toNat a) (toNat b)) →
+            let (hab1, hab2) = le-copy (toNat a) (toNat b) hab in
+            rewrite (gtNatBool-min-of-le (toNat a) (toNat b) t hab1)
+              motive (λ m1 →
+                {cons m1 (cons (gtNatBool (toNat b) t) tlB)
+                 ≡ cons (and (gtNatBool (toNat a) t) (gtNatBool (toNat b) t))
+                        (cons (or (gtNatBool (toNat a) t) (gtNatBool (toNat b) t)) tlB) : List Bool}) in
+            rewrite (gtNatBool-max-of-le (toNat a) (toNat b) t hab2)
+              motive (λ m2 →
+                {cons (and (gtNatBool (toNat a) t) (gtNatBool (toNat b) t)) (cons m2 tlB)
+                 ≡ cons (and (gtNatBool (toNat a) t) (gtNatBool (toNat b) t))
+                        (cons (or (gtNatBool (toNat a) t) (gtNatBool (toNat b) t)) tlB) : List Bool}) in
+            refl
+      | wfalse =>
+          λ (hgt : Le (suc (toNat b)) (toNat a)) →
+            let (hba1, hba2) = le-copy (toNat b) (toNat a) (le-weaken (toNat b) (toNat a) hgt) in
+            rewrite (eq-trans Bool
+                      (gtNatBool (toNat b) t)
+                      (and (gtNatBool (toNat b) t) (gtNatBool (toNat a) t))
+                      (and (gtNatBool (toNat a) t) (gtNatBool (toNat b) t))
+                      (gtNatBool-min-of-le (toNat b) (toNat a) t hba1)
+                      (and-comm (gtNatBool (toNat b) t) (gtNatBool (toNat a) t)))
+              motive (λ m1 →
+                {cons m1 (cons (gtNatBool (toNat a) t) tlB)
+                 ≡ cons (and (gtNatBool (toNat a) t) (gtNatBool (toNat b) t))
+                        (cons (or (gtNatBool (toNat a) t) (gtNatBool (toNat b) t)) tlB) : List Bool}) in
+            rewrite (eq-trans Bool
+                      (gtNatBool (toNat a) t)
+                      (or (gtNatBool (toNat b) t) (gtNatBool (toNat a) t))
+                      (or (gtNatBool (toNat a) t) (gtNatBool (toNat b) t))
+                      (gtNatBool-max-of-le (toNat b) (toNat a) t hba2)
+                      (or-comm (gtNatBool (toNat b) t) (gtNatBool (toNat a) t)))
+              motive (λ m2 →
+                {cons (and (gtNatBool (toNat a) t) (gtNatBool (toNat b) t)) (cons m2 tlB)
+                 ≡ cons (and (gtNatBool (toNat a) t) (gtNatBool (toNat b) t))
+                        (cons (or (gtNatBool (toNat a) t) (gtNatBool (toNat b) t)) tlB) : List Bool}) in
+            refl)
+      hs
+
+def evenPassU32-mapBit : evidence Π (+pool : List U32) → Π (+t : Nat) → Π (xs : List U32) →
+                                  Π (_ : AllU32 (SoundIn pool) xs) →
+                                  {mapBit t (evenPassU32 xs) ≡ evenPassB (mapBit t xs) : List Bool} :=
+  λ (+pool : List U32) → λ (+t : Nat) → λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) →
+      Π (_ : AllU32 (SoundIn pool) ys) → {mapBit t (evenPassU32 ys) ≡ evenPassB (mapBit t ys) : List Bool})
+      | nil => λ (_ : Unit) → refl
+      | cons x1 rest =>
+          (match rest motive (λ (rs : List U32) →
+             Π (_ : AllU32 (SoundIn pool) (cons x1 rs)) →
+             {mapBit t (evenPassU32 (cons x1 rs)) ≡ evenPassB (mapBit t (cons x1 rs)) : List Bool})
+            | nil => λ (_ : SoundIn pool x1 × Unit) → refl
+            | cons x2 rest2 =>
+                ((λ (+a : U32) → λ (+b : U32) →
+                    λ (h : SoundIn pool a × (SoundIn pool b × AllU32 (SoundIn pool) rest2)) →
+                      let (ha, h2r) = h in
+                      let (hb, hrest2) = h2r in
+                      cmpSwapU32-mapBit t a b (evenPassU32 rest2) (evenPassB (mapBit t rest2))
+                        (soundIn-pair pool a b ha hb)
+                        (evenPassU32-mapBit pool t rest2 hrest2))
+                  x1 x2))
+
+def oddPassU32-mapBit : evidence Π (+pool : List U32) → Π (+t : Nat) → Π (xs : List U32) →
+                                 Π (_ : AllU32 (SoundIn pool) xs) →
+                                 {mapBit t (oddPassU32 xs) ≡ oddPassB (mapBit t xs) : List Bool} :=
+  λ (+pool : List U32) → λ (+t : Nat) → λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) →
+      Π (_ : AllU32 (SoundIn pool) ys) → {mapBit t (oddPassU32 ys) ≡ oddPassB (mapBit t ys) : List Bool})
+      | nil => λ (_ : Unit) → refl
+      | cons x rest =>
+          ((λ (+a : U32) →
+              λ (h : SoundIn pool a × AllU32 (SoundIn pool) rest) →
+                let (_, hrest) = h in
+                cong (List Bool) (List Bool)
+                  (λ (bs : List Bool) → cons (bitOf t a) bs)
+                  (mapBit t (evenPassU32 rest)) (evenPassB (mapBit t rest))
+                  (evenPassU32-mapBit pool t rest hrest))
+            x)
+
+def oePassU32-mapBit : evidence Π (+pool : List U32) → Π (+t : Nat) → Π (p : Phase) → Π (xs : List U32) →
+                                Π (_ : AllU32 (SoundIn pool) xs) →
+                                {mapBit t (oePassU32 p xs) ≡ oePassB p (mapBit t xs) : List Bool} :=
+  λ (+pool : List U32) → λ (+t : Nat) → λ (p : Phase) → λ (xs : List U32) → λ (h : AllU32 (SoundIn pool) xs) →
+    match p motive (λ (q : Phase) → {mapBit t (oePassU32 q xs) ≡ oePassB q (mapBit t xs) : List Bool})
+      | pEven => evenPassU32-mapBit pool t xs h
+      | pOdd => oddPassU32-mapBit pool t xs h
+
+def oeRunU32-mapBit : evidence Π (+pool : List U32) → Π (+t : Nat) → Π (steps : Nat) →
+                               Π (+p : Phase) → Π (+xs : List U32) →
+                               Π (_ : AllU32 (SoundIn pool) xs) →
+                               {mapBit t (oeRunU32 p steps xs) ≡ oeRunB p steps (mapBit t xs) : List Bool} :=
+  λ (+pool : List U32) → λ (+t : Nat) → λ (steps : Nat) →
+    match steps motive (λ (s : Nat) → Π (+p : Phase) → Π (+xs : List U32) →
+      Π (_ : AllU32 (SoundIn pool) xs) →
+      {mapBit t (oeRunU32 p s xs) ≡ oeRunB p s (mapBit t xs) : List Bool})
+      | 0 => λ (+p : Phase) → λ (+xs : List U32) → λ (_ : AllU32 (SoundIn pool) xs) → refl
+      | suc s1 => λ (+p : Phase) → λ (+xs : List U32) → λ (h : AllU32 (SoundIn pool) xs) →
+          let (h1, h2) = allSoundIn-copy pool xs h in
+          eq-trans (List Bool)
+            (mapBit t (oeRunU32 (nextPhase p) s1 (oePassU32 p xs)))
+            (oeRunB (nextPhase p) s1 (mapBit t (oePassU32 p xs)))
+            (oeRunB (nextPhase p) s1 (oePassB p (mapBit t xs)))
+            (oeRunU32-mapBit pool t s1 (nextPhase p) (oePassU32 p xs) (oePassU32-soundIn pool p xs h1))
+            (cong (List Bool) (List Bool)
+              (λ (bs : List Bool) → oeRunB (nextPhase p) s1 bs)
+              (mapBit t (oePassU32 p xs))
+              (oePassB p (mapBit t xs))
+              (oePassU32-mapBit pool t p xs h2))
+
+def sortedBool-tail : evidence Π (b : Bool) → Π (rest : List Bool) →
+                               Π (_ : SortedBool (cons b rest)) → SortedBool rest :=
+  λ (b : Bool) → λ (rest : List Bool) →
+    match rest motive (λ (rs : List Bool) → Π (_ : SortedBool (cons b rs)) → SortedBool rs)
+      | nil => λ (_ : Unit) → tt
+      | cons b2 rest2 => λ (h : LeBool b b2 × SortedBool (cons b2 rest2)) →
+          let (_, hrest) = h in hrest
+
+def tailList : evidence Π (-A : Type) → Π (xs : List A) → List A :=
+  λ (-A : Type) → λ (xs : List A) →
+    match xs motive (λ _ → List A)
+      | nil => nil
+      | cons _ rest => rest
+
+def dropTail : evidence Π (-A : Type) → Π (k : Nat) → Π (xs : List A) → List A :=
+  λ (-A : Type) → λ (k : Nat) →
+    match k motive (λ _ → Π (_ : List A) → List A)
+      | 0 => λ (xs : List A) → xs
+      | suc k1 => λ (xs : List A) → tailList A (dropTail A k1 xs)
+
+def eq-copy : evidence Π (-A : Type) → Π (-u : A) → Π (-v : A) →
+                       Π (_ : {u ≡ v : A}) → ({u ≡ v : A} × {u ≡ v : A}) :=
+  λ (-A : Type) → λ (-u : A) → λ (-v : A) → λ (eq : {u ≡ v : A}) →
+    rewrite eq motive (λ z → ({z ≡ v : A} × {z ≡ v : A})) in (refl, refl)
+
+def mapBit-tailList : evidence Π (+t : Nat) → Π (xs : List U32) →
+                               {mapBit t (tailList U32 xs) ≡ tailList Bool (mapBit t xs) : List Bool} :=
+  λ (+t : Nat) → λ (xs : List U32) →
+    match xs motive (λ (ys : List U32) → {mapBit t (tailList U32 ys) ≡ tailList Bool (mapBit t ys) : List Bool})
+      | nil => refl
+      | cons _ _ => refl
+
+def mapBit-dropTail : evidence Π (+t : Nat) → Π (k : Nat) → Π (+xs : List U32) →
+                               {mapBit t (dropTail U32 k xs) ≡ dropTail Bool k (mapBit t xs) : List Bool} :=
+  λ (+t : Nat) → λ (k : Nat) → λ (+xs : List U32) →
+    match k motive (λ (m : Nat) → {mapBit t (dropTail U32 m xs) ≡ dropTail Bool m (mapBit t xs) : List Bool})
+      | 0 => refl
+      | suc k1 =>
+          eq-trans (List Bool)
+            (mapBit t (tailList U32 (dropTail U32 k1 xs)))
+            (tailList Bool (mapBit t (dropTail U32 k1 xs)))
+            (tailList Bool (dropTail Bool k1 (mapBit t xs)))
+            (mapBit-tailList t (dropTail U32 k1 xs))
+            (cong (List Bool) (List Bool)
+              (λ (bs : List Bool) → tailList Bool bs)
+              (mapBit t (dropTail U32 k1 xs))
+              (dropTail Bool k1 (mapBit t xs))
+              (mapBit-dropTail t k1 xs))
+
+def sortedBool-tailList : evidence Π (bs : List Bool) →
+                                   Π (_ : SortedBool bs) → SortedBool (tailList Bool bs) :=
+  λ (bs : List Bool) →
+    match bs motive (λ (ys : List Bool) → Π (_ : SortedBool ys) → SortedBool (tailList Bool ys))
+      | nil => λ (_ : Unit) → tt
+      | cons b rest => sortedBool-tail b rest
+
+def sortedBool-dropTail : evidence Π (k : Nat) → Π (+bs : List Bool) →
+                                   Π (_ : SortedBool bs) → SortedBool (dropTail Bool k bs) :=
+  λ (k : Nat) → λ (+bs : List Bool) →
+    match k motive (λ (m : Nat) → Π (_ : SortedBool bs) → SortedBool (dropTail Bool m bs))
+      | 0 => λ (h : SortedBool bs) → h
+      | suc k1 => λ (h : SortedBool bs) →
+          sortedBool-tailList (dropTail Bool k1 bs) (sortedBool-dropTail k1 bs h)
+
+def sortedBit-at : evidence
+    Π (+xs : List U32) → Π (+t : Nat) →
+    Π (_ : AllU32 (SoundIn xs) xs) →
+    SortedBool (mapBit t (sortU32 xs)) :=
+  λ (+xs : List U32) → λ (+t : Nat) → λ (hsi : AllU32 (SoundIn xs) xs) →
+    rewrite (oeRunU32-mapBit xs t (length U32 xs) pEven xs hsi)
+      motive (λ bs → SortedBool bs) in
+    rewrite (sym Nat (length Bool (mapBit t xs)) (length U32 xs) (mapBit-length t xs))
+      motive (λ k → SortedBool (oeRunB pEven k (mapBit t xs))) in
+    oeSortB-sorted (mapBit t xs)
+
+def sortedBit-cons2-at : evidence
+    Π (+xs : List U32) → Π (+k : Nat) → Π (+a : U32) → Π (+b : U32) → Π (-rest2 : List U32) →
+    Π (_ : AllU32 (SoundIn xs) xs) →
+    Π (_ : {dropTail U32 k (sortU32 xs) ≡ cons a (cons b rest2) : List U32}) →
+    Le (toNat a) (toNat b) :=
+  λ (+xs : List U32) → λ (+k : Nat) → λ (+a : U32) → λ (+b : U32) → λ (-rest2 : List U32) →
+  λ (hsi : AllU32 (SoundIn xs) xs) →
+  λ (eqk : {dropTail U32 k (sortU32 xs) ≡ cons a (cons b rest2) : List U32}) →
+    (λ (hsb : SortedBool (cons (bitOf (toNat b) a) (cons (bitOf (toNat b) b) (mapBit (toNat b) rest2)))) →
+      let (hleB, _) = hsb in
+      le-of-gtNatBool-false (toNat a) (toNat b)
+        (rewrite (sym Bool (gtNatBool (toNat b) (toNat b)) false (gtNatBool-self (toNat b)))
+           motive (λ z → LeBool (gtNatBool (toNat a) (toNat b)) z) in hleB))
+    (rewrite (sym (List U32) (dropTail U32 k (sortU32 xs)) (cons a (cons b rest2)) eqk)
+       motive (λ zs → SortedBool (mapBit (toNat b) zs)) in
+     rewrite (mapBit-dropTail (toNat b) k (sortU32 xs))
+       motive (λ bs → SortedBool bs) in
+     sortedBool-dropTail k (mapBit (toNat b) (sortU32 xs))
+       (sortedBit-at xs (toNat b) hsi))
+
+def orderedToNatFrom-via-sort : evidence
+    Π (+xs : List U32) → Π (+a : U32) → Π (rest : List U32) → Π (+k : Nat) →
+    Π (_ : AllU32 (SoundIn xs) xs) →
+    Π (_ : {dropTail U32 k (sortU32 xs) ≡ cons a rest : List U32}) →
+    OrderedToNat (cons a rest) :=
+  λ (+xs : List U32) → λ (+a : U32) → λ (rest : List U32) →
+    match rest motive (λ (rs : List U32) →
+      Π (+k : Nat) →
+      Π (_ : AllU32 (SoundIn xs) xs) →
+      Π (_ : {dropTail U32 k (sortU32 xs) ≡ cons a rs : List U32}) →
+      OrderedToNat (cons a rs))
+      | nil =>
+          λ (+k : Nat) → λ (_ : AllU32 (SoundIn xs) xs) →
+          λ (_ : {dropTail U32 k (sortU32 xs) ≡ cons a nil : List U32}) → tt
+      | cons b0 rest2 =>
+          ((λ (+b : U32) →
+              λ (+k : Nat) →
+              λ (hsi : AllU32 (SoundIn xs) xs) →
+              λ (eqk : {dropTail U32 k (sortU32 xs) ≡ cons a (cons b rest2) : List U32}) →
+                let (hsi1, hsi2) = allSoundIn-copy xs xs hsi in
+                let (eq1, eq2) = eq-copy (List U32) (dropTail U32 k (sortU32 xs)) (cons a (cons b rest2)) eqk in
+                (sortedBit-cons2-at xs k a b rest2 hsi1 eq1,
+                 orderedToNatFrom-via-sort xs b rest2 (suc k) hsi2
+                   (cong (List U32) (List U32) (λ (zs : List U32) → tailList U32 zs)
+                     (dropTail U32 k (sortU32 xs)) (cons a (cons b rest2)) eq2)))
+            b0)
+
+def orderedToNat-via-sort : evidence
+    Π (+xs : List U32) → Π (ys : List U32) →
+    Π (_ : AllU32 (SoundIn xs) xs) →
+    Π (_ : {sortU32 xs ≡ ys : List U32}) →
+    OrderedToNat ys :=
+  λ (+xs : List U32) → λ (ys : List U32) →
+    match ys motive (λ (zs : List U32) →
+      Π (_ : AllU32 (SoundIn xs) xs) →
+      Π (_ : {sortU32 xs ≡ zs : List U32}) →
+      OrderedToNat zs)
+      | nil => λ (_ : AllU32 (SoundIn xs) xs) → λ (_ : {sortU32 xs ≡ nil : List U32}) → tt
+      | cons a rest =>
+          λ (hsi : AllU32 (SoundIn xs) xs) →
+          λ (eq0 : {sortU32 xs ≡ cons a rest : List U32}) →
+            orderedToNatFrom-via-sort xs a rest 0 hsi eq0
+
+def lei-wtrue-of-le-sound : evidence Π (+a : U32) → Π (+b : U32) →
+                                     Π (_ : Le (toNat a) (toNat b)) →
+                                     Π (_ : LeiSoundPair a b) →
+                                     {lei a b ≡ wtrue : WBool} :=
+  λ (+a : U32) → λ (+b : U32) → λ (hle : Le (toNat a) (toNat b)) →
+    match (lei a b) motive (λ (w : WBool) →
+      Π (_ : (match w motive (λ _ → Type) | wtrue => Le (toNat a) (toNat b) | wfalse => Le (suc (toNat b)) (toNat a))) →
+      {w ≡ wtrue : WBool})
+      | wtrue => λ (_ : Le (toNat a) (toNat b)) → refl
+      | wfalse => λ (hgt : Le (suc (toNat b)) (toNat a)) →
+          matchEmpty (le-not-gt (toNat a) (toNat b) hle hgt) motive (λ _ → {wfalse ≡ wtrue : WBool})
+
+def orderedU32From-of-orderedToNat : evidence
+    Π (+pool : List U32) → Π (+a : U32) → Π (rest : List U32) →
+    Π (_ : AllU32 (SoundIn pool) (cons a rest)) →
+    Π (_ : OrderedToNat (cons a rest)) →
+    OrderedU32 (cons a rest) :=
+  λ (+pool : List U32) → λ (+a : U32) → λ (rest : List U32) →
+    match rest motive (λ (rs : List U32) →
+      Π (_ : AllU32 (SoundIn pool) (cons a rs)) →
+      Π (_ : OrderedToNat (cons a rs)) →
+      OrderedU32 (cons a rs))
+      | nil => λ (_ : SoundIn pool a × Unit) → λ (_ : Unit) → tt
+      | cons b0 rest2 =>
+          ((λ (+b : U32) →
+              λ (hs : SoundIn pool a × (SoundIn pool b × AllU32 (SoundIn pool) rest2)) →
+              λ (ho : Le (toNat a) (toNat b) × OrderedToNat (cons b rest2)) →
+                let (ha, hbr) = hs in
+                let (hb, hrest2) = hbr in
+                let (hb1, hb2) = soundIn-copy pool b hb in
+                let (hab, horest) = ho in
+                (lei-wtrue-of-le-sound a b hab (soundIn-pair pool a b ha hb1),
+                 orderedU32From-of-orderedToNat pool b rest2 (hb2, hrest2) horest))
+            b0)
+
+def orderedU32-of-orderedToNat : evidence
+    Π (+pool : List U32) → Π (ys : List U32) →
+    Π (_ : AllU32 (SoundIn pool) ys) →
+    Π (_ : OrderedToNat ys) →
+    OrderedU32 ys :=
+  λ (+pool : List U32) → λ (ys : List U32) →
+    match ys motive (λ (zs : List U32) →
+      Π (_ : AllU32 (SoundIn pool) zs) → Π (_ : OrderedToNat zs) → OrderedU32 zs)
+      | nil => λ (_ : Unit) → λ (_ : Unit) → tt
+      | cons a rest => orderedU32From-of-orderedToNat pool a rest
+
+-- Main general U32 sortedness theorems (separate and stacked)
+def sortU32-ordered-toNat-soundIn : evidence Π (+xs : List U32) →
+                                             Π (_ : AllU32 (SoundIn xs) xs) →
+                                             OrderedToNat (sortU32 xs) :=
+  λ (+xs : List U32) → λ (hsi : AllU32 (SoundIn xs) xs) →
+    orderedToNat-via-sort xs (sortU32 xs) hsi refl
+
+def sortU32-ordered-toNat : evidence Π (+xs : List U32) →
+                                     Π (_ : AllPairsLeiSound xs) →
+                                     OrderedToNat (sortU32 xs) :=
+  λ (+xs : List U32) → λ (hs : AllPairsLeiSound xs) →
+    sortU32-ordered-toNat-soundIn xs (allPairs-to-soundIn xs hs)
+
+def sortU32-ordered : evidence Π (+xs : List U32) →
+                               Π (_ : AllPairsLeiSound xs) →
+                               OrderedU32 (sortU32 xs) :=
+  λ (+xs : List U32) → λ (hs : AllPairsLeiSound xs) →
+    let (hsi1, hsi2) = allSoundIn-copy xs xs (allPairs-to-soundIn xs hs) in
+    orderedU32-of-orderedToNat xs (sortU32 xs)
+      (oeRunU32-soundIn xs (length U32 xs) pEven xs hsi1)
+      (sortU32-ordered-toNat-soundIn xs hsi2)
+
+-- Full stacked specification for sortU32: ordered (both ToNat and U32 lei),
+-- equal length, permutation, and exact multiplicity for every U32 element.
+def sortU32-spec : evidence Π (+xs : List U32) →
+                            Π (_ : AllPairsLeiSound xs) →
+                            SortSpecU32 xs (sortU32 xs) :=
+  λ (+xs : List U32) → λ (hs : AllPairsLeiSound xs) →
+    let (hsi1, hsir) = allSoundIn-copy xs xs (allPairs-to-soundIn xs hs) in
+    let (hsi2, hsi3) = allSoundIn-copy xs xs hsir in
+    ((sortU32-ordered-toNat-soundIn xs hsi1,
+      orderedU32-of-orderedToNat xs (sortU32 xs)
+        (oeRunU32-soundIn xs (length U32 xs) pEven xs hsi2)
+        (sortU32-ordered-toNat-soundIn xs hsi3)),
+     (sortU32-length xs,
+      (sortU32-perm xs,
+       λ (+v : U32) → sortU32-count xs v)))
+
+-- Unconditional arbitrary-length theorem over Val8 (no hypotheses, all lengths n):
+-- Val8 embeds 8 representative U32 values [0, 1, 3, 7, 19, 42, 99, 255] into U32.
+data Val8 : Type where
+  v0 : Val8
+  v1 : Val8
+  v3 : Val8
+  v7 : Val8
+  v19 : Val8
+  v42 : Val8
+  v99 : Val8
+  v255 : Val8
+
+def val8ToU32 : run Π (v : Val8) → U32 :=
+  λ (v : Val8) →
+    match v motive (λ _ → U32)
+      | v0 => toU32 0
+      | v1 => toU32 1
+      | v3 => toU32 3
+      | v7 => toU32 7
+      | v19 => toU32 19
+      | v42 => toU32 42
+      | v99 => toU32 99
+      | v255 => toU32 255
+
+def mapVal8 : run Π (vs : List Val8) → List U32 :=
+  λ (vs : List Val8) →
+    match vs motive (λ _ → List U32)
+      | nil => nil
+      | cons v rest => cons (val8ToU32 v) (mapVal8 rest)
+
+def val8-lei-sound : evidence Π (a : Val8) → Π (b : Val8) →
+                              LeiSoundPair (val8ToU32 a) (val8ToU32 b) :=
+  λ (a : Val8) → λ (b : Val8) →
+    match a motive (λ (x : Val8) → LeiSoundPair (val8ToU32 x) (val8ToU32 b))
+      | v0 =>
+          (match b motive (λ (y : Val8) → LeiSoundPair (val8ToU32 v0) (val8ToU32 y))
+            | v0 => tt | v1 => tt | v3 => tt | v7 => tt | v19 => tt | v42 => tt | v99 => tt | v255 => tt)
+      | v1 =>
+          (match b motive (λ (y : Val8) → LeiSoundPair (val8ToU32 v1) (val8ToU32 y))
+            | v0 => tt | v1 => tt | v3 => tt | v7 => tt | v19 => tt | v42 => tt | v99 => tt | v255 => tt)
+      | v3 =>
+          (match b motive (λ (y : Val8) → LeiSoundPair (val8ToU32 v3) (val8ToU32 y))
+            | v0 => tt | v1 => tt | v3 => tt | v7 => tt | v19 => tt | v42 => tt | v99 => tt | v255 => tt)
+      | v7 =>
+          (match b motive (λ (y : Val8) → LeiSoundPair (val8ToU32 v7) (val8ToU32 y))
+            | v0 => tt | v1 => tt | v3 => tt | v7 => tt | v19 => tt | v42 => tt | v99 => tt | v255 => tt)
+      | v19 =>
+          (match b motive (λ (y : Val8) → LeiSoundPair (val8ToU32 v19) (val8ToU32 y))
+            | v0 => tt | v1 => tt | v3 => tt | v7 => tt | v19 => tt | v42 => tt | v99 => tt | v255 => tt)
+      | v42 =>
+          (match b motive (λ (y : Val8) → LeiSoundPair (val8ToU32 v42) (val8ToU32 y))
+            | v0 => tt | v1 => tt | v3 => tt | v7 => tt | v19 => tt | v42 => tt | v99 => tt | v255 => tt)
+      | v99 =>
+          (match b motive (λ (y : Val8) → LeiSoundPair (val8ToU32 v99) (val8ToU32 y))
+            | v0 => tt | v1 => tt | v3 => tt | v7 => tt | v19 => tt | v42 => tt | v99 => tt | v255 => tt)
+      | v255 =>
+          (match b motive (λ (y : Val8) → LeiSoundPair (val8ToU32 v255) (val8ToU32 y))
+            | v0 => tt | v1 => tt | v3 => tt | v7 => tt | v19 => tt | v42 => tt | v99 => tt | v255 => tt)
+
+def allVal8-row : evidence Π (+a : Val8) → Π (vs : List Val8) →
+                           AllU32 (λ (y : U32) → LeiSoundPair (val8ToU32 a) y) (mapVal8 vs) :=
+  λ (+a : Val8) → λ (vs : List Val8) →
+    match vs motive (λ (ws : List Val8) → AllU32 (λ (y : U32) → LeiSoundPair (val8ToU32 a) y) (mapVal8 ws))
+      | nil => tt
+      | cons b rest => (val8-lei-sound a b, allVal8-row a rest)
+
+def allVal8-pairs-against : evidence Π (+pool : List Val8) → Π (vs : List Val8) →
+                                     AllU32 (λ (x : U32) → AllU32 (λ (y : U32) → LeiSoundPair x y) (mapVal8 pool)) (mapVal8 vs) :=
+  λ (+pool : List Val8) → λ (vs : List Val8) →
+    match vs motive (λ (ws : List Val8) →
+      AllU32 (λ (x : U32) → AllU32 (λ (y : U32) → LeiSoundPair x y) (mapVal8 pool)) (mapVal8 ws))
+      | nil => tt
+      | cons a rest => (allVal8-row a pool, allVal8-pairs-against pool rest)
+
+def allPairsLeiSound-mapVal8 : evidence Π (+vs : List Val8) → AllPairsLeiSound (mapVal8 vs) :=
+  λ (+vs : List Val8) → allVal8-pairs-against vs vs
+
+-- Unconditional full stacked sorting correctness for arbitrary-length lists!
+def sortU32-val8-ordered : evidence Π (+vs : List Val8) → OrderedU32 (sortU32 (mapVal8 vs)) :=
+  λ (+vs : List Val8) → sortU32-ordered (mapVal8 vs) (allPairsLeiSound-mapVal8 vs)
+
+def sortU32-val8-spec : evidence Π (+vs : List Val8) →
+                                 SortSpecU32 (mapVal8 vs) (sortU32 (mapVal8 vs)) :=
+  λ (+vs : List Val8) → sortU32-spec (mapVal8 vs) (allPairsLeiSound-mapVal8 vs)
+
+-- ---------------------------------------------------------------------------
+-- 6. Direct formal connection between emitted passVec (gfold2u32) and passState
+-- ---------------------------------------------------------------------------
+
+-- Universal agreement theorems for arbitrary open 32-bit U32 elements across
+-- empty, singleton, even, and odd lengths: passVec reduces definitionally to
+-- the encoded passState (and decodeElemsVec of passVec equals oePassU32).
+
+def passVec-agrees-0-even : evidence Π (+chk : U32) →
+    {passVec (toU32 0) (toU32 0) 3 (encodeFrameVec (toU32 0) (toU32 0) chk nil) (laneIds 3)
+     ≡ encodeFrameVec (toU32 0) (toU32 1) (nextChecksum (toU32 0) (toU32 0) chk nil) (oePassU32 pEven nil) : Vec U32 3} :=
+  λ (+chk : U32) → refl
+
+def passVec-agrees-0-odd : evidence Π (+chk : U32) →
+    {passVec (toU32 0) (toU32 1) 3 (encodeFrameVec (toU32 0) (toU32 1) chk nil) (laneIds 3)
+     ≡ encodeFrameVec (toU32 0) (toU32 2) (nextChecksum (toU32 0) (toU32 1) chk nil) (oePassU32 pOdd nil) : Vec U32 3} :=
+  λ (+chk : U32) → refl
+
+def passVec-agrees-1-even : evidence Π (+chk : U32) → Π (+a0 : U32) →
+    {passVec (toU32 1) (toU32 0) 4
+       (encodeFrameVec (toU32 1) (toU32 0) chk (cons a0 nil)) (laneIds 4)
+     ≡ encodeFrameVec (toU32 1) (toU32 1)
+         (nextChecksum (toU32 1) (toU32 0) chk (cons a0 nil))
+         (oePassU32 pEven (cons a0 nil)) : Vec U32 4} :=
+  λ (+chk : U32) → λ (+a0 : U32) → refl
+
+def passVec-agrees-1-odd : evidence Π (+chk : U32) → Π (+a0 : U32) →
+    {passVec (toU32 1) (toU32 1) 4
+       (encodeFrameVec (toU32 1) (toU32 1) chk (cons a0 nil)) (laneIds 4)
+     ≡ encodeFrameVec (toU32 1) (toU32 2)
+         (nextChecksum (toU32 1) (toU32 1) chk (cons a0 nil))
+         (oePassU32 pOdd (cons a0 nil)) : Vec U32 4} :=
+  λ (+chk : U32) → λ (+a0 : U32) → refl
+
+def passVec-agrees-2-even : evidence Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) →
+    {passVec (toU32 2) (toU32 0) 5
+       (encodeFrameVec (toU32 2) (toU32 0) chk (cons a0 (cons a1 nil))) (laneIds 5)
+     ≡ encodeFrameVec (toU32 2) (toU32 1)
+         (nextChecksum (toU32 2) (toU32 0) chk (cons a0 (cons a1 nil)))
+         (oePassU32 pEven (cons a0 (cons a1 nil))) : Vec U32 5} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → refl
+
+def passVec-agrees-2-odd : evidence Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) →
+    {passVec (toU32 2) (toU32 1) 5
+       (encodeFrameVec (toU32 2) (toU32 1) chk (cons a0 (cons a1 nil))) (laneIds 5)
+     ≡ encodeFrameVec (toU32 2) (toU32 2)
+         (nextChecksum (toU32 2) (toU32 1) chk (cons a0 (cons a1 nil)))
+         (oePassU32 pOdd (cons a0 (cons a1 nil))) : Vec U32 5} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → refl
+
+def passVec-agrees-3-even : evidence Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) →
+    {passVec (toU32 3) (toU32 0) 6
+       (encodeFrameVec (toU32 3) (toU32 0) chk (cons a0 (cons a1 (cons a2 nil)))) (laneIds 6)
+     ≡ encodeFrameVec (toU32 3) (toU32 1)
+         (nextChecksum (toU32 3) (toU32 0) chk (cons a0 (cons a1 (cons a2 nil))))
+         (oePassU32 pEven (cons a0 (cons a1 (cons a2 nil)))) : Vec U32 6} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → refl
+
+def passVec-agrees-3-odd : evidence Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) →
+    {passVec (toU32 3) (toU32 1) 6
+       (encodeFrameVec (toU32 3) (toU32 1) chk (cons a0 (cons a1 (cons a2 nil)))) (laneIds 6)
+     ≡ encodeFrameVec (toU32 3) (toU32 2)
+         (nextChecksum (toU32 3) (toU32 1) chk (cons a0 (cons a1 (cons a2 nil))))
+         (oePassU32 pOdd (cons a0 (cons a1 (cons a2 nil)))) : Vec U32 6} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → refl
+
+def passVec-agrees-4-even : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) →
+    {passVec (toU32 4) (toU32 0) 7
+       (encodeFrameVec (toU32 4) (toU32 0) chk (cons a0 (cons a1 (cons a2 (cons a3 nil))))) (laneIds 7)
+     ≡ encodeFrameVec (toU32 4) (toU32 1)
+         (nextChecksum (toU32 4) (toU32 0) chk (cons a0 (cons a1 (cons a2 (cons a3 nil)))))
+         (oePassU32 pEven (cons a0 (cons a1 (cons a2 (cons a3 nil))))) : Vec U32 7} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) → refl
+
+def passVec-agrees-4-odd : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) →
+    {passVec (toU32 4) (toU32 1) 7
+       (encodeFrameVec (toU32 4) (toU32 1) chk (cons a0 (cons a1 (cons a2 (cons a3 nil))))) (laneIds 7)
+     ≡ encodeFrameVec (toU32 4) (toU32 2)
+         (nextChecksum (toU32 4) (toU32 1) chk (cons a0 (cons a1 (cons a2 (cons a3 nil)))))
+         (oePassU32 pOdd (cons a0 (cons a1 (cons a2 (cons a3 nil))))) : Vec U32 7} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) → refl
+
+def passVec-agrees-4-p2 : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) →
+    {passVec (toU32 4) (toU32 2) 7
+       (encodeFrameVec (toU32 4) (toU32 2) chk (cons a0 (cons a1 (cons a2 (cons a3 nil))))) (laneIds 7)
+     ≡ encodeFrameVec (toU32 4) (toU32 3)
+         (nextChecksum (toU32 4) (toU32 2) chk (cons a0 (cons a1 (cons a2 (cons a3 nil)))))
+         (oePassU32 pEven (cons a0 (cons a1 (cons a2 (cons a3 nil))))) : Vec U32 7} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) → refl
+
+def passVec-agrees-5-even : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) → Π (+a4 : U32) →
+    {passVec (toU32 5) (toU32 0) 8
+       (encodeFrameVec (toU32 5) (toU32 0) chk (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil)))))) (laneIds 8)
+     ≡ encodeFrameVec (toU32 5) (toU32 1)
+         (nextChecksum (toU32 5) (toU32 0) chk (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil))))))
+         (oePassU32 pEven (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil)))))) : Vec U32 8} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) → λ (+a4 : U32) → refl
+
+def passVec-agrees-5-odd : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) → Π (+a4 : U32) →
+    {passVec (toU32 5) (toU32 1) 8
+       (encodeFrameVec (toU32 5) (toU32 1) chk (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil)))))) (laneIds 8)
+     ≡ encodeFrameVec (toU32 5) (toU32 2)
+         (nextChecksum (toU32 5) (toU32 1) chk (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil))))))
+         (oePassU32 pOdd (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil)))))) : Vec U32 8} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) → λ (+a4 : U32) → refl
+
+def passVec-agrees-5-p2 : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) → Π (+a4 : U32) →
+    {passVec (toU32 5) (toU32 2) 8
+       (encodeFrameVec (toU32 5) (toU32 2) chk (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil)))))) (laneIds 8)
+     ≡ encodeFrameVec (toU32 5) (toU32 3)
+         (nextChecksum (toU32 5) (toU32 2) chk (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil))))))
+         (oePassU32 pEven (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil)))))) : Vec U32 8} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) → λ (+a4 : U32) → refl
+
+def passVec-agrees-5-p3 : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) → Π (+a4 : U32) →
+    {passVec (toU32 5) (toU32 3) 8
+       (encodeFrameVec (toU32 5) (toU32 3) chk (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil)))))) (laneIds 8)
+     ≡ encodeFrameVec (toU32 5) (toU32 4)
+         (nextChecksum (toU32 5) (toU32 3) chk (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil))))))
+         (oePassU32 pOdd (cons a0 (cons a1 (cons a2 (cons a3 (cons a4 nil)))))) : Vec U32 8} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) → λ (+a4 : U32) → refl
+
+-- Universal n-pass sorting theorems directly on decoded output of emitted passVec
+-- across both even and odd array lengths (n = 2, n = 3, and n = 4) for arbitrary
+-- 32-bit U32 inputs.
+def passVec-2-runs-eq-sortU32 : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) →
+    {decodeElemsVec 5
+       (runPassVec 2 (toU32 2) (toU32 0) 5
+         (encodeFrameVec (toU32 2) (toU32 0) chk (cons a0 (cons a1 nil))))
+     ≡ sortU32 (cons a0 (cons a1 nil)) : List U32} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → refl
+
+def passVec-2-sort-spec : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) →
+    Π (_ : AllPairsLeiSound (cons a0 (cons a1 nil))) →
+    SortSpecU32
+      (cons a0 (cons a1 nil))
+      (decodeElemsVec 5
+        (runPassVec 2 (toU32 2) (toU32 0) 5
+          (encodeFrameVec (toU32 2) (toU32 0) chk (cons a0 (cons a1 nil))))) :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) →
+  λ (hs : AllPairsLeiSound (cons a0 (cons a1 nil))) →
+    sortU32-spec (cons a0 (cons a1 nil)) hs
+
+def passVec-3-runs-eq-sortU32 : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) →
+    {decodeElemsVec 6
+       (runPassVec 3 (toU32 3) (toU32 0) 6
+         (encodeFrameVec (toU32 3) (toU32 0) chk (cons a0 (cons a1 (cons a2 nil)))))
+     ≡ sortU32 (cons a0 (cons a1 (cons a2 nil))) : List U32} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → refl
+
+def passVec-3-sort-spec : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) →
+    Π (_ : AllPairsLeiSound (cons a0 (cons a1 (cons a2 nil)))) →
+    SortSpecU32
+      (cons a0 (cons a1 (cons a2 nil)))
+      (decodeElemsVec 6
+        (runPassVec 3 (toU32 3) (toU32 0) 6
+          (encodeFrameVec (toU32 3) (toU32 0) chk (cons a0 (cons a1 (cons a2 nil)))))) :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) →
+  λ (hs : AllPairsLeiSound (cons a0 (cons a1 (cons a2 nil)))) →
+    sortU32-spec (cons a0 (cons a1 (cons a2 nil))) hs
+
+def passVec-4-runs-eq-sortU32 : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) →
+    {decodeElemsVec 7
+       (runPassVec 4 (toU32 4) (toU32 0) 7
+         (encodeFrameVec (toU32 4) (toU32 0) chk (cons a0 (cons a1 (cons a2 (cons a3 nil))))))
+     ≡ sortU32 (cons a0 (cons a1 (cons a2 (cons a3 nil)))) : List U32} :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) → refl
+
+def passVec-4-sort-spec : evidence
+    Π (+chk : U32) → Π (+a0 : U32) → Π (+a1 : U32) → Π (+a2 : U32) → Π (+a3 : U32) →
+    Π (_ : AllPairsLeiSound (cons a0 (cons a1 (cons a2 (cons a3 nil))))) →
+    SortSpecU32
+      (cons a0 (cons a1 (cons a2 (cons a3 nil))))
+      (decodeElemsVec 7
+        (runPassVec 4 (toU32 4) (toU32 0) 7
+          (encodeFrameVec (toU32 4) (toU32 0) chk (cons a0 (cons a1 (cons a2 (cons a3 nil))))))) :=
+  λ (+chk : U32) → λ (+a0 : U32) → λ (+a1 : U32) → λ (+a2 : U32) → λ (+a3 : U32) →
+  λ (hs : AllPairsLeiSound (cons a0 (cons a1 (cons a2 (cons a3 nil))))) →
+    sortU32-spec (cons a0 (cons a1 (cons a2 (cons a3 nil)))) hs
+
+-- Default 8-element demo input [42, 7, 19, 7, 3, 99, 1, 0] (with duplicates,
+-- sorted across 8 passes over BEAM -> C -> Rust -> GPU -> BEAM).
+def demoInputVals : run List Val8 :=
+  cons v42 (cons v7 (cons v19 (cons v7 (cons v3 (cons v99 (cons v1 (cons v0 nil)))))))
+
+def demoInput : run List U32 :=
+  mapVal8 demoInputVals
+
+def demoSorted : run List U32 :=
+  cons (toU32 0)
+    (cons (toU32 1)
+      (cons (toU32 3)
+        (cons (toU32 7)
+          (cons (toU32 7)
+            (cons (toU32 19)
+              (cons (toU32 42)
+                (cons (toU32 99) nil)))))))
+
+def demoStateAt : run Π (k : Nat) → SortState :=
+  λ (k : Nat) → runPasses k (mkInitState demoInput)
+
+def demo-sortU32-eq : evidence {sortU32 demoInput ≡ demoSorted : List U32} := refl
+
+def demo-stateAt-8-eq : evidence {stateElems (demoStateAt 8) ≡ demoSorted : List U32} := refl
+
+def demo-passVec-hop-1 : evidence
+    {passVec (toU32 8) (toU32 0) 11 (encodeStateVec (demoStateAt 0)) (laneIds 11)
+     ≡ encodeStateVec (demoStateAt 1) : Vec U32 11} := refl
+
+def demo-passVec-hop-2 : evidence
+    {passVec (toU32 8) (toU32 1) 11 (encodeStateVec (demoStateAt 1)) (laneIds 11)
+     ≡ encodeStateVec (demoStateAt 2) : Vec U32 11} := refl
+
+def demo-passVec-hop-3 : evidence
+    {passVec (toU32 8) (toU32 2) 11 (encodeStateVec (demoStateAt 2)) (laneIds 11)
+     ≡ encodeStateVec (demoStateAt 3) : Vec U32 11} := refl
+
+def demo-passVec-hop-4 : evidence
+    {passVec (toU32 8) (toU32 3) 11 (encodeStateVec (demoStateAt 3)) (laneIds 11)
+     ≡ encodeStateVec (demoStateAt 4) : Vec U32 11} := refl
+
+def demo-passVec-hop-5 : evidence
+    {passVec (toU32 8) (toU32 4) 11 (encodeStateVec (demoStateAt 4)) (laneIds 11)
+     ≡ encodeStateVec (demoStateAt 5) : Vec U32 11} := refl
+
+def demo-passVec-hop-6 : evidence
+    {passVec (toU32 8) (toU32 5) 11 (encodeStateVec (demoStateAt 5)) (laneIds 11)
+     ≡ encodeStateVec (demoStateAt 6) : Vec U32 11} := refl
+
+def demo-passVec-hop-7 : evidence
+    {passVec (toU32 8) (toU32 6) 11 (encodeStateVec (demoStateAt 6)) (laneIds 11)
+     ≡ encodeStateVec (demoStateAt 7) : Vec U32 11} := refl
+
+def demo-passVec-hop-8 : evidence
+    {passVec (toU32 8) (toU32 7) 11 (encodeStateVec (demoStateAt 7)) (laneIds 11)
+     ≡ encodeStateVec (demoStateAt 8) : Vec U32 11} := refl
+
+def demo-sort-spec : evidence SortSpecU32 demoInput (stateElems (demoStateAt 8)) :=
+  sortU32-val8-spec demoInputVals

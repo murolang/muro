@@ -47,7 +47,7 @@ defmodule Muro.Emit.Wgsl do
   @wg 64
   @max_groups 65_535
   @capture_reason "capture is outside the U32 fragment"
-  @combinators ~w(gmap gzip ggen ggather ggatherf gfold2 greduce gscan gscan8)
+  @combinators ~w(gmap gzip ggen ggather ggatherf gfold2 gfold2u32 greduce gscan gscan8)
   # F32 is admitted only through these. greduce and gscan still refuse it by name.
   # gfold2 is sequential, so the order is the loop index, not a tree.
   @f32_forms ~w(gmap gzip ggen ggatherf gfold2 greduce gscan)
@@ -350,22 +350,11 @@ defmodule Muro.Emit.Wgsl do
   # Sequential per-lane fold. j runs from 0 to n-1. The step is
   # (lane x, lane y, other x, other y, acc) -> acc. Not a monoid.
   defp spec("gfold2", [_n, xs, ys, step, zero], _defs) do
-    with {:ok, x} <- var_name(xs),
-         {:ok, y} <- var_name(ys),
-         {:ok, xi, yi, xj, yj, acc, body} <- five_lam(step) do
-      {:ok,
-       %{
-         form: :element,
-         out: :vec,
-         elem: :f32,
-         inputs: [{x, :f32}, {y, :f32}],
-         index: nil,
-         fun: {:fold, xi, yi, xj, yj, acc, body, zero},
-         monoid: nil
-       }}
-    else
-      :error -> {:error, "non-scalar body is outside the U32 fragment"}
-    end
+    fold_spec(:f32, xs, ys, step, zero)
+  end
+
+  defp spec("gfold2u32", [_n, xs, ys, step, zero], _defs) do
+    fold_spec(:u32, xs, ys, step, zero)
   end
 
   defp spec("greduce", [a, _n, monoid, xs], defs) do
@@ -400,6 +389,25 @@ defmodule Muro.Emit.Wgsl do
   defp spec("gscan8", [_n, _monoid, _xs] = args, defs), do: spec_scan("gscan8", args, defs)
 
   defp spec(_, _, _), do: {:error, "not a combinator kernel"}
+
+  defp fold_spec(elem, xs, ys, step, zero) when elem in [:f32, :u32] do
+    with {:ok, x} <- var_name(xs),
+         {:ok, y} <- var_name(ys),
+         {:ok, xi, yi, xj, yj, acc, body} <- five_lam(step) do
+      {:ok,
+       %{
+         form: :element,
+         out: :vec,
+         elem: elem,
+         inputs: [{x, elem}, {y, elem}],
+         index: nil,
+         fun: {:fold, xi, yi, xj, yj, acc, body, zero},
+         monoid: nil
+       }}
+    else
+      :error -> {:error, "non-scalar body is outside the U32 fragment"}
+    end
+  end
 
   defp gather_spec(elem, n, xs, p, defs) do
     with {:ok, x} <- var_name(xs),

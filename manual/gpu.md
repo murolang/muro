@@ -2,18 +2,18 @@
 title: GPU
 slug: gpu
 order: 16
-summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. std:kernel.muro adds spaces, ranks, and the same combinators except gfold2. --backend wgsl emits U32 and U8 kernels, F32 element kernels, and the F32 fold gfold2 as WGSL, and a wgpu crate; C, Rust, Zig, JavaScript, Go, and Elixir also lower gfold2 to nested CPU loops. A run outside the fragment is a comment.
+summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. std:kernel.muro adds spaces, ranks, and the same combinators except gfold2 and gfold2u32. --backend wgsl emits U32 and U8 kernels, F32 element kernels, and the sequential folds gfold2 and gfold2u32 as WGSL, and a wgpu crate; C, Rust, Zig, JavaScript, Go, and Elixir also lower gfold2 and gfold2u32 to nested CPU loops. A run outside the fragment is a comment.
 ---
 
 # GPU
 
-In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `ggatherf`, `gfold2`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `std:kernel.muro` names those combinators again, except `gfold2`, and adds `Space`, `Rank`, `Div`, and `Cell`. `--backend wgsl` emits a scalar `U32` or `U8` body of the combinators it already emitted, and an `F32` body of `gmap`, `gzip`, `ggen`, `ggatherf`, and `gfold2`, as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. The C, Rust, Zig, JavaScript, Go, and Elixir backends also lower `gfold2` to plain nested loops with the same `j` order so books using `gfold2` stay portable across CPU and GPU. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
+In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `ggatherf`, `gfold2`, `gfold2u32`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `std:kernel.muro` names those combinators again, except `gfold2` and `gfold2u32`, and adds `Space`, `Rank`, `Div`, and `Cell`. `--backend wgsl` emits a scalar `U32` or `U8` body of the combinators it already emitted (including `gfold2u32`), and an `F32` body of `gmap`, `gzip`, `ggen`, `ggatherf`, and `gfold2`, as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. The C, Rust, Zig, JavaScript, Go, and Elixir backends also lower `gfold2` and `gfold2u32` to plain nested loops with the same `j` order so books using them stay portable across CPU and GPU. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
 
 ## The library
 
 Import `std:gpu.muro`. `Fin n` and `Vec A n` are indexed data. `Monoid A` carries an operation, an identity, and erased associativity and left and right identity. `add32`, `mul32`, `and32`, `or32`, and `xor32` cite `wlaw` for those laws at `U32`. `add8`, `mul8`, `and8`, `or8`, and `xor8` cite the same laws at `U8`. See [Library](library.md#gpumuro) and [Limits](limits.md).
 
-`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `ggatherf` copies an `F32`. `gscan8` copies a `U8`. `gfold2` copies an `F32`: every output lane reads every lane of both vectors. An abstract element is not copyable, so those five name the element. `gscatter` is absent: an injective `Fin n → Fin m` does not write every output slot when `n` is smaller than `m`.
+`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `ggatherf` copies an `F32`. `gscan8` copies a `U8`. `gfold2` copies an `F32` and `gfold2u32` copies a `U32`: every output lane reads every lane of both vectors. An abstract element is not copyable, so those six name the element. `gscatter` is absent: an injective `Fin n → Fin m` does not write every output slot when `n` is smaller than `m`.
 
 The device session is `device`:
 
@@ -27,7 +27,7 @@ That is alloc, copy in, launch, wait, read back, and free.
 
 ## The fragment
 
-A kernel is a `run` whose body is a call of `gmap`, `gzip`, `ggen`, `ggather`, `gfold2`, `greduce`, `gscan`, or `gscan8`, and whose scalar body stays in this fragment:
+A kernel is a `run` whose body is a call of `gmap`, `gzip`, `ggen`, `ggather`, `gfold2`, `gfold2u32`, `greduce`, `gscan`, or `gscan8`, and whose scalar body stays in this fragment:
 
 - word literals, and `toU32` or `toU8` of a closed numeral
 - `addi`, `subi`, `muli`, `andi`, `ori`, `xori`, `noti`, `shli`, `shri`, `eqi`, `lti`, `lei`
@@ -68,7 +68,7 @@ Anything else is refused by name, in a comment, and is not written as a shader:
 
 ## A sequential fold
 
-`gfold2` writes one `F32` per lane. Lane `i` starts at `zero` and applies `step(xs[i], ys[i], xs[j], ys[j], acc)` for `j` from 0 through `n - 1`, in that order. `n` is erased. The host reads the length from the first buffer. The bindings are the element-kernel bindings. The body is a loop on `muro_j`. After the loop the lane writes `out[muro_ix]` and no other slot.
+`gfold2` writes one `F32` per lane, and `gfold2u32` writes one `U32` per lane. Lane `i` starts at `zero` and applies `step(xs[i], ys[i], xs[j], ys[j], acc)` for `j` from 0 through `n - 1`, in that order. `n` is erased. The host reads the length from the first buffer. The bindings are the element-kernel bindings. The body is a loop on `muro_j`. After the loop the lane writes `out[muro_ix]` and no other slot.
 
 This is not a monoid and not a tree. Float add is not reassociated, which is why `greduce` of `F32` stays refused. The reference in `std:gpu.muro` is `gfold2-row` and `gfold2-acc`, ordinary structural recursion. The emitter recognises the name `gfold2` and does not compile that reference.
 

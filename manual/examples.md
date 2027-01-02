@@ -1215,6 +1215,27 @@ mix run scripts/cross_backend_hello.exs --gpu
 mix run scripts/cross_backend_hello.exs --no-gpu
 ```
 
+### cross_backend_sort.muro
+
+A cross-backend odd-even transposition sort over `U32` elements (`examples/cross_backend_sort.muro`) driven one pass per hop from the BEAM across Muro's existing Elixir, C, Rust, and WGSL (GPU via `wgpu`) emitters (`scripts/cross_backend_sort.exs`). Sorting correctness of the Muro book is **formally proved** by `mix muro.check` with zero axioms and zero holes; the emitted backend code and the wire transfers between backends are **tested, not certified** (tracked in issue #679 after #673).
+
+`passVec` expresses one odd-even transposition pass via `std:gpu.muro`'s `gfold2u32` over a widened `Vec U32 (len + 3)` carrying `[len, pass, checksum, elem_0, ..., elem_{len - 1}]` paired with lane indices `[0, 1, ..., len + 2]`. Every comparison (`lei`), swap (`cmpMinU32`/`cmpMaxU32`), even/odd phase alternation (`andi pass 1`), pass-counter increment, and checksum update comes from code emitted from this one book (`mix muro.emit`, `--backend c`, `--backend rust`, and `--backend wgsl --out DIR`). The book formally proves:
+
+- stacked sorting correctness `SortSpecU32`: `OrderedToNat`, `OrderedU32`, equal length, `Perm U32`, and exact element multiplicity `countU32`, together with relating lemmas `perm-implies-length` and `perm-implies-countU32`;
+- per-pass length preservation (`oePassU32-length`), per-pass permutation (`oePassU32-perm`), per-pass multiplicity preservation (`oePassU32-count`), sorted-array preservation under extra passes (`oePassU32-preserves-sorted`, `oeRunU32-preserves-sorted`), the 0-1 diagonal progress invariants (`evenPassB-posDiag`, `oddPassB-posDiag`), full `n`-pass Boolean sortedness (`oeSortB-sorted`), and full `n`-pass `U32` sortedness (`sortU32-ordered-toNat`, `sortU32-ordered`, `sortU32-spec`, and unconditional arbitrary-length `sortU32-val8-spec`);
+- direct formal agreement between `passVec` and `passState`/`sortU32` for arbitrary 32-bit `U32` inputs across empty, singleton, even, and odd lengths (`passVec-agrees-0-even` through `passVec-agrees-5-p3`, `passVec-2-sort-spec`, `passVec-3-sort-spec`, `passVec-4-sort-spec`) and across all 8 hops of the default demo trajectory (`demo-passVec-hop-1` through `demo-passVec-hop-8`, `demo-sort-spec`).
+
+Target glue in `scripts/cross_backend_sort/{c_hop.c,rust_hop.rs,gpu_hop.rs}` contains no sorting, comparison, swap, pass-counter, or checksum logic: it encodes and decodes the variable-length little-endian `MCS1` v1 wire frame (`20 + 4 * len` bytes: 4-byte magic `"MCS1"`, `u32` version `1`, `u32` `len` with `0 <= len <= 1024`, `u32` `pass` with `0 <= pass <= 1000000`, `u32` `checksum`, and `len` `u32` elements), calls emitted `passVec` once per hop (plus `bannerWord`, `phaseName`, and `phaseOfPass` for display lines), and returns the updated wire frame. The BEAM controller (`scripts/cross_backend_sort/tour.ex`) loops around `BEAM -> C -> Rust -> GPU (WGSL)` until `n` passes have run (continuing across `BEAM -> C -> Rust` when no GPU adapter is found or `--no-gpu` is passed, and failing nonzero if `--gpu` is passed without an adapter), checks wire round-trips at every crossing, compares every hop against `Muro.IR.Eval` (`passVec` and `passState`), and verifies on BEAM that the final array is ordered, has equal length, and is a permutation matching `sortU32`.
+
+```
+mix muro.check examples/cross_backend_sort.muro
+mix muro.run examples/cross_backend_sort.muro demoStateAt 8
+mix run scripts/cross_backend_sort.exs
+mix run scripts/cross_backend_sort.exs --gpu
+mix run scripts/cross_backend_sort.exs --no-gpu
+mix run scripts/cross_backend_sort.exs --elems 9,3,7,1,3
+```
+
 ### verilog_alu.muro
 
 A combinational Verilog-2001 example for `--backend verilog`: an all-nullary `AluOp` enum, a 32-bit ALU (`alu32`) with wrapping arithmetic and guarded shifts, an `unboxed data` record (`TaggedWord`) returned by `aluTagged` via submodule instantiation of `alu32`, a signed 64-bit arithmetic right shift (`signedShift`), checked addition (`safeAdd32`), `Opt` matching (`unwrapOr`), pair swapping (`swapPair`), and an unrolled 4-lane vector fold (`sum4`), alongside checked `evidence` equations that are omitted from `verilog_alu.v`. See [Verilog](verilog.md).
