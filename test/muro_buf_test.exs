@@ -5154,5 +5154,246 @@ defmodule Muro.BufTest do
       assert {:error, msg} = Muro.check_file(bad_path)
       assert msg =~ "Two-raw is internal to the file that declares its quotient"
     end
+
+    test "BufRefuse prunes unreachable Form B quotient_raw carriers and still refuses live ones" do
+      dir = tmp_dir("buf_quot_refuse")
+
+      same_unused =
+        write_muro!(dir, "same_unused.muro", """
+        def MyB : spec Type := Buf U32
+
+        quotient QBuf : Type where
+          mkQ : Buf U32 → QBuf
+          qRefl : Π (b : Buf U32) → {mkQ b ≡ mkQ b : QBuf}
+
+        quotient QBufAlias : Type where
+          mkQA : MyB → QBufAlias
+          qaRefl : Π (b : MyB) → {mkQA b ≡ mkQA b : QBufAlias}
+
+        quotient QEB : Type where
+          mkQEB : Π (-b : Buf U32) → Nat → QEB
+          qebRefl : Π (-b : Buf U32) → Π (n : Nat) → {mkQEB b n ≡ mkQEB b n : QEB}
+
+        def ok : run Nat := 7
+        def ok-eq : evidence {ok ≡ 7 : Nat} := refl
+        """)
+
+      same_unused_u32 =
+        write_muro!(dir, "same_unused_u32.muro", """
+        quotient QBufV : Type where
+          mkQV : Buf U32 → QBufV
+          qvRefl : Π (b : Buf U32) → {mkQV b ≡ mkQV b : QBufV}
+
+        def okU32 : run U32 := toU32 7
+        """)
+
+      _qbuf_base =
+        write_muro!(dir, "qbuf_base.muro", """
+        def MyBaseB : spec Type := Buf U32
+
+        quotient QBufBase : Type where
+          mkQB : Buf U32 → QBufBase
+          qbRefl : Π (b : Buf U32) → {mkQB b ≡ mkQB b : QBufBase}
+
+        quotient QBufBaseAlias : Type where
+          mkQBA : MyBaseB → QBufBaseAlias
+          qbaRefl : Π (b : MyBaseB) → {mkQBA b ≡ mkQBA b : QBufBaseAlias}
+
+        quotient QBufBaseErased : Type where
+          mkQBE : Π (-b : Buf U32) → Nat → QBufBaseErased
+          qbeRefl : Π (-b : Buf U32) → Π (n : Nat) → {mkQBE b n ≡ mkQBE b n : QBufBaseErased}
+        """)
+
+      cross_unused =
+        write_muro!(dir, "app_only.muro", """
+        import "qbuf_base.muro"
+
+        def appOk : run Nat := 42
+        def appOk-eq : evidence {appOk ≡ 42 : Nat} := refl
+        """)
+
+      cross_unused_u32 =
+        write_muro!(dir, "app_only_u32.muro", """
+        import "qbuf_base.muro"
+
+        def appOkU32 : run U32 := toU32 42
+        """)
+
+      # Same-file and cross-file unused Form B quotients mentioning Buf must not refuse
+      # unrelated run code or leak internal *-raw carrier names.
+      for {path, fn_name, expected_val, mod, forbidden_sub} <- [
+            {same_unused, "ok", "7", SameUnusedMod, "QBuf"},
+            {cross_unused, "appOk", "42", CrossUnusedMod, "QBufBase"}
+          ] do
+        assert :ok = Muro.check_file(path)
+
+        {:ok, ex_src} = Muro.emit_file(path, mod)
+        refute ex_src =~ forbidden_sub
+
+        assert {:ok, ^expected_val} = Muro.Run.eval(path, fn_name, [])
+
+        for emit_res <- [
+              Muro.emit_c(path, nif: false),
+              Muro.emit_rust(path),
+              Muro.emit_rattle(path),
+              Muro.emit_zig(path),
+              Muro.emit_js(path),
+              Muro.emit_go(path),
+              Muro.emit_python(path),
+              Muro.emit_lean(path),
+              Muro.emit_v(path),
+              Muro.emit_haskell(path),
+              Muro.emit_bend(path),
+              Muro.emit_cobol(path),
+              Muro.emit_asm(path),
+              Muro.emit_mbi(path)
+            ] do
+          assert {:ok, files} = emit_res
+
+          for file <- List.wrap(files) do
+            refute File.read!(file) =~ forbidden_sub
+          end
+        end
+
+        assert {:error, v_err} = Muro.emit_verilog(path)
+        refute v_err =~ "unsupported Buf"
+        refute v_err =~ forbidden_sub
+
+        {:ok, loaded} = Muro.Load.file(path)
+        book = Muro.Prelude.for_emit(loaded)
+
+        assert Muro.Emit.BufRefuse.offender(book) == nil
+        assert {:ok, _} = Muro.Emit.outline(:elixir, book, path)
+        assert {:ok, _} = Muro.Emit.C.outline(book, "app_only")
+        assert {:ok, _} = Muro.Emit.Rust.outline(book, "app_only")
+        assert {:ok, _} = Muro.Emit.Rattle.outline(book, "app_only")
+        assert {:ok, _} = Muro.Emit.Zig.outline(book, "app_only")
+        assert {:ok, _} = Muro.Emit.JS.outline(book, "app_only")
+        assert {:ok, _} = Muro.Emit.Go.Pure.outline(book)
+        assert {:ok, _} = Muro.Emit.Python.outline(book, "app_only")
+        assert {:ok, _} = Muro.Emit.Lean.outline(book, path)
+      end
+
+      for {path, forbidden_sub} <- [
+            {same_unused_u32, "QBufV"},
+            {cross_unused_u32, "QBufBase"}
+          ] do
+        assert :ok = Muro.check_file(path)
+        assert {:ok, [v_file]} = Muro.emit_verilog(path)
+        refute File.read!(v_file) =~ forbidden_sub
+        assert {:ok, [v_file2]} = Muro.emit_verilog(path, explain: true)
+        refute File.read!(v_file2) =~ forbidden_sub
+      end
+
+      # A same-file run that references <Q>-raw keeps refusing across all 13 non-C backends,
+      # Muro.Run.eval, and outline entry points, while C compiles cleanly.
+      same_used =
+        write_muro!(dir, "same_used.muro", """
+        quotient QBufI : Type where
+          mkQI : Buf U32 → QBufI
+          qiRefl : Π (b : Buf U32) → {mkQI b ≡ mkQI b : QBufI}
+
+        def idRaw : run QBufI-raw → QBufI-raw := λ (q : QBufI-raw) → q
+        """)
+
+      assert :ok = Muro.check_file(same_used)
+      assert {:ok, [_h, c_used]} = Muro.emit_c(same_used, nif: false)
+      assert :ok = cc!(dir, ["-c", Path.basename(c_used)], "same_used.o")
+
+      assert {:error, "elixir: unsupported Buf in QBufI-raw"} =
+               Muro.emit_file(same_used, SameUsedQBuf)
+
+      assert {:error, "c:unsupported: run QBufI-raw: Buf"} = Muro.emit_rust(same_used)
+      assert {:error, "c:unsupported: run QBufI-raw: Buf"} = Muro.emit_rattle(same_used)
+      assert {:error, "c:unsupported: run QBufI-raw: Buf"} = Muro.emit_zig(same_used)
+      assert {:error, "c:unsupported: run QBufI-raw: Buf"} = Muro.emit_js(same_used)
+      assert {:error, "go: unsupported Buf in QBufI-raw"} = Muro.emit_go(same_used)
+      assert {:error, "python: unsupported Buf in QBufI-raw"} = Muro.emit_python(same_used)
+      assert {:error, "lean: unsupported Buf in QBufI-raw"} = Muro.emit_lean(same_used)
+      assert {:error, "v: unsupported Buf in QBufI-raw"} = Muro.emit_v(same_used)
+      assert {:error, "haskell: unsupported Buf in QBufI-raw"} = Muro.emit_haskell(same_used)
+      assert {:error, "bend: unsupported Buf in QBufI-raw"} = Muro.emit_bend(same_used)
+      assert {:error, "cobol: unsupported Buf in QBufI-raw"} = Muro.emit_cobol(same_used)
+      assert {:error, "verilog: unsupported Buf in QBufI-raw"} = Muro.emit_verilog(same_used)
+      assert {:error, "mbi:buf in idRaw"} = Muro.emit_mbi(same_used)
+
+      assert {:error, "elixir: unsupported Buf in QBufI-raw"} =
+               Muro.Run.eval(same_used, "idRaw", [])
+
+      {:ok, used_loaded} = Muro.Load.file(same_used)
+      used_book = Muro.Prelude.for_emit(used_loaded)
+
+      assert Muro.Emit.BufRefuse.offender(used_book) == "QBufI-raw"
+
+      assert {:error, "elixir: unsupported Buf in QBufI-raw"} =
+               Muro.Emit.outline(:elixir, used_book, same_used)
+
+      assert {:error, "c:unsupported: run QBufI-raw: Buf"} =
+               Muro.Emit.Rust.outline(used_book, "same_used")
+
+      assert {:error, "c:unsupported: run QBufI-raw: Buf"} =
+               Muro.Emit.Rattle.outline(used_book, "same_used")
+
+      assert {:error, "c:unsupported: run QBufI-raw: Buf"} =
+               Muro.Emit.Zig.outline(used_book, "same_used")
+
+      assert {:error, "c:unsupported: run QBufI-raw: Buf"} =
+               Muro.Emit.JS.outline(used_book, "same_used")
+
+      assert {:error, "go: unsupported Buf in QBufI-raw"} =
+               Muro.Emit.Go.Pure.outline(used_book)
+
+      assert {:error, "python: unsupported Buf in QBufI-raw"} =
+               Muro.Emit.Python.outline(used_book, "same_used")
+
+      assert {:error, "lean: unsupported Buf in QBufI-raw"} =
+               Muro.Emit.Lean.outline(used_book, same_used)
+
+      # A user data declaration wrapping <Q>-raw also keeps <Q>-raw live and refused.
+      data_used =
+        write_muro!(dir, "data_used.muro", """
+        quotient QBufD : Type where
+          mkQD : Buf U32 → QBufD
+          qdRefl : Π (b : Buf U32) → {mkQD b ≡ mkQD b : QBufD}
+
+        data WrapRaw : Type where
+          wrapRaw : QBufD-raw → WrapRaw
+
+        def ok : run Nat := 7
+        """)
+
+      assert :ok = Muro.check_file(data_used)
+
+      assert {:error, "elixir: unsupported Buf in QBufD-raw"} =
+               Muro.emit_file(data_used, DataUsedQBuf)
+
+      assert {:error, "c:unsupported: run QBufD-raw: Buf"} = Muro.emit_rust(data_used)
+      assert {:error, "go: unsupported Buf in QBufD-raw"} = Muro.emit_go(data_used)
+      assert {:error, "bend: unsupported Buf in QBufD-raw"} = Muro.emit_bend(data_used)
+      assert {:error, "verilog: unsupported Buf in QBufD-raw"} = Muro.emit_verilog(data_used)
+
+      assert {:error, "elixir: unsupported Buf in QBufD-raw"} =
+               Muro.Run.eval(data_used, "ok", [])
+
+      # Grade (0, ω) on <Q>-raw is erased in Bend (erased_qty: :kernel) and kept in
+      # Grade.erase_book backends (erased_qty: :exact).
+      grade0_path =
+        write_muro!(dir, "grade0_raw.muro", """
+        quotient QBufG : Type where
+          mkQG : Buf U32 → QBufG
+          qgRefl : Π (b : Buf U32) → {mkQG b ≡ mkQG b : QBufG}
+
+        def takeG0 : run Π (q : (0, ω) QBufG-raw) → Nat :=
+          λ (q : (0, ω) QBufG-raw) → 7
+        """)
+
+      assert :ok = Muro.check_file(grade0_path)
+      assert {:ok, [bend_file]} = Muro.emit_bend(grade0_path)
+      refute File.read!(bend_file) =~ "QBufG"
+      assert {:error, "c:unsupported: run QBufG-raw: Buf"} = Muro.emit_rust(grade0_path)
+
+      assert {:error, "elixir: unsupported Buf in QBufG-raw"} =
+               Muro.emit_file(grade0_path, Grade0QBuf)
+    end
   end
 end

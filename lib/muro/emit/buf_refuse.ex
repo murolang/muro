@@ -13,7 +13,9 @@ defmodule Muro.Emit.BufRefuse do
   declaration, that mentions a buffer. `:ok` is a book with none.
   """
   def prepare(book, kind) when is_list(book) and is_atom(kind) do
-    case offender(book) do
+    erased_qty = if kind == :bend, do: :kernel, else: :exact
+
+    case offender(book, erased_qty: erased_qty) do
       nil -> :ok
       name -> {:error, line(kind, name)}
     end
@@ -33,9 +35,19 @@ defmodule Muro.Emit.BufRefuse do
     do: "#{kind}: unsupported Buf in #{name}"
 
   @doc "The first definition name that mentions a buffer, or nil."
-  def offender(book) when is_list(book) do
+  def offender(book, opts \\ []) when is_list(book) and is_list(opts) do
+    book = prune_quotient_raw(book, opts)
     buf_specs = book |> Muro.IR.spec_defs() |> buf_spec_set()
     Enum.find_value(book, &offender_decl(&1, buf_specs))
+  end
+
+  defp prune_quotient_raw(book, opts) do
+    if Muro.Emit.QuotientRaw.any_raw?(book) do
+      erased_qty = Keyword.get(opts, :erased_qty, :exact)
+      Muro.Emit.QuotientRaw.prune(book, erased_qty: erased_qty)
+    else
+      book
+    end
   end
 
   defp offender_decl(%{mode: :run, name: name} = d, buf_specs) do
