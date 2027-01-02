@@ -6032,7 +6032,9 @@ defmodule Muro.Check do
         else
           case infer(k, book, rs, gamma, mode, h) do
             {:ok, {h_ty, uses}} ->
-              case WordLink.accept(book, h_ty, a) do
+              kind_of = fn t -> spec_word_kind(k, book, rs, gamma, t) end
+
+              case WordLink.accept(book, kind_of, h_ty, a) do
                 :ok -> {:ok, uses}
                 {:error, msg} -> {:error, msg}
               end
@@ -6137,6 +6139,21 @@ defmodule Muro.Check do
     case view_data(k, book, expected, []) do
       {:ok, {_d, name, _ps, _is}} -> name == dname
       _ -> false
+    end
+  end
+
+  defp spec_word_kind(k, book, rs, gamma, t) do
+    case infer(k, book, rs, gamma, :spec, t) do
+      {:error, msg} ->
+        if out_of_fuel?(msg), do: {:error, msg}, else: {:ok, nil}
+
+      {:ok, {ty, _}} ->
+        with {:ok, ty1} <- whnf(k, book, ty) do
+          case Word.kind_of_ty(ty1) do
+            {:ok, kx} -> {:ok, kx}
+            :error -> {:ok, nil}
+          end
+        end
     end
   end
 

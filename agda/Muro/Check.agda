@@ -1487,10 +1487,12 @@ data _,_⊢[_]_⇐_ σ Γ where
 
   -- wlink is evidence. The hypothesis is inferred and the goal is one
   -- of the unsigned word-to-Nat statements (Muro.WordLink). plus, minus,
-  -- times, and Le in that statement are the standard definitions. Not in run.
-  ⇐-wlink : ∀ {m h H G}
+  -- times, and Le in that statement are the standard definitions, and
+  -- comparison operands infer an unsigned word type in spec mode. Not in run.
+  ⇐-wlink : ∀ {m kindOf h H G}
     → eqMode m run ≡ false
-    → Link σ H G
+    → (∀ {t kd} → kindOf t ≡ ok (just kd) → σ , Γ ⊢[ spec ] t ⇒ wordTy kd)
+    → Link σ kindOf H G
     → σ , Γ ⊢[ m ] h ⇒ H
     → σ , Γ ⊢[ m ] word wlink (h ∷ []) ⇐ G
 
@@ -3217,6 +3219,168 @@ wsomeConv k σ T (ok (Tp , u)) =
     (just kx) → conv k σ (optTy kx) T >> ok u
     nothing   → fail "wsome requires an expected Opt type"
 
+-- The motive as a λ: over the scrutinee when the data type has no
+-- indices, otherwise over the first index (the rest of the motive's
+-- telescope is the remaining indices and the scrutinee).
+firstMotLam : ∀ {n} → ℕ → List (Qty × Tm 0) → List (Tm n) → Tm (suc n) → Tm n
+firstMotLam di []            params P = lam affine (appsFrom (dty di) params) P
+firstMotLam di ((q , T) ∷ _) params P = lam q (closed T) P
+
+-- Structural spec-mode type calculation for already-typed comparison
+-- operands in wlink. Propagates out-of-fuel from whnf views.
+specTy : ∀ {n} → ℕ → Sig → Ctx n → Tm n → Result (Tm n)
+specTy _ _ Γ (var x) = ok (typOf Γ x)
+specTy _ _ _ ze = ok nat
+specTy _ _ _ (su _) = ok nat
+specTy _ _ _ one = ok unit
+specTy _ _ _ nat = ok typ
+specTy _ _ _ unit = ok typ
+specTy _ _ _ empty = ok typ
+specTy _ _ _ (pi _ _ _) = ok typ
+specTy k σ Γ (lam q A t) = specTy k σ (ext Γ q A) t >>= λ B → ok (pi q A B)
+specTy k σ Γ (app f a) =
+  specTy k σ Γ f >>= λ ft →
+  viewPi k σ ft >>= λ (_ , _ , B) →
+  ok (inst B a)
+specTy _ _ _ (idt _ _ _) = ok typ
+specTy k σ Γ (rwt eq P _) =
+  specTy k σ Γ eq >>= λ et →
+  viewId k σ et >>= λ (_ , l , _) →
+  ok (inst P l)
+specTy _ σ _ (dty i) =
+  lookupData σ i >>= λ d →
+  ok (dtyType (DataDecl.pqtys d) (DataDecl.idxs d))
+specTy {n} _ σ _ (ctor i j) =
+  lookupData σ i >>= λ d →
+  if (nparams d ≡ᵇ 0) ∧ (nidxs d ≡ᵇ 0)
+  then (lookupCtor d j >>= λ c → ok (closed {n} (Ctor.ctype c)))
+  else fail "constructor requires an expected data type"
+specTy k σ Γ (mData e P _ _) =
+  specTy k σ Γ e >>= λ et →
+  viewData k σ et >>= λ (di , params , idxs) →
+  lookupData σ di >>= λ d →
+  ok (appsFrom (firstMotLam di (DataDecl.idxs d) params P) (List._++_ idxs (e ∷ [])))
+specTy _ _ _ (mNat e P _ _) = ok (inst P e)
+specTy _ _ _ (mEmp e P) = ok (inst P e)
+specTy _ _ _ (mUnit e P _) = ok (inst P e)
+specTy {n} _ σ _ (def i) =
+  lookupDef σ i >>= λ d →
+  ok (closed {n} (Def.dtype d))
+specTy _ _ _ (ann _ A) = ok A
+specTy _ _ _ (prod _ _) = ok typ
+specTy _ _ _ (nu F) = nuKind F
+specTy k σ Γ (pair a b) =
+  specTy k σ Γ a >>= λ A →
+  specTy k σ Γ b >>= λ B →
+  ok (prod A B)
+specTy k σ Γ (letp e t) =
+  specTy k σ Γ e >>= λ E →
+  viewProd k σ E >>= λ (A , B) →
+  specTy k σ (ext (ext Γ affine A) affine (wk B)) t >>= strengthen₂
+specTy k σ Γ (unf seed f) =
+  specTy k σ Γ seed >>= λ S →
+  specTy k σ Γ f >>= λ ft →
+  viewPi k σ ft >>= λ (_ , _ , Body) →
+  viewProd k σ (inst Body seed) >>= λ (A , _) →
+  ok (nu (prod (wk A) (var zero)))
+specTy k σ Γ (ucons s) =
+  specTy k σ Γ s >>= λ T →
+  unfStep k σ T T >>= λ (goal , _) →
+  ok goal
+specTy _ _ _ i64 = ok typ
+specTy _ _ _ f32ty = ok typ
+specTy _ _ _ (tensor _ _) = ok typ
+specTy _ _ _ (addi _ _) = ok i64
+specTy _ _ _ (muli _ _) = ok i64
+specTy k σ Γ (addt t _) = specTy k σ Γ t
+specTy _ _ _ (toi64 _) = ok i64
+specTy _ _ _ (packi _ _) = ok (tensor i64 i64two)
+specTy _ _ _ (word (wty _) []) = ok typ
+specTy _ _ _ (word (wlit kx _) []) = ok (wordTy kx)
+specTy _ _ _ (word (wof kx) (_ ∷ [])) = ok (wordTy kx)
+specTy _ _ _ (word wton (_ ∷ [])) = ok nat
+specTy k σ Γ (word wadd (x ∷ _ ∷ [])) = specTy k σ Γ x
+specTy k σ Γ (word wsub (x ∷ _ ∷ [])) = specTy k σ Γ x
+specTy k σ Γ (word wmul (x ∷ _ ∷ [])) = specTy k σ Γ x
+specTy k σ Γ (word wand (x ∷ _ ∷ [])) = specTy k σ Γ x
+specTy k σ Γ (word wor (x ∷ _ ∷ [])) = specTy k σ Γ x
+specTy k σ Γ (word wxor (x ∷ _ ∷ [])) = specTy k σ Γ x
+specTy k σ Γ (word wnot (x ∷ [])) = specTy k σ Γ x
+specTy k σ Γ (word wshl (x ∷ _ ∷ [])) = specTy k σ Γ x
+specTy k σ Γ (word wshr (x ∷ _ ∷ [])) = specTy k σ Γ x
+specTy _ _ _ (word (wcast kd) (_ ∷ [])) = ok (wordTy kd)
+specTy k σ Γ (word wcadd (x ∷ _ ∷ [])) =
+  specTy k σ Γ x >>= whnf k σ >>= λ T′ →
+  case kindOfWord T′ of λ where
+    (just kx) → ok (optTy kx)
+    nothing   → fail needWord
+specTy k σ Γ (word wcsub (x ∷ _ ∷ [])) =
+  specTy k σ Γ x >>= whnf k σ >>= λ T′ →
+  case kindOfWord T′ of λ where
+    (just kx) → ok (optTy kx)
+    nothing   → fail needWord
+specTy k σ Γ (word wcmul (x ∷ _ ∷ [])) =
+  specTy k σ Γ x >>= whnf k σ >>= λ T′ →
+  case kindOfWord T′ of λ where
+    (just kx) → ok (optTy kx)
+    nothing   → fail needWord
+specTy k σ Γ (word wdiv (x ∷ _ ∷ [])) =
+  specTy k σ Γ x >>= whnf k σ >>= λ T′ →
+  case kindOfWord T′ of λ where
+    (just kx) → ok (optTy kx)
+    nothing   → fail needWord
+specTy k σ Γ (word wrem (x ∷ _ ∷ [])) =
+  specTy k σ Γ x >>= whnf k σ >>= λ T′ →
+  case kindOfWord T′ of λ where
+    (just kx) → ok (optTy kx)
+    nothing   → fail needWord
+specTy _ _ _ (word weq (_ ∷ _ ∷ [])) = ok (word wbool [])
+specTy _ _ _ (word wlt (_ ∷ _ ∷ [])) = ok (word wbool [])
+specTy _ _ _ (word wle (_ ∷ _ ∷ [])) = ok (word wbool [])
+specTy _ _ _ (word wbool []) = ok typ
+specTy _ _ _ (word wtrue []) = ok (word wbool [])
+specTy _ _ _ (word wfalse []) = ok (word wbool [])
+specTy _ _ _ (word wopt (_ ∷ [])) = ok typ
+specTy _ _ _ (word (woptk _) []) = ok typ
+specTy k σ Γ (word wsome (t ∷ [])) =
+  specTy k σ Γ t >>= whnf k σ >>= λ T′ →
+  case kindOfWord T′ of λ where
+    (just kx) → ok (optTy kx)
+    nothing   → fail needWord
+specTy _ _ _ (f32 (flit _) []) = ok f32ty
+specTy _ _ _ (f32 fneg (_ ∷ [])) = ok f32ty
+specTy _ _ _ (f32 frsqrt (_ ∷ [])) = ok f32ty
+specTy _ _ _ (f32 fadd (_ ∷ _ ∷ [])) = ok f32ty
+specTy _ _ _ (f32 fsub (_ ∷ _ ∷ [])) = ok f32ty
+specTy _ _ _ (f32 fmul (_ ∷ _ ∷ [])) = ok f32ty
+specTy _ _ _ (f32 fdiv (_ ∷ _ ∷ [])) = ok f32ty
+specTy _ _ _ (f32 fmin (_ ∷ _ ∷ [])) = ok f32ty
+specTy _ _ _ (f32 fmax (_ ∷ _ ∷ [])) = ok f32ty
+specTy _ _ _ (f32 flt (_ ∷ _ ∷ [])) = ok (word wbool [])
+specTy _ _ _ (f32 fle (_ ∷ _ ∷ [])) = ok (word wbool [])
+specTy _ _ _ i0 = ok ivl
+specTy _ _ _ i1 = ok ivl
+specTy _ _ _ (pathP _ _ _) = ok typ
+specTy k σ Γ (papp p r) =
+  specTy k σ Γ p >>= λ pt →
+  viewPath k σ pt >>= λ (A , _ , _) →
+  ok (inst A r)
+specTy _ _ _ (coe _ s A _) = ok (inst A s)
+specTy _ _ _ (hcom _ _ A x _ _ _) = ok (inst A x)
+specTy _ _ _ (trunc _) = ok typ
+specTy _ _ _ (trec _ B _ _ _) = ok B
+specTy _ _ _ (quot _ _) = ok typ
+specTy _ _ _ (qind _ _ B _ _ _ e) = ok (app B e)
+specTy _ _ _ (pdiscr _ _) = ok empty
+specTy _ _ _ _ = fail "no inferred type"
+
+specWordKind : ∀ {n} → ℕ → Sig → Ctx n → Tm n → Result (Maybe WKind)
+specWordKind k σ Γ t with specTy k σ Γ t
+... | fail e = if isOOF e then fail e else ok nothing
+... | ok T with whnf k σ T
+...   | fail e = fail e
+...   | ok T′  = ok (kindOfWord T′)
+
 falses : ∀ n → Vec Bool n
 falses zero    = []
 falses (suc n) = false ∷ falses n
@@ -3357,13 +3521,6 @@ mutual
             ok (combineAlt m u v)
   checkBranches _ _ _ _ _ _ _ _ _ _ _ [] (_ ∷ _) =
     fail "match branch count does not match constructors"
-
-  -- The motive as a λ: over the scrutinee when the data type has no
-  -- indices, otherwise over the first index (the rest of the motive's
-  -- telescope is the remaining indices and the scrutinee).
-  firstMotLam : ∀ {n} → ℕ → List (Qty × Tm 0) → List (Tm n) → Tm (suc n) → Tm n
-  firstMotLam di []            params P = lam affine (appsFrom (dty di) params) P
-  firstMotLam di ((q , T) ∷ _) params P = lam q (closed T) P
 
   checkMotive : ∀ {n} → ℕ → Sig → RecSt n → Ctx n → ℕ → List (Qty × Tm 0) → List (Tm n) → Tm (suc n) → Result ⊤
   checkMotive k σ rs Γ di [] params P =
@@ -4296,7 +4453,7 @@ mutual
   check′ k σ rs Γ m (word wlink (h ∷ [])) T =
     if eqMode m run then fail "no promotion: wlink in run mode"
     else infer k σ rs Γ m h >>= λ (H , u) →
-         decide σ H T >>= λ _ → ok u
+         decide σ (specWordKind k σ Γ) H T >>= λ _ → ok u
   check′ k σ rs Γ m (word wlink _) _ =
     fail "wlink takes one proof"
 

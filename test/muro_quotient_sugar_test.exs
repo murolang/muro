@@ -796,7 +796,7 @@ defmodule Muro.QuotientSugarTest do
 
       assert {:ok, iso_survey} = Load.survey(iso_path)
       assert iso_survey.checked == true
-      iso_report = Report.document([iso_survey], "0.29.65")
+      iso_report = Report.document([iso_survey], "0.29.68")
       [iso_file_doc] = iso_report["files"]
       iso_defs = Map.new(iso_file_doc["definitions"], &{&1["name"], &1})
       assert iso_defs["healthyRun"]["status"] == "proved"

@@ -1,0 +1,106 @@
+-- word_order.muro - symbolic U32 comparisons agree with the Nat order on toNat.
+--
+-- Proves lei a b = wtrue iff toNat a <= toNat b (and the sibling lei wfalse,
+-- lti, and eqi equivalences, plus reflexivity, zero-minimum, and transitivity
+-- of lei on symbolic U32) with no leftover hypothesis, 0 axioms, and 0 holes.
+
+import "std:le.muro"
+
+def Iff : spec Π (P : Type) → Π (Q : Type) → Type :=
+  λ (P : Type) → λ (Q : Type) → (P → Q) × (Q → P)
+
+def inOrderU32 : run Π (a : U32) → Π (b : U32) → WBool :=
+  λ (a : U32) → λ (b : U32) → lei a b
+
+def inOrder-0-1 : evidence {inOrderU32 (toU32 0) (toU32 1) ≡ wtrue : WBool} :=
+  refl
+
+def inOrder-1-0 : evidence {inOrderU32 (toU32 1) (toU32 0) ≡ wfalse : WBool} :=
+  refl
+
+def lei-to-le : evidence
+    Π (a : U32) → Π (b : U32) →
+    Π (h : {lei a b ≡ wtrue : WBool}) →
+    Le (toNat a) (toNat b) :=
+  λ (a : U32) → λ (b : U32) →
+  λ (h : {lei a b ≡ wtrue : WBool}) →
+    wlink h
+
+def le-to-lei : evidence
+    Π (a : U32) → Π (b : U32) →
+    Π (h : Le (toNat a) (toNat b)) →
+    {lei a b ≡ wtrue : WBool} :=
+  λ (a : U32) → λ (b : U32) →
+  λ (h : Le (toNat a) (toNat b)) →
+    wlink h
+
+def lei-iff-le : evidence
+    Π (a : U32) → Π (b : U32) →
+    Iff {lei a b ≡ wtrue : WBool} (Le (toNat a) (toNat b)) :=
+  λ (a : U32) → λ (b : U32) →
+    (lei-to-le a b, le-to-lei a b)
+
+def lei-false-iff-gt : evidence
+    Π (a : U32) → Π (b : U32) →
+    Iff {lei a b ≡ wfalse : WBool} (Le (suc (toNat b)) (toNat a)) :=
+  λ (a : U32) → λ (b : U32) →
+    (λ (h : {lei a b ≡ wfalse : WBool}) → wlink h,
+     λ (h : Le (suc (toNat b)) (toNat a)) → wlink h)
+
+def lti-iff-lt : evidence
+    Π (a : U32) → Π (b : U32) →
+    Iff {lti a b ≡ wtrue : WBool} (Le (suc (toNat a)) (toNat b)) :=
+  λ (a : U32) → λ (b : U32) →
+    (λ (h : {lti a b ≡ wtrue : WBool}) → wlink h,
+     λ (h : Le (suc (toNat a)) (toNat b)) → wlink h)
+
+def lti-false-iff-ge : evidence
+    Π (a : U32) → Π (b : U32) →
+    Iff {lti a b ≡ wfalse : WBool} (Le (toNat b) (toNat a)) :=
+  λ (a : U32) → λ (b : U32) →
+    (λ (h : {lti a b ≡ wfalse : WBool}) → wlink h,
+     λ (h : Le (toNat b) (toNat a)) → wlink h)
+
+def eqi-to-eq : evidence
+    Π (a : U32) → Π (b : U32) →
+    Π (h : {eqi a b ≡ wtrue : WBool}) →
+    {toNat a ≡ toNat b : Nat} :=
+  λ (a : U32) → λ (b : U32) →
+  λ (h : {eqi a b ≡ wtrue : WBool}) →
+    wlink h
+
+def eq-to-eqi : evidence
+    Π (a : U32) → Π (b : U32) →
+    Π (h : {toNat a ≡ toNat b : Nat}) →
+    {eqi a b ≡ wtrue : WBool} :=
+  λ (a : U32) → λ (b : U32) →
+  λ (h : {toNat a ≡ toNat b : Nat}) →
+    wlink h
+
+def eqi-iff-eq : evidence
+    Π (a : U32) → Π (b : U32) →
+    Iff {eqi a b ≡ wtrue : WBool} {toNat a ≡ toNat b : Nat} :=
+  λ (a : U32) → λ (b : U32) →
+    (eqi-to-eq a b, eq-to-eqi a b)
+
+def lei-refl : evidence Π (a : U32) → {lei a a ≡ wtrue : WBool} :=
+  λ (a : U32) → le-to-lei a a (le-refl (toNat a))
+
+def lei-zero-left : evidence Π (a : U32) → {lei (toU32 0) a ≡ wtrue : WBool} :=
+  λ (a : U32) → le-to-lei (toU32 0) a tt
+
+def lei-trans : evidence
+    Π (a : U32) → Π (b : U32) → Π (c : U32) →
+    Π (hab : {lei a b ≡ wtrue : WBool}) →
+    Π (hbc : {lei b c ≡ wtrue : WBool}) →
+    {lei a c ≡ wtrue : WBool} :=
+  λ (a : U32) → λ (b : U32) → λ (c : U32) →
+  λ (hab : {lei a b ≡ wtrue : WBool}) →
+  λ (hbc : {lei b c ≡ wtrue : WBool}) →
+    le-to-lei a c
+      (le-trans (toNat a) (toNat b) (toNat c)
+        (lei-to-le a b hab)
+        (lei-to-le b c hbc))
+
+def eqi-refl : evidence Π (a : U32) → {eqi a a ≡ wtrue : WBool} :=
+  λ (a : U32) → eq-to-eqi a a refl

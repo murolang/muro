@@ -1212,6 +1212,14 @@ mix muro.check examples/verilog_alu.muro
 mix muro.emit examples/verilog_alu.muro --backend verilog
 ```
 
+### word_order.muro
+
+Symbolic unsigned `U32` comparison proofs via `wlink`, importing `std:le.muro` with zero axioms and zero holes. Exports `inOrderU32` (`lei a b`) and proves both directions of `{lei a b ≡ wtrue : WBool}` iff `Le (toNat a) (toNat b)` (`lei-iff-le`), `{lei a b ≡ wfalse : WBool}` iff `Le (suc (toNat b)) (toNat a)` (`lei-false-iff-gt`), `{lti a b ≡ wtrue : WBool}` iff `Le (suc (toNat a)) (toNat b)` (`lti-iff-lt`), `{lti a b ≡ wfalse : WBool}` iff `Le (toNat b) (toNat a)` (`lti-false-iff-ge`), and `{eqi a b ≡ wtrue : WBool}` iff `{toNat a ≡ toNat b : Nat}` (`eqi-iff-eq`), together with `lei-refl`, `lei-zero-left`, `lei-trans`, and `eqi-refl` for arbitrary symbolic `U32` words. See [Machine numbers](machine.md#word-and-nat).
+
+```
+mix muro.check examples/word_order.muro
+```
+
 ## Adding a file
 
 1. Put it in `examples/`. Use only `run` / `run internal` / `spec` / `evidence`.

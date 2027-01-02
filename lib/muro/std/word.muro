@@ -1,10 +1,10 @@
--- word.muro — unsigned checked arithmetic agrees with Nat.
+-- word.muro - unsigned checked arithmetic and comparisons agree with Nat.
 --
 -- wlink is the evidence. It accepts plus, minus, times, and Le only
 -- as the standard definitions: plus from the prelude, minus and Le
 -- from le.muro, and times from this book. A different binding is
--- refused. I64 is not here: toNat of −1 is 2^64−1, so the Nat
--- equation does not hold.
+-- refused. I64 is not here: toNat of -1 is 2^64-1, so neither the
+-- arithmetic Nat equations nor the unsigned residue order hold on I64.
 
 import "le.muro"
 
@@ -262,6 +262,246 @@ def mulc-some-u64 : evidence
     {mulc a b ≡ wsome (toU64 (times (toNat a) (toNat b))) : Opt U64} :=
   λ (a : U64) → λ (b : U64) →
   λ (h : Le (suc (times (toNat a) (toNat b))) 18446744073709551616) →
+    wlink h
+
+def lei-true-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : {lei a b ≡ wtrue : WBool}) →
+    Le (toNat a) (toNat b) :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : {lei a b ≡ wtrue : WBool}) →
+    wlink h
+
+def lei-false-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : {lei a b ≡ wfalse : WBool}) →
+    Le (suc (toNat b)) (toNat a) :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : {lei a b ≡ wfalse : WBool}) →
+    wlink h
+
+def lei-of-le-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : Le (toNat a) (toNat b)) →
+    {lei a b ≡ wtrue : WBool} :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : Le (toNat a) (toNat b)) →
+    wlink h
+
+def lei-of-gt-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : Le (suc (toNat b)) (toNat a)) →
+    {lei a b ≡ wfalse : WBool} :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : Le (suc (toNat b)) (toNat a)) →
+    wlink h
+
+def lti-true-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : {lti a b ≡ wtrue : WBool}) →
+    Le (suc (toNat a)) (toNat b) :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : {lti a b ≡ wtrue : WBool}) →
+    wlink h
+
+def lti-false-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : {lti a b ≡ wfalse : WBool}) →
+    Le (toNat b) (toNat a) :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : {lti a b ≡ wfalse : WBool}) →
+    wlink h
+
+def lti-of-lt-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : Le (suc (toNat a)) (toNat b)) →
+    {lti a b ≡ wtrue : WBool} :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : Le (suc (toNat a)) (toNat b)) →
+    wlink h
+
+def lti-of-ge-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : Le (toNat b) (toNat a)) →
+    {lti a b ≡ wfalse : WBool} :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : Le (toNat b) (toNat a)) →
+    wlink h
+
+def eqi-true-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : {eqi a b ≡ wtrue : WBool}) →
+    {toNat a ≡ toNat b : Nat} :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : {eqi a b ≡ wtrue : WBool}) →
+    wlink h
+
+def eqi-of-eq-u8 : evidence
+    Π (-a : U8) → Π (-b : U8) →
+    Π (h : {toNat a ≡ toNat b : Nat}) →
+    {eqi a b ≡ wtrue : WBool} :=
+  λ (-a : U8) → λ (-b : U8) →
+  λ (h : {toNat a ≡ toNat b : Nat}) →
+    wlink h
+
+def lei-true-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : {lei a b ≡ wtrue : WBool}) →
+    Le (toNat a) (toNat b) :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : {lei a b ≡ wtrue : WBool}) →
+    wlink h
+
+def lei-false-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : {lei a b ≡ wfalse : WBool}) →
+    Le (suc (toNat b)) (toNat a) :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : {lei a b ≡ wfalse : WBool}) →
+    wlink h
+
+def lei-of-le-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : Le (toNat a) (toNat b)) →
+    {lei a b ≡ wtrue : WBool} :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : Le (toNat a) (toNat b)) →
+    wlink h
+
+def lei-of-gt-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : Le (suc (toNat b)) (toNat a)) →
+    {lei a b ≡ wfalse : WBool} :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : Le (suc (toNat b)) (toNat a)) →
+    wlink h
+
+def lti-true-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : {lti a b ≡ wtrue : WBool}) →
+    Le (suc (toNat a)) (toNat b) :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : {lti a b ≡ wtrue : WBool}) →
+    wlink h
+
+def lti-false-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : {lti a b ≡ wfalse : WBool}) →
+    Le (toNat b) (toNat a) :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : {lti a b ≡ wfalse : WBool}) →
+    wlink h
+
+def lti-of-lt-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : Le (suc (toNat a)) (toNat b)) →
+    {lti a b ≡ wtrue : WBool} :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : Le (suc (toNat a)) (toNat b)) →
+    wlink h
+
+def lti-of-ge-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : Le (toNat b) (toNat a)) →
+    {lti a b ≡ wfalse : WBool} :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : Le (toNat b) (toNat a)) →
+    wlink h
+
+def eqi-true-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : {eqi a b ≡ wtrue : WBool}) →
+    {toNat a ≡ toNat b : Nat} :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : {eqi a b ≡ wtrue : WBool}) →
+    wlink h
+
+def eqi-of-eq-u32 : evidence
+    Π (-a : U32) → Π (-b : U32) →
+    Π (h : {toNat a ≡ toNat b : Nat}) →
+    {eqi a b ≡ wtrue : WBool} :=
+  λ (-a : U32) → λ (-b : U32) →
+  λ (h : {toNat a ≡ toNat b : Nat}) →
+    wlink h
+
+def lei-true-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : {lei a b ≡ wtrue : WBool}) →
+    Le (toNat a) (toNat b) :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : {lei a b ≡ wtrue : WBool}) →
+    wlink h
+
+def lei-false-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : {lei a b ≡ wfalse : WBool}) →
+    Le (suc (toNat b)) (toNat a) :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : {lei a b ≡ wfalse : WBool}) →
+    wlink h
+
+def lei-of-le-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : Le (toNat a) (toNat b)) →
+    {lei a b ≡ wtrue : WBool} :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : Le (toNat a) (toNat b)) →
+    wlink h
+
+def lei-of-gt-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : Le (suc (toNat b)) (toNat a)) →
+    {lei a b ≡ wfalse : WBool} :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : Le (suc (toNat b)) (toNat a)) →
+    wlink h
+
+def lti-true-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : {lti a b ≡ wtrue : WBool}) →
+    Le (suc (toNat a)) (toNat b) :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : {lti a b ≡ wtrue : WBool}) →
+    wlink h
+
+def lti-false-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : {lti a b ≡ wfalse : WBool}) →
+    Le (toNat b) (toNat a) :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : {lti a b ≡ wfalse : WBool}) →
+    wlink h
+
+def lti-of-lt-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : Le (suc (toNat a)) (toNat b)) →
+    {lti a b ≡ wtrue : WBool} :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : Le (suc (toNat a)) (toNat b)) →
+    wlink h
+
+def lti-of-ge-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : Le (toNat b) (toNat a)) →
+    {lti a b ≡ wfalse : WBool} :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : Le (toNat b) (toNat a)) →
+    wlink h
+
+def eqi-true-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : {eqi a b ≡ wtrue : WBool}) →
+    {toNat a ≡ toNat b : Nat} :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : {eqi a b ≡ wtrue : WBool}) →
+    wlink h
+
+def eqi-of-eq-u64 : evidence
+    Π (-a : U64) → Π (-b : U64) →
+    Π (h : {toNat a ≡ toNat b : Nat}) →
+    {eqi a b ≡ wtrue : WBool} :=
+  λ (-a : U64) → λ (-b : U64) →
+  λ (h : {toNat a ≡ toNat b : Nat}) →
     wlink h
 
 def minus-closed : evidence {minus 5 3 ≡ 2 : Nat} := refl

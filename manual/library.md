@@ -128,13 +128,21 @@ Check on disk with `mix muro.check lib/muro/std/suc_bin.muro`. Import it with `i
 
 ## word.muro
 
-Unsigned checked arithmetic agrees with Nat. It imports `le.muro`, and `minus` is that book's truncated subtraction. `times`, `quot`, `rem`, `quotGo`, and `remGo` are `run internal` here. `times` is the product. `quot n 0` and `rem n 0` are `0`. On `suc d` they are the quotient and the remainder, and `quotGo` and `remGo` are the steps. `wlink` accepts `plus`, `minus`, `times`, and `Le` only as these definitions. A different binding is refused. `I64` is outside this book: `toNat` of −1 is 2^64−1. A closed application of `times`, `quot`, and `rem` reduces as an integer in the checker, by the same pins as the emitted operation, and only when `plus`, `quotGo`, and `remGo` are those pinned definitions ([Emit](emit.md#how-values-look)).
+Unsigned checked arithmetic and unsigned comparisons agree with Nat. It imports `le.muro`, and `minus` is that book's truncated subtraction. `times`, `quot`, `rem`, `quotGo`, and `remGo` are `run internal` here. `times` is the product. `quot n 0` and `rem n 0` are `0`. On `suc d` they are the quotient and the remainder, and `quotGo` and `remGo` are the steps. `wlink` accepts `plus`, `minus`, `times`, and `Le` only as these definitions, and refuses shadowed word or comparison names. `I64` is outside this book: `toNat` of -1 is 2^64-1. A closed application of `times`, `quot`, and `rem` reduces as an integer in the checker, by the same pins as the emitted operation, and only when `plus`, `quotGo`, and `remGo` are those pinned definitions ([Emit](emit.md#how-values-look)).
 
 For `U8`, `U32`, and `U64`, and for `addc`, `subc`, and `mulc`, the book gives three lemmas. The body of each is `wlink`.
 
 - `addc-val-u64`, and the `u8` and `u32` twins, with `subc-val-*` and `mulc-val-*`, say `toNat` of the payload is `plus`, `minus`, or `times` of the two `toNat`s.
 - `addc-fit-*` and `mulc-fit-*` say that `wsome` gives `Le` of the successor of that Nat result below the modulus. `subc-fit-*` says `Le (toNat b) (toNat a)`.
 - `addc-some-*` and `mulc-some-*` turn that bound into `wsome` of `toU8`, `toU32`, or `toU64` of the Nat result. `subc-some-*` turns `Le (toNat b) (toNat a)` into `wsome` of `toUk` of `minus`.
+
+For `U8`, `U32`, and `U64`, the book also gives ten comparison lemmas with erased word binders `(-a : Uk)` and `(-b : Uk)` whose body is `wlink`:
+
+- `lei-true-*` and `lei-of-le-*` link `{lei a b ≡ wtrue : WBool}` and `Le (toNat a) (toNat b)` in both directions.
+- `lei-false-*` and `lei-of-gt-*` link `{lei a b ≡ wfalse : WBool}` and `Le (suc (toNat b)) (toNat a)` in both directions.
+- `lti-true-*` and `lti-of-lt-*` link `{lti a b ≡ wtrue : WBool}` and `Le (suc (toNat a)) (toNat b)` in both directions.
+- `lti-false-*` and `lti-of-ge-*` link `{lti a b ≡ wfalse : WBool}` and `Le (toNat b) (toNat a)` in both directions.
+- `eqi-true-*` and `eqi-of-eq-*` link `{eqi a b ≡ wtrue : WBool}` and `{toNat a ≡ toNat b : Nat}` in both directions.
 
 A closed equation is still `refl`. `boundary-u64` is `addc` of `toU64 4294967295` and 1, `wsome` of `toU64 4294967296`. `boundary-u32` is that pair at `U32`, and it is `wnone`. `boundary-mul` is `mulc` of `toU64 4294967296` with itself, and it is `wnone`.
 
