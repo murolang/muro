@@ -294,12 +294,9 @@ defmodule Muro.Emit.WgslHost do
         kind: Kind,
         shader: &'static str,
         shader_add: Option<&'static str>,
-        shader_vm: Option<&'static str>,
-        vm_bc: &'static [u8],
         n: u32,
         out_len: u32,
         arena_words: u32,
-        vm_arena_words: u32,
         identity: u32,
         scalars: Vec<u32>,
         inputs: Vec<Vec<u32>>,
@@ -379,38 +376,44 @@ defmodule Muro.Emit.WgslHost do
         }
     }
 
-    fn job_use_vm(job: &Job, device_type: &str, backend: &str) -> bool {
-        if !matches!(job.kind, Kind::Element) || job.vm_bc.is_empty() {
-            return false;
+    fn job_vm_spec(job: &Job, device_type: &str, backend: &str) -> Option<VmSpec> {
+        if !matches!(job.kind, Kind::Element) {
+            return None;
         }
-        if job.shader_vm.is_none() {
-            return true;
+        let spec = vm_spec_for_shader(job.shader)?;
+        if spec.vm_bc.is_empty() {
+            return None;
+        }
+        if spec.shader_vm.is_none() {
+            return Some(spec);
         }
         if let Ok(s) = std::env::var("MURO_WGSL_USE_VM") {
             if s == "1" {
-                return true;
+                return Some(spec);
             }
             if s == "0" {
-                return false;
+                return None;
             }
         }
-        device_type == "Cpu" || backend == "Gl"
+        if device_type == "Cpu" || backend == "Gl" {
+            Some(spec)
+        } else {
+            None
+        }
+    }
+
+    fn job_use_vm(job: &Job, device_type: &str, backend: &str) -> bool {
+        job_vm_spec(job, device_type, backend).is_some()
     }
 
     fn job_arena_words(job: &Job, device_type: &str, backend: &str) -> u32 {
-        if job_use_vm(job, device_type, backend) {
-            job.vm_arena_words
-        } else {
-            job.arena_words
-        }
+        job_vm_spec(job, device_type, backend).map_or(job.arena_words, |s| s.vm_arena_words)
     }
 
     fn job_shader(job: &Job, device_type: &str, backend: &str) -> &'static str {
-        if job_use_vm(job, device_type, backend) {
-            job.shader_vm.unwrap_or(job.shader)
-        } else {
-            job.shader
-        }
+        job_vm_spec(job, device_type, backend)
+            .and_then(|s| s.shader_vm)
+            .unwrap_or(job.shader)
     }
 
     fn div_ceil(n: u32) -> u32 {
@@ -729,18 +732,17 @@ defmodule Muro.Emit.WgslHost do
                 .iter()
                 .map(|elems| buffer(device, "scratch", *elems, storage))
                 .collect();
-            let has_vm = job_use_vm(job, device_type, backend);
-            let vm_bc = if has_vm {
-                let bc_size = u64::try_from(job.vm_bc.len().max(4)).expect("vm_bc size");
-                Some(device.create_buffer(&wgpu::BufferDescriptor {
+            let vm_spec = job_vm_spec(job, device_type, backend);
+            let has_vm = vm_spec.is_some();
+            let vm_bc = vm_spec.map(|spec| {
+                let bc_size = u64::try_from(spec.vm_bc.len().max(4)).expect("vm_bc size");
+                device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("vm_bc"),
                     size: bc_size,
                     usage: storage | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
-                }))
-            } else {
-                None
-            };
+                })
+            });
             let vm_status = if has_vm {
                 Some(device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("vm_status"),
@@ -804,15 +806,21 @@ defmodule Muro.Emit.WgslHost do
         }
     }
 
-    fn upload(queue: &wgpu::Queue, res: &Resources, job: &Job, device_type: &str) {
+    fn upload(
+        queue: &wgpu::Queue,
+        res: &Resources,
+        job: &Job,
+        device_type: &str,
+        backend: &str,
+    ) {
         for (buf, data) in res.inputs.iter().zip(job.inputs.iter()) {
             queue.write_buffer(buf, 0, &le_words(data));
         }
         for (buf, pass) in res.uniforms.iter().zip(res.passes.iter()) {
             queue.write_buffer(buf, 0, &uniform_bytes(job, pass.n));
         }
-        if let Some(ref bc_buf) = res.vm_bc {
-            queue.write_buffer(bc_buf, 0, job.vm_bc);
+        if let (Some(ref bc_buf), Some(spec)) = (&res.vm_bc, job_vm_spec(job, device_type, backend)) {
+            queue.write_buffer(bc_buf, 0, spec.vm_bc);
         }
         if let Some(ref st_buf) = res.vm_status {
             let budget = vm_step_budget(device_type);
@@ -1041,7 +1049,7 @@ defmodule Muro.Emit.WgslHost do
         pub fn copy_in(self, count: u64) -> Armed<'a> {
             let Copied { gpu, job, sess, resources } = self;
             let sess = sess.send(&count);
-            upload(&gpu.queue, &resources, &job, &gpu.device_type);
+            upload(&gpu.queue, &resources, &job, &gpu.device_type, &gpu.backend);
             Armed { gpu, job, sess, resources }
         }
     }
@@ -1198,6 +1206,30 @@ defmodule Muro.Emit.WgslHost do
         "        #{inspect(name)} => Some(include_str!(\"../kernels/#{file}\")),"
       end
 
+    spec_arms =
+      for %{name: name, vm_bc: words} = k <- ks, is_list(words) and words != [] do
+        vm_shader =
+          if is_binary(Map.get(k, :wgsl_vm)) do
+            "Some(include_str!(\"../kernels/#{name}_vm.wgsl\"))"
+          else
+            "None"
+          end
+
+        arena_w = Map.get(k, :arena_words, 0)
+        vm_arena_w = Map.get(k, :vm_arena_words, arena_w)
+
+        """
+            if shader == include_str!("../kernels/#{name}.wgsl") {
+                return Some(VmSpec {
+                    shader_vm: #{vm_shader},
+                    vm_bc: include_bytes!("../kernels/#{name}.bc"),
+                    vm_arena_words: #{vm_arena_w},
+                });
+            }
+        """
+        |> String.trim_trailing()
+      end
+
     bc_body =
       if bc_arms == [] do
         "    let _ = name;\n    &[]"
@@ -1212,7 +1244,27 @@ defmodule Muro.Emit.WgslHost do
         "    match name {\n#{Enum.join(wgsl_arms, "\n")}\n        _ => None,\n    }"
       end
 
+    spec_body =
+      if spec_arms == [] do
+        "    let _ = shader;\n    None"
+      else
+        Enum.join(spec_arms, "\n") <> "\n    None"
+      end
+
     """
+    #[allow(dead_code)]
+    #[derive(Clone, Copy)]
+    struct VmSpec {
+        shader_vm: Option<&'static str>,
+        vm_bc: &'static [u8],
+        vm_arena_words: u32,
+    }
+
+    #[allow(dead_code)]
+    fn vm_spec_for_shader(shader: &str) -> Option<VmSpec> {
+    #{spec_body}
+    }
+
     /// Read-only VM bytecode bytes for a structured bytecode kernel, or `&[]` for direct WGSL.
     pub fn kernel_vm_bc(name: &str) -> &'static [u8] {
     #{bc_body}
@@ -1233,7 +1285,7 @@ defmodule Muro.Emit.WgslHost do
                         @rust_kw ++
                           ~w(
                             Gpu GpuError Ready Copied Armed AfterLaunch AfterWait AfterRead Freed
-                            Job Kind Slot Pass Resources
+                            Job VmSpec Kind Slot Pass Resources
                             Result Option Vec String Box Clone Copy Debug PartialEq Eq Default
                             Some None Ok Err From Into TryFrom TryInto Send Sync Drop
                             Fn FnMut FnOnce Iterator IntoIterator
@@ -1249,7 +1301,8 @@ defmodule Muro.Emit.WgslHost do
                    Ok Err Some None
                    WORKGROUP MAX_GROUPS POLL_STEP_MS POLL_BUDGET_MS
                    VM_STEP_BUDGET_CPU VM_STEP_BUDGET_GPU vm_step_budget
-                   job_use_vm job_arena_words job_shader kernel_vm_bc kernel_vm_wgsl
+                   vm_spec_for_shader job_vm_spec job_use_vm job_arena_words job_shader
+                   kernel_vm_bc kernel_vm_wgsl
                    LAST_NONZERO_FOR_TEST LAST_NONZERO_SCAN_FOR_TEST
                    LAST_NONZERO_SCAN_ADD_FOR_TEST
                  ))
@@ -1273,24 +1326,7 @@ defmodule Muro.Emit.WgslHost do
         "None"
       end
 
-    vm_shader =
-      if is_binary(Map.get(k, :wgsl_vm)) do
-        "Some(include_str!(\"../kernels/#{k.name}_vm.wgsl\"))"
-      else
-        "None"
-      end
-
-    vm_bc =
-      case Map.get(k, :vm_bc) do
-        words when is_list(words) and words != [] ->
-          "include_bytes!(\"../kernels/#{k.name}.bc\")"
-
-        _ ->
-          "&[]"
-      end
-
     arena_w = Map.get(k, :arena_words, 0)
-    vm_arena_w = Map.get(k, :vm_arena_words, arena_w)
 
     finish = rust_finish(k, struct_names)
     allow_args = if length(params) >= 7, do: "#[allow(clippy::too_many_arguments)]\n", else: ""
@@ -1304,12 +1340,9 @@ defmodule Muro.Emit.WgslHost do
             kind: Kind::#{kind},
             shader: include_str!("../kernels/#{k.name}.wgsl"),
             shader_add: #{add},
-            shader_vm: #{vm_shader},
-            vm_bc: #{vm_bc},
             n: muro_n,
             out_len: #{out_len(k)},
             arena_words: #{arena_w},
-            vm_arena_words: #{vm_arena_w},
             identity: #{k.identity || 0},
             scalars: vec![#{scalars}],
             inputs: vec![#{entry_inputs}],
@@ -1873,12 +1906,9 @@ defmodule Muro.Emit.WgslHost do
             kind: Kind::Reduce,
             shader: LAST_NONZERO_FOR_TEST,
             shader_add: None,
-            shader_vm: None,
-            vm_bc: &[],
             n,
             out_len: 1,
             arena_words: 0,
-            vm_arena_words: 0,
             identity: 0,
             scalars: Vec::new(),
             inputs: vec![xs.to_vec()],
@@ -1896,12 +1926,9 @@ defmodule Muro.Emit.WgslHost do
             kind: Kind::Scan,
             shader: LAST_NONZERO_SCAN_FOR_TEST,
             shader_add: Some(LAST_NONZERO_SCAN_ADD_FOR_TEST),
-            shader_vm: None,
-            vm_bc: &[],
             n,
             out_len: n,
             arena_words: 0,
-            vm_arena_words: 0,
             identity: 0,
             scalars: Vec::new(),
             inputs: vec![xs.to_vec()],
