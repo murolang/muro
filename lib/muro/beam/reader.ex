@@ -137,8 +137,7 @@ defmodule Muro.Beam.Reader do
                              {:child_spec, 1}
                            ])
 
-  @i64_min -9_223_372_036_854_775_808
-  @i64_max 9_223_372_036_854_775_807
+  # Core Erlang integers are arbitrary-precision (matching BEAM and ELTE Z).
 
   @doc """
   Read and validate a `.beam` file from disk via its `core_v1` Core Erlang
@@ -2107,8 +2106,8 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp validate_concrete_literal(val, loc, ctx, _kind) when is_integer(val) do
-    validate_i64(val, loc, ctx)
+  defp validate_concrete_literal(val, loc, _ctx, _kind) when is_integer(val) do
+    {:ok, {:integer, loc, val}}
   end
 
   defp validate_concrete_literal(val, loc, _ctx, _kind) when is_atom(val) do
@@ -4448,14 +4447,6 @@ defmodule Muro.Beam.Reader do
   defp map_pair_op_tag(pair) do
     op = :cerl.map_pair_op(pair)
     if :cerl.is_literal(op), do: :cerl.concrete(op), else: nil
-  end
-
-  defp validate_i64(n, loc, _ctx) when is_integer(n) and n >= @i64_min and n <= @i64_max do
-    {:ok, {:integer, loc, n}}
-  end
-
-  defp validate_i64(n, loc, ctx) do
-    {:error, refusal(ctx, loc, "integer literal #{n} is outside signed 64-bit range")}
   end
 
   defp update_loc(ctx, ann) do

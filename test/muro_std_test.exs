@@ -55,7 +55,7 @@ defmodule Muro.StdTest do
     assert msg =~ "unknown standard library book \"nope.muro\""
 
     assert msg =~
-             "available books: bool.muro, classical.muro, ct.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, path.muro, pq.muro, real-class.muro, real-comp.muro, suc_bin.muro, word.muro"
+             "available books: bool.muro, classical.muro, clifford.muro, ct.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, path.muro, pq.muro, real-class.muro, real-comp.muro, suc_bin.muro, word.muro"
 
     assert msg =~ "missing.muro:1:1:"
 
@@ -126,6 +126,14 @@ defmodule Muro.StdTest do
              "from_neg: depends on classical.LEM",
              "dne: depends on classical.LEM"
            ]
+  end
+
+  test "examples/clifford.muro checks" do
+    assert Muro.check_file("examples/clifford.muro") == :ok
+  end
+
+  test "examples/clifford_wgsl.muro checks" do
+    assert Muro.check_file("examples/clifford_wgsl.muro") == :ok
   end
 
   test "le-plus-left is used in a closed proof" do

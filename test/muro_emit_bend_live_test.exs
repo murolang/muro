@@ -61,6 +61,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/bounded-split.muro" => "bend: session in direct",
     "examples/bytes-uncons.muro" => "bend: unsupported U8 in one",
     "examples/bytes.muro" => "bend: unsupported bytes in hello",
+    "examples/clifford_wgsl.muro" => "bend: session in device",
     "examples/computed.muro" => "bend: session in answer",
     "examples/cshrl/envs/binary_sacrifice.muro" => "bend: unsupported term in trace-le",
     "examples/cshrl/envs/class_probe.muro" => "bend: unsupported term in trace-le",

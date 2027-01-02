@@ -85,11 +85,11 @@ defmodule Muro.Emit.Bend do
   defp construct(:meet), do: "meeting"
 
   defp compile(book, path) do
-    data_defs = Enum.filter(book, &(Map.get(&1, :kind) == :data))
+    has_user_data = Enum.any?(book, &Muro.Emit.QuotientRaw.user_data?/1)
     has_run = Enum.any?(book, &(Map.get(&1, :mode) == :run))
 
     cond do
-      not has_run and data_defs == [] ->
+      not has_run and not has_user_data ->
         {:error, "#{Path.basename(path)} has no run to emit"}
 
       true ->
@@ -106,6 +106,8 @@ defmodule Muro.Emit.Bend do
 
         case elaborated do
           {:ok, funs} ->
+            book = Muro.Emit.QuotientRaw.prune(book, funs: funs, erased_qty: :kernel)
+            data_defs = Enum.filter(book, &(Map.get(&1, :kind) == :data))
             build(book, data_defs, Enum.map(funs, &IR.normalize_fun/1), path)
 
           {:error, reason} ->

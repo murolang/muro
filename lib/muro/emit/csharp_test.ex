@@ -704,6 +704,16 @@ defmodule Muro.Emit.CSharpTest do
   end
 
   defp glossary(book) do
+    book =
+      if Muro.Emit.QuotientRaw.any_raw?(book) do
+        book
+        |> Muro.Prelude.for_emit()
+        |> Muro.Grade.erase_book()
+        |> Muro.Emit.QuotientRaw.prune_for_ir(closures: true)
+      else
+        book
+      end
+
     {ifaces, used} =
       Enum.reduce(book, {%{}, @helper_types}, fn
         %{kind: :data, name: data, ctors: declared}, {ifaces, used} when length(declared) > 1 ->

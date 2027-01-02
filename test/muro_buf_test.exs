@@ -5110,5 +5110,49 @@ defmodule Muro.BufTest do
         assert {:error, ^expected} = Muro.emit_c(p, nif: false, c_prefix: "p_")
       end
     end
+
+    test "cross-file quotient visibility handles Buf AST forms and hides internal names" do
+      dir = tmp_dir("buf_quot_vis")
+
+      _base =
+        write_muro!(dir, "base.muro", """
+        quotient Two : Type where
+          aTwo : Two
+          bTwo : Two
+          abEq : {aTwo ≡ bTwo : Two}
+        """)
+
+      ok_path =
+        write_muro!(dir, "ok_user.muro", """
+        import "base.muro"
+
+        def useBuf : run U32 :=
+          withBuf U32 (toU64 2) (toU32 5) U32 (λ (b : Buf U32) →
+            let (n, b1) = bufLen b in
+            let (old, b2) = bufSwap (bufSet b1 (toU64 0) (toU32 9)) (toU64 0) (toU32 11) in
+            let (cur, _b3) = bufGet b2 (toU64 0) in
+            match old motive (λ _ → U32)
+              | wsome o =>
+                  (match cur motive (λ _ → U32)
+                    | wsome c => addi (addi o c) (asU32 n)
+                    | wnone => toU32 0)
+              | wnone => toU32 0)
+
+        def useBuf-ok : evidence {useBuf ≡ toU32 22 : U32} := refl
+        """)
+
+      assert :ok = Muro.check_file(ok_path)
+      assert {:ok, [_h, _c]} = Muro.emit_c(ok_path, nif: false)
+
+      bad_path =
+        write_muro!(dir, "bad_user.muro", """
+        import "base.muro"
+
+        def leakInBuf : spec Type := Buf Two-raw
+        """)
+
+      assert {:error, msg} = Muro.check_file(bad_path)
+      assert msg =~ "Two-raw is internal to the file that declares its quotient"
+    end
   end
 end

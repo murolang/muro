@@ -10,31 +10,70 @@ defmodule Muro.Subst do
     end
   end
 
-  defp lift_n(rho, 0), do: rho
-  defp lift_n(rho, n) when n > 0, do: lift_n(lift(rho), n - 1)
+  def lifts(sigma) do
+    fn
+      0 -> {:var, 0}
+      i -> wk(sigma.(i - 1))
+    end
+  end
 
   def lifts_n(sigma, 0), do: sigma
-  def lifts_n(sigma, n) when n > 0, do: lifts_n(lifts(sigma), n - 1)
 
-  def ren(rho, t) do
+  def lifts_n(sigma, n) when is_integer(n) and n > 0 do
+    fn
+      i when i < n -> {:var, i}
+      i -> wk_n(sigma.(i - n), n)
+    end
+  end
+
+  def ren(rho, t) when is_function(rho, 1), do: walk({:ren, rho}, 0, t)
+
+  def sub(sigma, t) when is_function(sigma, 1), do: walk(sigma, 0, t)
+
+  def wk(t), do: walk({:shift, 1}, 0, t)
+
+  def wk1(t), do: walk({:shift, 1}, 1, t)
+
+  defp wk_n(t, 0), do: t
+  defp wk_n(t, n) when is_integer(n) and n > 0, do: shift_if(t, n)
+
+  defp shift_if(t, 0), do: t
+  defp shift_if(t, _d) when is_atom(t), do: t
+  defp shift_if({:nat, _} = t, _d), do: t
+  defp shift_if({:atom, _} = t, _d), do: t
+  defp shift_if({:slit, _} = t, _d), do: t
+  defp shift_if({:blit, _} = t, _d), do: t
+  defp shift_if({:buflit, _, _} = t, _d), do: t
+  defp shift_if({:def, _} = t, _d), do: t
+  defp shift_if({:hole, _} = t, _d), do: t
+  defp shift_if({:word, _, []} = t, _d), do: t
+  defp shift_if({:f32, _, []} = t, _d), do: t
+  defp shift_if(t, d), do: walk({:shift, d}, 0, t)
+
+  # Single depth-indexed traversal shared by renaming, shifting, and
+  # substitution. Tracking binder depth `d` avoids nested `lift`/`lifts`
+  # closures and repeated `wk` passes over substituted terms:
+  #   - variables bound inside the traversal (`i < d`) stay `{:var, i}` in O(1);
+  #   - substituted terms are weakened once by `d` instead of `d` times by 1.
+  defp walk(op, d, t) do
     case t do
       {:var, i} ->
-        {:var, rho.(i)}
+        if i < d, do: {:var, i}, else: apply_var(op, d, i)
 
       :typ ->
         :typ
 
       {:pi, q, a, x, b} ->
-        {:pi, q, ren(rho, a), x, ren(lift(rho), b)}
+        {:pi, q, walk(op, d, a), x, walk(op, d + 1, b)}
 
       {:lam, q, a, x, u} ->
-        {:lam, q, ren(rho, a), x, ren(lift(rho), u)}
+        {:lam, q, walk(op, d, a), x, walk(op, d + 1, u)}
 
       {:hole, loc} ->
         {:hole, loc}
 
       {:app, f, a} ->
-        {:app, ren(rho, f), ren(rho, a)}
+        {:app, walk(op, d, f), walk(op, d, a)}
 
       :nat ->
         :nat
@@ -46,7 +85,7 @@ defmodule Muro.Subst do
         {:nat, n}
 
       {:su, u} ->
-        {:su, ren(rho, u)}
+        {:su, walk(op, d, u)}
 
       :unit ->
         :unit
@@ -70,13 +109,13 @@ defmodule Muro.Subst do
         {:slit, bin}
 
       {:scat, a, b} ->
-        {:scat, ren(rho, a), ren(rho, b)}
+        {:scat, walk(op, d, a), walk(op, d, b)}
 
       {:slen, a} ->
-        {:slen, ren(rho, a)}
+        {:slen, walk(op, d, a)}
 
       {:seq, a, b} ->
-        {:seq, ren(rho, a), ren(rho, b)}
+        {:seq, walk(op, d, a), walk(op, d, b)}
 
       :bytes ->
         :bytes
@@ -88,90 +127,89 @@ defmodule Muro.Subst do
         {:blit, bin}
 
       {:bcat, a, b} ->
-        {:bcat, ren(rho, a), ren(rho, b)}
+        {:bcat, walk(op, d, a), walk(op, d, b)}
 
       {:blen, a} ->
-        {:blen, ren(rho, a)}
+        {:blen, walk(op, d, a)}
 
       {:beq, a, b} ->
-        {:beq, ren(rho, a), ren(rho, b)}
+        {:beq, walk(op, d, a), walk(op, d, b)}
 
       {:xlen, a} ->
-        {:xlen, ren(rho, a)}
+        {:xlen, walk(op, d, a)}
 
       {:xeq, a, b} ->
-        {:xeq, ren(rho, a), ren(rho, b)}
+        {:xeq, walk(op, d, a), walk(op, d, b)}
 
       {:bsub, a, b, c} ->
-        {:bsub, ren(rho, a), ren(rho, b), ren(rho, c)}
+        {:bsub, walk(op, d, a), walk(op, d, b), walk(op, d, c)}
 
       {:bget, a, b} ->
-        {:bget, ren(rho, a), ren(rho, b)}
+        {:bget, walk(op, d, a), walk(op, d, b)}
 
       {:aget, a, b} ->
-        {:aget, ren(rho, a), ren(rho, b)}
+        {:aget, walk(op, d, a), walk(op, d, b)}
 
       {:bunc, a} ->
-        {:bunc, ren(rho, a)}
+        {:bunc, walk(op, d, a)}
 
       {:bfold, ty, z, f, s} ->
-        {:bfold, ren(rho, ty), ren(rho, z), ren(rho, f), ren(rho, s)}
+        {:bfold, walk(op, d, ty), walk(op, d, z), walk(op, d, f), walk(op, d, s)}
 
       {:afold, ty, z, f, s} ->
-        {:afold, ren(rho, ty), ren(rho, z), ren(rho, f), ren(rho, s)}
+        {:afold, walk(op, d, ty), walk(op, d, z), walk(op, d, f), walk(op, d, s)}
 
       {:sbytes, a} ->
-        {:sbytes, ren(rho, a)}
+        {:sbytes, walk(op, d, a)}
 
       {:btil, a, b} ->
-        {:btil, ren(rho, a), ren(rho, b)}
+        {:btil, walk(op, d, a), walk(op, d, b)}
 
       {:baft, a, b} ->
-        {:baft, ren(rho, a), ren(rho, b)}
+        {:baft, walk(op, d, a), walk(op, d, b)}
 
       {:bufty, e} ->
-        {:bufty, ren(rho, e)}
+        {:bufty, walk(op, d, e)}
 
       {:buflit, k, vs} ->
         {:buflit, k, vs}
 
       {:withbuf, e, n, init, r, f} ->
-        {:withbuf, ren(rho, e), ren(rho, n), ren(rho, init), ren(rho, r), ren(rho, f)}
+        {:withbuf, walk(op, d, e), walk(op, d, n), walk(op, d, init), walk(op, d, r),
+         walk(op, d, f)}
 
       {:buflen, b} ->
-        {:buflen, ren(rho, b)}
+        {:buflen, walk(op, d, b)}
 
       {:bufget, b, i} ->
-        {:bufget, ren(rho, b), ren(rho, i)}
+        {:bufget, walk(op, d, b), walk(op, d, i)}
 
       {:bufset, b, i, v} ->
-        {:bufset, ren(rho, b), ren(rho, i), ren(rho, v)}
+        {:bufset, walk(op, d, b), walk(op, d, i), walk(op, d, v)}
 
       {:bufswap, b, i, v} ->
-        {:bufswap, ren(rho, b), ren(rho, i), ren(rho, v)}
+        {:bufswap, walk(op, d, b), walk(op, d, i), walk(op, d, v)}
 
       {:matom, e, p, bs} ->
-        {:matom, ren(rho, e), ren(lift(rho), p), Enum.map(bs, fn {n, b} -> {n, ren(rho, b)} end)}
+        {:matom, walk(op, d, e), walk(op, d + 1, p), walk_atom_branches(op, d, bs)}
 
       {:mdata, e, p, bs} ->
-        {:mdata, ren(rho, e), ren(lift(rho), p),
-         Enum.map(bs, fn {n, ar, b} -> {n, ar, ren(lift_n(rho, ar), b)} end)}
+        {:mdata, walk(op, d, e), walk(op, d + 1, p), walk_data_branches(op, d, bs)}
 
       {tag, e, p, bs} when tag in [:mwbool, :mopt] ->
-        {tag, ren(rho, e), ren(lift(rho), p),
-         Enum.map(bs, fn {n, ar, b} -> {n, ar, ren(lift_n(rho, ar), b)} end)}
+        {tag, walk(op, d, e), walk(op, d + 1, p), walk_data_branches(op, d, bs)}
 
       {:mnat, e, p, z, s} ->
-        {:mnat, ren(rho, e), ren(lift(rho), p), ren(rho, z), ren(lift(rho), s)}
+        {:mnat, walk(op, d, e), walk(op, d + 1, p), walk(op, d, z), walk(op, d + 1, s)}
 
       {:memp, e, p} ->
-        {:memp, ren(rho, e), ren(lift(rho), p)}
+        {:memp, walk(op, d, e), walk(op, d + 1, p)}
 
       {:munit, e, p, u} ->
-        {:munit, ren(rho, e), ren(lift(rho), p), ren(rho, u)}
+        {:munit, walk(op, d, e), walk(op, d + 1, p), walk(op, d, u)}
 
       {:idt, a, x, y} ->
-        {:idt, ren(rho, a), ren(rho, x), ren(rho, y)}
+        {:idt, walk(op, d, a), walk(op, d, x), walk(op, d, y)}
 
       :ivl ->
         :ivl
@@ -183,86 +221,86 @@ defmodule Muro.Subst do
         :i1
 
       {:pathp, x, a, a0, a1} ->
-        {:pathp, x, ren(lift(rho), a), ren(rho, a0), ren(rho, a1)}
+        {:pathp, x, walk(op, d + 1, a), walk(op, d, a0), walk(op, d, a1)}
 
-      {:plam, x, t} ->
-        {:plam, x, ren(lift(rho), t)}
+      {:plam, x, body} ->
+        {:plam, x, walk(op, d + 1, body)}
 
       {:papp, p, r} ->
-        {:papp, ren(rho, p), ren(rho, r)}
+        {:papp, walk(op, d, p), walk(op, d, r)}
 
       {:coe, r, s, i, a, e} ->
-        {:coe, ren(rho, r), ren(rho, s), i, ren(lift(rho), a), ren(rho, e)}
+        {:coe, walk(op, d, r), walk(op, d, s), i, walk(op, d + 1, a), walk(op, d, e)}
 
       {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c} ->
-        lr = lift(rho)
+        d1 = d + 1
 
-        {:hcom, ren(rho, r), ren(rho, s), j, ren(lr, a), ren(rho, x), k0, ren(lr, u0), k1,
-         ren(lr, u1), jc, ren(lr, c)}
+        {:hcom, walk(op, d, r), walk(op, d, s), j, walk(op, d1, a), walk(op, d, x), k0,
+         walk(op, d1, u0), k1, walk(op, d1, u1), jc, walk(op, d1, c)}
 
       {:trunc, a} ->
-        {:trunc, ren(rho, a)}
+        {:trunc, walk(op, d, a)}
 
       {:tinc, a} ->
-        {:tinc, ren(rho, a)}
+        {:tinc, walk(op, d, a)}
 
       {:tsquash, x, y, r} ->
-        {:tsquash, ren(rho, x), ren(rho, y), ren(rho, r)}
+        {:tsquash, walk(op, d, x), walk(op, d, y), walk(op, d, r)}
 
       {:trec, a, b, h, f, e} ->
-        {:trec, ren(rho, a), ren(rho, b), ren(rho, h), ren(rho, f), ren(rho, e)}
+        {:trec, walk(op, d, a), walk(op, d, b), walk(op, d, h), walk(op, d, f), walk(op, d, e)}
 
       {:quot, a, r} ->
-        {:quot, ren(rho, a), ren(rho, r)}
+        {:quot, walk(op, d, a), walk(op, d, r)}
 
       {:qcls, a} ->
-        {:qcls, ren(rho, a)}
+        {:qcls, walk(op, d, a)}
 
       {:qeq, a, b, rel, r} ->
-        {:qeq, ren(rho, a), ren(rho, b), ren(rho, rel), ren(rho, r)}
+        {:qeq, walk(op, d, a), walk(op, d, b), walk(op, d, rel), walk(op, d, r)}
 
       {:qsquash, p, q, r} ->
-        {:qsquash, ren(rho, p), ren(rho, q), ren(rho, r)}
+        {:qsquash, walk(op, d, p), walk(op, d, q), walk(op, d, r)}
 
       {:qind, a, r, b, h, f, resp, e} ->
-        {:qind, ren(rho, a), ren(rho, r), ren(rho, b), ren(rho, h), ren(rho, f), ren(rho, resp),
-         ren(rho, e)}
+        {:qind, walk(op, d, a), walk(op, d, r), walk(op, d, b), walk(op, d, h), walk(op, d, f),
+         walk(op, d, resp), walk(op, d, e)}
 
       {:pdiscr, b, p} ->
-        {:pdiscr, ren(rho, b), ren(rho, p)}
+        {:pdiscr, walk(op, d, b), walk(op, d, p)}
 
       :rfl ->
         :rfl
 
       {:rwt, e, p, u} ->
-        {:rwt, ren(rho, e), ren(lift(rho), p), ren(rho, u)}
+        {:rwt, walk(op, d, e), walk(op, d + 1, p), walk(op, d, u)}
 
       {:def, n} ->
         {:def, n}
 
       {:ann, e, a} ->
-        {:ann, ren(rho, e), ren(rho, a)}
+        {:ann, walk(op, d, e), walk(op, d, a)}
 
       {:prod, a, b} ->
-        {:prod, ren(rho, a), ren(rho, b)}
+        {:prod, walk(op, d, a), walk(op, d, b)}
 
       {:pair, a, b} ->
-        {:pair, ren(rho, a), ren(rho, b)}
+        {:pair, walk(op, d, a), walk(op, d, b)}
 
-      {:letp, e, t} ->
-        {:letp, ren(rho, e), ren(lift(lift(rho)), t)}
+      {:letp, e, body} ->
+        {:letp, walk(op, d, e), walk(op, d + 2, body)}
 
       {:nu, f} ->
-        {:nu, ren(lift(rho), f)}
+        {:nu, walk(op, d + 1, f)}
 
       {:bisim, s, t} ->
-        {:bisim, ren(rho, s), ren(rho, t)}
+        {:bisim, walk(op, d, s), walk(op, d, t)}
 
       {:unf, s, f} ->
-        {:unf, ren(rho, s), ren(rho, f)}
+        {:unf, walk(op, d, s), walk(op, d, f)}
 
       {:ucons, s} ->
-        {:ucons, ren(rho, s)}
+        {:ucons, walk(op, d, s)}
 
       :i64 ->
         :i64
@@ -270,35 +308,88 @@ defmodule Muro.Subst do
       :f32ty ->
         :f32ty
 
-      {:tensor, d, s} ->
-        {:tensor, ren(rho, d), ren(rho, s)}
+      {:tensor, dim, s} ->
+        {:tensor, walk(op, d, dim), walk(op, d, s)}
 
       {:addi, x, y} ->
-        {:addi, ren(rho, x), ren(rho, y)}
+        {:addi, walk(op, d, x), walk(op, d, y)}
 
       {:muli, x, y} ->
-        {:muli, ren(rho, x), ren(rho, y)}
+        {:muli, walk(op, d, x), walk(op, d, y)}
 
-      {:addt, t, u} ->
-        {:addt, ren(rho, t), ren(rho, u)}
+      {:addt, t1, u} ->
+        {:addt, walk(op, d, t1), walk(op, d, u)}
 
-      {:toi64, t} ->
-        {:toi64, ren(rho, t)}
+      {:toi64, t1} ->
+        {:toi64, walk(op, d, t1)}
 
       {:packi, x, y} ->
-        {:packi, ren(rho, x), ren(rho, y)}
+        {:packi, walk(op, d, x), walk(op, d, y)}
 
-      {:word, op, args} ->
-        {:word, op, Enum.map(args, &ren(rho, &1))}
+      {:word, wop, []} ->
+        {:word, wop, []}
 
-      {:f32, op, args} ->
-        {:f32, op, Enum.map(args, &ren(rho, &1))}
+      {:word, wop, [a]} ->
+        {:word, wop, [walk(op, d, a)]}
+
+      {:word, wop, [a, b]} ->
+        {:word, wop, [walk(op, d, a), walk(op, d, b)]}
+
+      {:word, wop, args} ->
+        {:word, wop, walk_list(op, d, args)}
+
+      {:f32, fop, []} ->
+        {:f32, fop, []}
+
+      {:f32, fop, [a]} ->
+        {:f32, fop, [walk(op, d, a)]}
+
+      {:f32, fop, [a, b]} ->
+        {:f32, fop, [walk(op, d, a), walk(op, d, b)]}
+
+      {:f32, fop, args} ->
+        {:f32, fop, walk_list(op, d, args)}
     end
   end
 
-  def wk(t), do: ren(fn i -> i + 1 end, t)
+  defp apply_var({:shift, delta}, _d, i), do: {:var, i + delta}
 
-  def wk1(t), do: ren(lift(fn i -> i + 1 end), t)
+  defp apply_var({:inst, u}, d, i) do
+    if i == d, do: shift_if(u, d), else: {:var, i - 1}
+  end
+
+  defp apply_var({:inst2, a, b}, d, i) do
+    cond do
+      i == d -> shift_if(b, d)
+      i == d + 1 -> shift_if(a, d)
+      true -> {:var, i - 2}
+    end
+  end
+
+  defp apply_var({:inst_n, n, tup}, d, i) do
+    if i < d + n do
+      shift_if(elem(tup, i - d), d)
+    else
+      {:var, i - n}
+    end
+  end
+
+  defp apply_var({:ren, rho}, d, i), do: {:var, rho.(i - d) + d}
+
+  defp apply_var(sigma, d, i), do: shift_if(sigma.(i - d), d)
+
+  defp walk_list(_op, _d, []), do: []
+  defp walk_list(op, d, [h | t]), do: [walk(op, d, h) | walk_list(op, d, t)]
+
+  defp walk_atom_branches(_op, _d, []), do: []
+
+  defp walk_atom_branches(op, d, [{n, b} | rest]),
+    do: [{n, walk(op, d, b)} | walk_atom_branches(op, d, rest)]
+
+  defp walk_data_branches(_op, _d, []), do: []
+
+  defp walk_data_branches(op, d, [{n, ar, b} | rest]),
+    do: [{n, ar, walk(op, d + ar, b)} | walk_data_branches(op, d, rest)]
 
   def fst_tm(e), do: {:letp, e, {:var, 1}}
   def snd_tm(e), do: {:letp, e, {:var, 0}}
@@ -312,7 +403,7 @@ defmodule Muro.Subst do
   end
 
   def coe_pi(r, s, i_name, q, b, x_name, c, f) do
-    fill_dom = {:coe, wk(wk(s)), {:var, 0}, i_name, wk1(wk1(b)), {:var, 1}}
+    fill_dom = {:coe, wk_n(s, 2), {:var, 0}, i_name, walk({:shift, 2}, 1, b), {:var, 1}}
     cod = sub(coe_dom_sigma(fill_dom), c)
     arg = {:coe, wk(s), wk(r), i_name, wk1(b), {:var, 0}}
     {:lam, q, inst(b, s), x_name, {:coe, wk(r), wk(s), i_name, cod, {:app, wk(f), arg}}}
@@ -328,10 +419,11 @@ defmodule Muro.Subst do
 
   def coe_pathp(r, s, i_name, j_name, b, a0, a1, p) do
     {:plam, j_name,
-     {:hcom, wk(r), wk(s), "_", wk1(sub(lifts(inst_sigma(s)), b)), {:var, 0}, i_name,
-      {:coe, {:var, 0}, wk(wk(s)), i_name, wk1(wk1(inst(b, :i0))), wk1(a0)}, i_name,
-      {:coe, {:var, 0}, wk(wk(s)), i_name, wk1(wk1(inst(b, :i1))), wk1(a1)}, "_",
-      {:coe, wk(wk(r)), wk(wk(s)), i_name, ren(coe_path_swap(), b), {:papp, wk(wk(p)), {:var, 0}}}}}
+     {:hcom, wk(r), wk(s), "_", wk1(walk({:inst, s}, 1, b)), {:var, 0}, i_name,
+      {:coe, {:var, 0}, wk_n(s, 2), i_name, walk({:shift, 2}, 1, inst(b, :i0)), wk1(a0)}, i_name,
+      {:coe, {:var, 0}, wk_n(s, 2), i_name, walk({:shift, 2}, 1, inst(b, :i1)), wk1(a1)}, "_",
+      {:coe, wk_n(r, 2), wk_n(s, 2), i_name, ren(coe_path_swap(), b),
+       {:papp, wk_n(p, 2), {:var, 0}}}}}
   end
 
   def trunc_prop_tm(t) do
@@ -350,7 +442,7 @@ defmodule Muro.Subst do
 
   def is_prop_ty(b) do
     {:pi, :affine, b, "x",
-     {:pi, :affine, wk(b), "y", {:pathp, "_", wk(wk(wk(b))), {:var, 1}, {:var, 0}}}}
+     {:pi, :affine, wk(b), "y", {:pathp, "_", wk_n(b, 3), {:var, 1}, {:var, 0}}}}
   end
 
   def quot_rel_kind(a) do
@@ -368,10 +460,10 @@ defmodule Muro.Subst do
   def is_set_ty(x) do
     {:pi, :affine, x, "x",
      {:pi, :affine, wk(x), "y",
-      {:pi, :affine, {:pathp, "_", wk(wk(wk(x))), {:var, 1}, {:var, 0}}, "p",
-       {:pi, :affine, {:pathp, "_", wk(wk(wk(wk(x)))), {:var, 2}, {:var, 1}}, "q",
-        {:pathp, "_", {:pathp, "_", wk(wk(wk(wk(wk(wk(x)))))), {:var, 4}, {:var, 3}},
-         eta_path_tm({:var, 1}), eta_path_tm({:var, 0})}}}}}
+      {:pi, :affine, {:pathp, "_", wk_n(x, 3), {:var, 1}, {:var, 0}}, "p",
+       {:pi, :affine, {:pathp, "_", wk_n(x, 4), {:var, 2}, {:var, 1}}, "q",
+        {:pathp, "_", {:pathp, "_", wk_n(x, 6), {:var, 4}, {:var, 3}}, eta_path_tm({:var, 1}),
+         eta_path_tm({:var, 0})}}}}}
   end
 
   def qind_set_ty(a, r, b) do
@@ -385,10 +477,9 @@ defmodule Muro.Subst do
   def qind_resp_ty(a, r, b, f) do
     {:pi, :affine, a, "x",
      {:pi, :affine, wk(a), "y",
-      {:pi, :affine, {:app, {:app, wk(wk(r)), {:var, 1}}, {:var, 0}}, "rel",
-       {:pathp, "i",
-        {:app, wk(wk(wk(wk(b)))), {:qeq, {:var, 3}, {:var, 2}, {:var, 1}, {:var, 0}}},
-        {:app, wk(wk(wk(f))), {:var, 2}}, {:app, wk(wk(wk(f))), {:var, 1}}}}}}
+      {:pi, :affine, {:app, {:app, wk_n(r, 2), {:var, 1}}, {:var, 0}}, "rel",
+       {:pathp, "i", {:app, wk_n(b, 4), {:qeq, {:var, 3}, {:var, 2}, {:var, 1}, {:var, 0}}},
+        {:app, wk_n(f, 3), {:var, 2}}, {:app, wk_n(f, 3), {:var, 1}}}}}}
   end
 
   # Undo a single weakening (Agda: strengthen = renM unwk).
@@ -424,294 +515,6 @@ defmodule Muro.Subst do
 
   def closed(t), do: t
 
-  def lifts(sigma) do
-    fn
-      0 -> {:var, 0}
-      i -> wk(sigma.(i - 1))
-    end
-  end
-
-  def sub(sigma, t) do
-    case t do
-      {:var, i} ->
-        sigma.(i)
-
-      :typ ->
-        :typ
-
-      {:pi, q, a, x, b} ->
-        {:pi, q, sub(sigma, a), x, sub(lifts(sigma), b)}
-
-      {:lam, q, a, x, u} ->
-        {:lam, q, sub(sigma, a), x, sub(lifts(sigma), u)}
-
-      {:hole, loc} ->
-        {:hole, loc}
-
-      {:app, f, a} ->
-        {:app, sub(sigma, f), sub(sigma, a)}
-
-      :nat ->
-        :nat
-
-      :ze ->
-        :ze
-
-      {:nat, n} when is_integer(n) ->
-        {:nat, n}
-
-      {:su, u} ->
-        {:su, sub(sigma, u)}
-
-      :unit ->
-        :unit
-
-      :one ->
-        :one
-
-      :empty ->
-        :empty
-
-      :atom ->
-        :atom
-
-      {:atom, n} ->
-        {:atom, n}
-
-      :string ->
-        :string
-
-      {:slit, bin} ->
-        {:slit, bin}
-
-      {:scat, a, b} ->
-        {:scat, sub(sigma, a), sub(sigma, b)}
-
-      {:slen, a} ->
-        {:slen, sub(sigma, a)}
-
-      {:seq, a, b} ->
-        {:seq, sub(sigma, a), sub(sigma, b)}
-
-      :bytes ->
-        :bytes
-
-      :slice ->
-        :slice
-
-      {:blit, bin} ->
-        {:blit, bin}
-
-      {:bcat, a, b} ->
-        {:bcat, sub(sigma, a), sub(sigma, b)}
-
-      {:blen, a} ->
-        {:blen, sub(sigma, a)}
-
-      {:beq, a, b} ->
-        {:beq, sub(sigma, a), sub(sigma, b)}
-
-      {:xlen, a} ->
-        {:xlen, sub(sigma, a)}
-
-      {:xeq, a, b} ->
-        {:xeq, sub(sigma, a), sub(sigma, b)}
-
-      {:bsub, a, b, c} ->
-        {:bsub, sub(sigma, a), sub(sigma, b), sub(sigma, c)}
-
-      {:bget, a, b} ->
-        {:bget, sub(sigma, a), sub(sigma, b)}
-
-      {:aget, a, b} ->
-        {:aget, sub(sigma, a), sub(sigma, b)}
-
-      {:bunc, a} ->
-        {:bunc, sub(sigma, a)}
-
-      {:bfold, ty, z, f, s} ->
-        {:bfold, sub(sigma, ty), sub(sigma, z), sub(sigma, f), sub(sigma, s)}
-
-      {:afold, ty, z, f, s} ->
-        {:afold, sub(sigma, ty), sub(sigma, z), sub(sigma, f), sub(sigma, s)}
-
-      {:sbytes, a} ->
-        {:sbytes, sub(sigma, a)}
-
-      {:btil, a, b} ->
-        {:btil, sub(sigma, a), sub(sigma, b)}
-
-      {:baft, a, b} ->
-        {:baft, sub(sigma, a), sub(sigma, b)}
-
-      {:bufty, e} ->
-        {:bufty, sub(sigma, e)}
-
-      {:buflit, k, vs} ->
-        {:buflit, k, vs}
-
-      {:withbuf, e, n, init, r, f} ->
-        {:withbuf, sub(sigma, e), sub(sigma, n), sub(sigma, init), sub(sigma, r), sub(sigma, f)}
-
-      {:buflen, b} ->
-        {:buflen, sub(sigma, b)}
-
-      {:bufget, b, i} ->
-        {:bufget, sub(sigma, b), sub(sigma, i)}
-
-      {:bufset, b, i, v} ->
-        {:bufset, sub(sigma, b), sub(sigma, i), sub(sigma, v)}
-
-      {:bufswap, b, i, v} ->
-        {:bufswap, sub(sigma, b), sub(sigma, i), sub(sigma, v)}
-
-      {:matom, e, p, bs} ->
-        {:matom, sub(sigma, e), sub(lifts(sigma), p),
-         Enum.map(bs, fn {n, b} -> {n, sub(sigma, b)} end)}
-
-      {:mdata, e, p, bs} ->
-        {:mdata, sub(sigma, e), sub(lifts(sigma), p),
-         Enum.map(bs, fn {n, ar, b} -> {n, ar, sub(lifts_n(sigma, ar), b)} end)}
-
-      {tag, e, p, bs} when tag in [:mwbool, :mopt] ->
-        {tag, sub(sigma, e), sub(lifts(sigma), p),
-         Enum.map(bs, fn {n, ar, b} -> {n, ar, sub(lifts_n(sigma, ar), b)} end)}
-
-      {:mnat, e, p, z, s} ->
-        {:mnat, sub(sigma, e), sub(lifts(sigma), p), sub(sigma, z), sub(lifts(sigma), s)}
-
-      {:memp, e, p} ->
-        {:memp, sub(sigma, e), sub(lifts(sigma), p)}
-
-      {:munit, e, p, u} ->
-        {:munit, sub(sigma, e), sub(lifts(sigma), p), sub(sigma, u)}
-
-      {:idt, a, x, y} ->
-        {:idt, sub(sigma, a), sub(sigma, x), sub(sigma, y)}
-
-      :ivl ->
-        :ivl
-
-      :i0 ->
-        :i0
-
-      :i1 ->
-        :i1
-
-      {:pathp, x, a, a0, a1} ->
-        {:pathp, x, sub(lifts(sigma), a), sub(sigma, a0), sub(sigma, a1)}
-
-      {:plam, x, t} ->
-        {:plam, x, sub(lifts(sigma), t)}
-
-      {:papp, p, r} ->
-        {:papp, sub(sigma, p), sub(sigma, r)}
-
-      {:coe, r, s, i, a, e} ->
-        {:coe, sub(sigma, r), sub(sigma, s), i, sub(lifts(sigma), a), sub(sigma, e)}
-
-      {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c} ->
-        ls = lifts(sigma)
-
-        {:hcom, sub(sigma, r), sub(sigma, s), j, sub(ls, a), sub(sigma, x), k0, sub(ls, u0), k1,
-         sub(ls, u1), jc, sub(ls, c)}
-
-      {:trunc, a} ->
-        {:trunc, sub(sigma, a)}
-
-      {:tinc, a} ->
-        {:tinc, sub(sigma, a)}
-
-      {:tsquash, x, y, r} ->
-        {:tsquash, sub(sigma, x), sub(sigma, y), sub(sigma, r)}
-
-      {:trec, a, b, h, f, e} ->
-        {:trec, sub(sigma, a), sub(sigma, b), sub(sigma, h), sub(sigma, f), sub(sigma, e)}
-
-      {:quot, a, r} ->
-        {:quot, sub(sigma, a), sub(sigma, r)}
-
-      {:qcls, a} ->
-        {:qcls, sub(sigma, a)}
-
-      {:qeq, a, b, rel, r} ->
-        {:qeq, sub(sigma, a), sub(sigma, b), sub(sigma, rel), sub(sigma, r)}
-
-      {:qsquash, p, q, r} ->
-        {:qsquash, sub(sigma, p), sub(sigma, q), sub(sigma, r)}
-
-      {:qind, a, r, b, h, f, resp, e} ->
-        {:qind, sub(sigma, a), sub(sigma, r), sub(sigma, b), sub(sigma, h), sub(sigma, f),
-         sub(sigma, resp), sub(sigma, e)}
-
-      {:pdiscr, b, p} ->
-        {:pdiscr, sub(sigma, b), sub(sigma, p)}
-
-      :rfl ->
-        :rfl
-
-      {:rwt, e, p, u} ->
-        {:rwt, sub(sigma, e), sub(lifts(sigma), p), sub(sigma, u)}
-
-      {:def, n} ->
-        {:def, n}
-
-      {:ann, e, a} ->
-        {:ann, sub(sigma, e), sub(sigma, a)}
-
-      {:prod, a, b} ->
-        {:prod, sub(sigma, a), sub(sigma, b)}
-
-      {:pair, a, b} ->
-        {:pair, sub(sigma, a), sub(sigma, b)}
-
-      {:letp, e, t} ->
-        {:letp, sub(sigma, e), sub(lifts(lifts(sigma)), t)}
-
-      {:nu, f} ->
-        {:nu, sub(lifts(sigma), f)}
-
-      {:bisim, s, t} ->
-        {:bisim, sub(sigma, s), sub(sigma, t)}
-
-      {:unf, s, f} ->
-        {:unf, sub(sigma, s), sub(sigma, f)}
-
-      {:ucons, s} ->
-        {:ucons, sub(sigma, s)}
-
-      :i64 ->
-        :i64
-
-      :f32ty ->
-        :f32ty
-
-      {:tensor, d, s} ->
-        {:tensor, sub(sigma, d), sub(sigma, s)}
-
-      {:addi, x, y} ->
-        {:addi, sub(sigma, x), sub(sigma, y)}
-
-      {:muli, x, y} ->
-        {:muli, sub(sigma, x), sub(sigma, y)}
-
-      {:addt, t, u} ->
-        {:addt, sub(sigma, t), sub(sigma, u)}
-
-      {:toi64, t} ->
-        {:toi64, sub(sigma, t)}
-
-      {:packi, x, y} ->
-        {:packi, sub(sigma, x), sub(sigma, y)}
-
-      {:word, op, args} ->
-        {:word, op, Enum.map(args, &sub(sigma, &1))}
-
-      {:f32, op, args} ->
-        {:f32, op, Enum.map(args, &sub(sigma, &1))}
-    end
-  end
-
   def inst_sigma(u) do
     fn
       0 -> u
@@ -719,7 +522,7 @@ defmodule Muro.Subst do
     end
   end
 
-  def inst(t, u), do: sub(inst_sigma(u), t)
+  def inst(t, u), do: walk({:inst, u}, 0, t)
 
   def cons_sigma(e, tau) do
     fn
@@ -729,7 +532,7 @@ defmodule Muro.Subst do
   end
 
   # Open two binders at once (Agda: inst₂): the inner one (0) gets b.
-  def inst2(t, a, b), do: inst(inst(t, wk(b)), a)
+  def inst2(t, a, b), do: walk({:inst2, a, b}, 0, t)
 
   # Open n binders at once (Agda: appsFrom b args, β-reduced): the inner
   # binder (0) gets the last argument. The arguments live outside all n
@@ -737,17 +540,13 @@ defmodule Muro.Subst do
   # time with inst would need each argument weakened by the binders still
   # open over it, as inst2 does; without that, every field after the first
   # lands one variable too low.
-  def inst_n(t, args) do
-    n = length(args)
-    rev = Enum.reverse(args)
+  def inst_n(t, []), do: t
+  def inst_n(t, [a]), do: walk({:inst, a}, 0, t)
+  def inst_n(t, [a, b]), do: walk({:inst2, a, b}, 0, t)
 
-    sub(
-      fn
-        i when i < n -> Enum.at(rev, i)
-        i -> {:var, i - n}
-      end,
-      t
-    )
+  def inst_n(t, args) do
+    tup = args |> Enum.reverse() |> List.to_tuple()
+    walk({:inst_n, tuple_size(tup), tup}, 0, t)
   end
 
   def apps_from(f, args), do: Enum.reduce(args, f, fn a, acc -> {:app, acc, a} end)
@@ -789,7 +588,7 @@ defmodule Muro.Subst do
   """
   def always(a, p, s) do
     body =
-      {:prod, {:app, wk(wk(p)), head({:var, 0})}, {:app, {:var, 1}, tail({:var, 0})}}
+      {:prod, {:app, wk_n(p, 2), head({:var, 0})}, {:app, {:var, 1}, tail({:var, 0})}}
 
     fam = {:lam, :affine, wk(stream(a)), "s", body}
     {:app, {:nu, fam}, s}
@@ -802,8 +601,8 @@ defmodule Muro.Subst do
     st = stream(a)
 
     inner =
-      {:lam, :affine, wk(wk(st)), "t",
-       {:prod, {:idt, wk(wk(wk(a))), head({:var, 1}), head({:var, 0})},
+      {:lam, :affine, wk_n(st, 2), "t",
+       {:prod, {:idt, wk_n(a, 3), head({:var, 1}), head({:var, 0})},
         {:app, {:app, {:var, 2}, tail({:var, 1})}, tail({:var, 0})}}}
 
     fam = {:lam, :affine, wk(st), "s", inner}

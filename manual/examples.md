@@ -935,6 +935,12 @@ Imports `std:list.muro` and `std:path.muro`. Factors two concrete first-order `r
 
 See [Library](library.md#pathmuro) and [Proofs](proofs.md).
 
+## quotient_algebra.muro
+
+Imports `std:path.muro`. Demonstrates both surface `quotient` presentations: Form A (`quotient Mod2 := Nat / SameParity`) with `Mod2-cls`, `Mod2-eq`, `Mod2-rec` (`mod2Bit-beta` by `refl`), `Mod2-map` (`mod2Step-beta` by `refl`), and `Mod2-indPath` (`mod2Step-invol`); and Form B algebraic presentations (`quotient BagH (B : Type) : Type where ...` with `nilB`, `consB`, `swapB` and `quotient CMon : Type where ...` with `zeroM`, `ofNat`, binary recursive `addM`, `addM-zeroL`, `addM-comm`, and `addM-assoc`), eliminating directly into `Nat` via `BagH-rec` and `CMon-rec` (`bagSize-beta` and `evalCMon-beta` by `refl`), deriving `addM-zeroR` purely algebraically via `CMon-elimPath`, and passing an erased `CMon` reordering witness into the first-order `run` function `batchSum` (`batchSum-sample` by `refl`), emitting cleanly with zero raw-carrier or proof residue.
+
+See [Grammar](grammar.md#surface-quotients) and [Library](library.md#pathmuro).
+
 ## real_hybrid.muro
 
 Imports `std:real-comp.muro` and `std:real-class.muro`. `twoReal` is `2`, `rootTwo` is `sqrt twoReal` with an erased constructive `Nonneg` witness, `rootTwoPlusOne` is `add rootTwo oneR`, `bracketRootTwo` calls `compare` at precision `1/32` to bracket `rootTwo` in `(5/4, 3/2)` as `(lt, gt)`, and `verifiedSumSample` consumes an erased constructive `QReal` path equation `{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` across the wall and evaluates `approxAt (add x y) k`. Constructive `evidence` checks `rootTwo-at-2` (`45/32`), `bracketRootTwo-eq`, and `two-plus-one-qreal` with zero axioms. Classical `evidence` proves `twoPlusOne-agree`, `double-oneR-agree` (using `embed_ofDyadic_one`), `qreal-neg-rootTwo-agree` (lifting negation agreement to `QReal` via `embedQReal`), and `classical-irrational-power`. Emit writes only the computable `run` definitions and omits `CReal`, `LEM`, `embed`, and `QReal`.
@@ -1186,6 +1192,15 @@ python3 scripts/hopper_fidelity.py --sweep --phase2-diagnostics --eval-policy --
 
 ```
 mix muro.check examples/lower-rust-verified/rust-core.muro
+```
+
+### clifford.muro and clifford_wgsl.muro
+
+Formally proved `Cl(3,0)` Clifford algebra examples importing `std:clifford.muro` (see [Library](library.md#cliffordmuro)). `examples/clifford.muro` demonstrates the quotient-tower pattern (`certifiedCl3Mul` taking an erased `Cl3` agreement proof across the wall and executing `mvMul` at runtime), specializes the universal property, equivalence `Cl3 <-> MVQ`, transported reversion and grade-involution laws, anticommutation, and vector-norm theorems, and emits cleanly across CPU and proof backends. `examples/clifford_wgsl.muro` pairs `std:clifford.muro` with `std:gpu.muro` to emit 8 WGSL compute kernels (`bladeXorTable`, `bladeNegTable`, `cl3MulF32`, `cl3GradeInvF32`, `cl3RevF32`, `cl3AddF32`, `cl3ScaleF32`, `cl3MulU32`), together with formal `refl` proofs (`bladeXorMask-agrees`, `bladeNegMask-agrees`, `cl3MulU32-basis-agrees`) tying the GPU bitmask and 8-lane blade product to `std:clifford.muro` on all 64 basis pairs.
+
+```
+mix muro.check examples/clifford.muro examples/clifford_wgsl.muro
+mix muro.emit examples/clifford_wgsl.muro --backend wgsl --out out
 ```
 
 ### verilog_alu.muro

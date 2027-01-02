@@ -81,7 +81,8 @@ defmodule Muro.Emit.Go do
   # `<file> has no session to emit`.
   defp has_run?(book) do
     Enum.any?(book, fn item ->
-      Map.get(item, :mode) == :run or Map.get(item, :kind) in [:repr, :data]
+      Map.get(item, :mode) == :run or Map.get(item, :kind) == :repr or
+        Muro.Emit.QuotientRaw.user_data?(item)
     end)
   end
 
@@ -131,7 +132,7 @@ defmodule Muro.Emit.Go do
   defp build(book, path, plan, package, gfold2_plans) do
     package = package || package_of(Path.basename(path, ".muro"))
     marked = Enum.any?(book, &Muro.Fail.marked?/1)
-    decls = Muro.Session.payload_decls(book)
+    decls = book |> Muro.Emit.QuotientRaw.prune(funs: []) |> Muro.Session.payload_decls()
     reprs = for %{kind: :repr, name: name} <- book, do: name
 
     ctx = %{

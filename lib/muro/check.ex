@@ -1354,7 +1354,7 @@ defmodule Muro.Check do
   end
 
   defp whnf_app(k, book, q, body, a, unfold) do
-    if k > 1 and Grade.kernel_qty(q) == :reuse and reused?(body) do
+    if k > 1 and Grade.kernel_qty(q) == :reuse and not whnf_inert?(a) and reused?(body) do
       with {:ok, a1} <- whnf(k - 1, book, a, unfold) do
         whnf(k, book, Subst.inst(body, a1), unfold)
       end
@@ -1362,6 +1362,52 @@ defmodule Muro.Check do
       whnf(k, book, Subst.inst(body, a), unfold)
     end
   end
+
+  # Terms for which `whnf(k - 1, book, a, unfold)` (for any `k > 1`) returns
+  # `{:ok, a}` immediately without spending fuel or inspecting `book`.
+  defp whnf_inert?({:var, _}), do: true
+  defp whnf_inert?(:ze), do: true
+  defp whnf_inert?({:nat, _}), do: true
+  defp whnf_inert?({:su, _}), do: true
+  defp whnf_inert?(:nat), do: true
+  defp whnf_inert?(:typ), do: true
+  defp whnf_inert?(:unit), do: true
+  defp whnf_inert?(:one), do: true
+  defp whnf_inert?(:empty), do: true
+  defp whnf_inert?(:atom), do: true
+  defp whnf_inert?({:atom, _}), do: true
+  defp whnf_inert?(:string), do: true
+  defp whnf_inert?({:slit, _}), do: true
+  defp whnf_inert?(:bytes), do: true
+  defp whnf_inert?(:slice), do: true
+  defp whnf_inert?({:blit, _}), do: true
+  defp whnf_inert?(:ivl), do: true
+  defp whnf_inert?(:i0), do: true
+  defp whnf_inert?(:i1), do: true
+  defp whnf_inert?(:rfl), do: true
+  defp whnf_inert?(:i64), do: true
+  defp whnf_inert?(:f32ty), do: true
+  defp whnf_inert?({:lam, _, _, _, _}), do: true
+  defp whnf_inert?({:pi, _, _, _, _}), do: true
+  defp whnf_inert?({:plam, _, _}), do: true
+  defp whnf_inert?({:pathp, _, _, _, _}), do: true
+  defp whnf_inert?({:prod, _, _}), do: true
+  defp whnf_inert?({:pair, _, _}), do: true
+  defp whnf_inert?({:nu, _}), do: true
+  defp whnf_inert?({:unf, _, _}), do: true
+  defp whnf_inert?({:idt, _, _, _}), do: true
+  defp whnf_inert?({:bisim, _, _}), do: true
+  defp whnf_inert?({:trunc, _}), do: true
+  defp whnf_inert?({:tinc, _}), do: true
+  defp whnf_inert?({:quot, _, _}), do: true
+  defp whnf_inert?({:qcls, _}), do: true
+  defp whnf_inert?({:f32, _, _}), do: true
+  defp whnf_inert?({:word, op, _}) when op in [:some, :none, true, false], do: true
+  defp whnf_inert?({:word, {:lit, _, _}, []}), do: true
+  defp whnf_inert?({:word, {:ty, _}, []}), do: true
+  defp whnf_inert?({:word, {:optk, _}, []}), do: true
+  defp whnf_inert?({:word, :bool, []}), do: true
+  defp whnf_inert?(_), do: false
 
   # Two mentions on one path. A match motive is not reduced, so it is
   # not a mention. Arms are alternatives: the count is the max, not the sum.
@@ -1382,22 +1428,28 @@ defmodule Muro.Check do
 
   defp var_uses(x, {:matom, e, _p, bs}, n) do
     n = var_uses(x, e, n)
-    cap(n, arm_count(bs, fn {_, b} -> var_uses(x, b, 0) end))
+    if n >= 2, do: 2, else: cap(n, arm_uses_atom(x, bs, n, 0))
   end
 
   defp var_uses(x, {:mdata, e, _p, bs}, n) do
     n = var_uses(x, e, n)
-    cap(n, arm_count(bs, fn {_, ar, b} -> var_uses(x + ar, b, 0) end))
+    if n >= 2, do: 2, else: cap(n, arm_uses_data(x, bs, n, 0))
   end
 
   defp var_uses(x, {tag, e, _p, bs}, n) when tag in [:mwbool, :mopt] do
     n = var_uses(x, e, n)
-    cap(n, arm_count(bs, fn {_, ar, b} -> var_uses(x + ar, b, 0) end))
+    if n >= 2, do: 2, else: cap(n, arm_uses_data(x, bs, n, 0))
   end
 
   defp var_uses(x, {:mnat, e, _p, z, s}, n) do
     n = var_uses(x, e, n)
-    cap(n, max(var_uses(x, z, 0), var_uses(x + 1, s, 0)))
+
+    if n >= 2 do
+      2
+    else
+      mz = var_uses(x, z, 0)
+      if n + mz >= 2, do: 2, else: cap(n, max(mz, var_uses(x + 1, s, 0)))
+    end
   end
 
   # The motive is the branch's type. It is not a computational use.
@@ -1464,11 +1516,15 @@ defmodule Muro.Check do
   defp var_uses(x, {:toi64, t}, n), do: var_uses(x, t, n)
   defp var_uses(x, {:packi, a, b}, n), do: var_uses(x, b, var_uses(x, a, n))
 
-  defp var_uses(x, {:word, _, args}, n),
-    do: Enum.reduce(args, n, fn a, n -> var_uses(x, a, n) end)
+  defp var_uses(_x, {:word, _, []}, n), do: n
+  defp var_uses(x, {:word, _, [a]}, n), do: var_uses(x, a, n)
+  defp var_uses(x, {:word, _, [a, b]}, n), do: var_uses(x, b, var_uses(x, a, n))
+  defp var_uses(x, {:word, _, args}, n), do: var_uses_list(x, args, n)
 
-  defp var_uses(x, {:f32, _, args}, n),
-    do: Enum.reduce(args, n, fn a, n -> var_uses(x, a, n) end)
+  defp var_uses(_x, {:f32, _, []}, n), do: n
+  defp var_uses(x, {:f32, _, [a]}, n), do: var_uses(x, a, n)
+  defp var_uses(x, {:f32, _, [a, b]}, n), do: var_uses(x, b, var_uses(x, a, n))
+  defp var_uses(x, {:f32, _, args}, n), do: var_uses_list(x, args, n)
 
   defp var_uses(x, {:scat, a, b}, n), do: var_uses(x, b, var_uses(x, a, n))
   defp var_uses(x, {:slen, a}, n), do: var_uses(x, a, n)
@@ -1506,12 +1562,24 @@ defmodule Muro.Check do
   defp cap(n, m) when n >= 2 or m >= 2 or n + m >= 2, do: 2
   defp cap(n, m), do: n + m
 
+  defp var_uses_list(_x, _args, n) when n >= 2, do: 2
+  defp var_uses_list(_x, [], n), do: n
+  defp var_uses_list(x, [a | rest], n), do: var_uses_list(x, rest, var_uses(x, a, n))
+
   # The most one arm mentions. Arms are alternatives, so the sum would
-  # count two paths as one.
-  defp arm_count(bs, f) do
-    Enum.reduce(bs, 0, fn b, m ->
-      if m >= 2, do: 2, else: max(m, f.(b))
-    end)
+  # count two paths as one. Stop early once `base + best >= 2`.
+  defp arm_uses_atom(_x, [], _base, best), do: best
+
+  defp arm_uses_atom(x, [{_, b} | rest], base, best) do
+    m = max(best, var_uses(x, b, 0))
+    if base + m >= 2, do: 2, else: arm_uses_atom(x, rest, base, m)
+  end
+
+  defp arm_uses_data(_x, [], _base, best), do: best
+
+  defp arm_uses_data(x, [{_, ar, b} | rest], base, best) do
+    m = max(best, var_uses(x + ar, b, 0))
+    if base + m >= 2, do: 2, else: arm_uses_data(x, rest, base, m)
   end
 
   defp whnf_word_arm(k, book, bs, name, args, stuck, unfold) do
@@ -8224,6 +8292,13 @@ defmodule Muro.Check do
     end
   end
 
+  defp singleton_member?(book, block, d) do
+    case block_members(book, block) do
+      [member] -> member == d
+      _ -> false
+    end
+  end
+
   # The body is checked under the first assignment that works for the
   # whole block. A single definition keeps its later candidates, and the
   # first failure is the one reported. A block of two or more with no such
@@ -8231,7 +8306,7 @@ defmodule Muro.Check do
   # attempt. The assignment only affects the descent check, so a type
   # error is the same for every one (Agda: checkBody). Spec descends on
   # the same positions as run and evidence.
-  defp check_body(k, book, %{name: name, mode: mode, type: ty, body: body}) do
+  defp check_body(k, book, %{name: name, mode: mode, type: ty, body: body} = d) do
     _ = Process.delete(@err_term_key)
     block = if(rec_mode?(mode), do: component(book, name), else: MapSet.new([name]))
     order = book_order(book, block)
@@ -8241,8 +8316,13 @@ defmodule Muro.Check do
         do: shared_positions(book, block),
         else: Enum.map(arg_positions(ty, 0), &%{name => &1})
 
+    # For a unique non-mutual definition, `choose_positions/5` checks `d`
+    # with the exact same `check_at_rec/7` calls that the `at`/`retry_body`
+    # loop below makes, discarding the result only to re-run it. Skip that
+    # duplicate pass while keeping shared-assignment selection for mutual
+    # blocks and duplicate names.
     positions =
-      if rec_mode?(mode) do
+      if rec_mode?(mode) and (mutual_block?(block) or not singleton_member?(book, block, d)) do
         choose_positions(k, book, block, order, shared)
       else
         shared
@@ -8473,7 +8553,7 @@ defmodule Muro.Check do
     db_opts = if Keyword.get(opts, :params) == :open, do: [params: :open], else: []
     doc_items = Muro.Doc.failures_at(named_book)
 
-    case Ast.book_to_db(named_book, db_opts) do
+    case Ast.book_to_db(named_book, [{:hidden, :collect} | db_opts]) do
       {:error, message} ->
         if doc_items == [] do
           {:error, message}
@@ -8482,7 +8562,7 @@ defmodule Muro.Check do
           {:failures, order_failures(errors, doc_items)}
         end
 
-      {:ok, book} ->
+      {:ok, book, hidden_errors} ->
         indexed = Enum.with_index(book)
 
         {late, defs} =
@@ -8501,11 +8581,15 @@ defmodule Muro.Check do
         # task exits. The table is unnamed (`named_table` is not set), so
         # two `check_sig` calls in the same VM do not clash.
         def_slots =
-          with_fold_memo(book, fn memo -> check_def_slots(book, defs, fuel, comps, memo) end)
+          with_fold_memo(book, fn memo ->
+            check_def_slots(book, defs, fuel, comps, memo, hidden_errors)
+          end)
 
         meetings = recorded_meetings(defs, def_slots)
-        temp_slots = temporal_slots(book, temps, meetings)
-        {fam_slots, verdicts} = family_slots(book, fams, temps, meetings, judge?(opts))
+        temp_slots = temporal_slots(book, temps, meetings, hidden_errors)
+
+        {fam_slots, verdicts} =
+          family_slots(book, fams, temps, meetings, judge?(opts), hidden_errors)
 
         slots =
           (def_slots ++ temp_slots ++ fam_slots)
@@ -8653,9 +8737,9 @@ defmodule Muro.Check do
   # that many times, so a book of independent definitions checked in
   # quadratic time. A group checks in book order, on one copy of the book,
   # and the results are joined in that same order.
-  defp check_def_slots(_book, [], _fuel, _comps, _memo), do: []
+  defp check_def_slots(_book, [], _fuel, _comps, _memo, _hidden_errors), do: []
 
-  defp check_def_slots(book, defs, fuel, comps, memo) do
+  defp check_def_slots(book, defs, fuel, comps, memo, hidden_errors) do
     chunks = def_chunks(defs)
 
     chunks
@@ -8665,7 +8749,15 @@ defmodule Muro.Check do
         Process.put(@memo_key, {:for, book, memo})
 
         for {d, i} <- chunk do
-          {i, check_def(book, d, fuel)}
+          case Map.fetch(hidden_errors, i) do
+            {:ok, msg} ->
+              {i,
+               {:error,
+                "#{Print.loc_prefix(Map.get(d, :loc))}#{Muro.Ast.Visibility.decl_label(d)}#{msg}"}}
+
+            :error ->
+              {i, check_def(book, d, fuel)}
+          end
         end
       end,
       ordered: true,
@@ -8702,13 +8794,14 @@ defmodule Muro.Check do
     |> Map.new()
   end
 
-  defp temporal_slots(_book, [], _meetings), do: []
+  defp temporal_slots(_book, [], _meetings, _hidden_errors), do: []
 
-  defp temporal_slots(book, temps, meetings) do
+  defp temporal_slots(book, temps, meetings, hidden_errors) do
     over_meet = Enum.reject(temps, fn {%{meeting: meeting}, _i} -> find_family(book, meeting) end)
 
     prepared =
       over_meet
+      |> Enum.reject(fn {_d, i} -> Map.has_key?(hidden_errors, i) end)
       |> Enum.map(fn {%{meeting: meeting}, _i} -> meeting end)
       |> Enum.uniq()
       |> Map.new(fn name ->
@@ -8718,15 +8811,21 @@ defmodule Muro.Check do
     meet_slots =
       Enum.map(over_meet, fn {d, i} ->
         outcome =
-          case relies_status(book, d) do
-            :ok ->
-              temporal_report(
-                d,
-                Muro.Temporal.judge_prepared(book, d, Map.fetch!(prepared, d.meeting))
-              )
-
-            {:error, msg} ->
+          case Map.fetch(hidden_errors, i) do
+            {:ok, msg} ->
               temporal_report(d, {:error, msg})
+
+            :error ->
+              case relies_status(book, d) do
+                :ok ->
+                  temporal_report(
+                    d,
+                    Muro.Temporal.judge_prepared(book, d, Map.fetch!(prepared, d.meeting))
+                  )
+
+                {:error, msg} ->
+                  temporal_report(d, {:error, msg})
+              end
           end
 
         {i, outcome}
@@ -8738,20 +8837,21 @@ defmodule Muro.Check do
   # One search for every well-formed formula on this family. The
   # formulas are walked first. An ill-formed formula does not build
   # the graph. `eventually` and `leads_to` read the same search.
-  defp family_prep(book, family, :ok, decls) do
+  defp family_prep(book, family, :ok, decls, hidden_errors) do
     if Muro.Family.Graph.search_mode() == :cone do
       Muro.Family.Graph.cone_prep(book, family)
     else
-      full_prep(book, family, decls)
+      full_prep(book, family, decls, hidden_errors)
     end
   end
 
-  defp family_prep(_book, _family, _status, _decls), do: :skip
+  defp family_prep(_book, _family, _status, _decls, _hidden_errors), do: :skip
 
-  defp full_prep(book, family, decls) do
+  defp full_prep(book, family, decls, hidden_errors) do
     formulas =
-      for {%{meeting: name, formula: formula} = d, _i} <- decls,
+      for {%{meeting: name, formula: formula} = d, i} <- decls,
           name == family.name,
+          not Map.has_key?(hidden_errors, i),
           relies_status(book, d) == :ok,
           do: formula
 
@@ -8768,7 +8868,7 @@ defmodule Muro.Check do
   # a book holds one family graph at a time. `judge?` false is
   # `muro emit --backend family-json --no-judge`: a formula is walked
   # and not decided, and the obligation is not searched.
-  defp family_slots(book, fams, temps, meetings, judge?) do
+  defp family_slots(book, fams, temps, meetings, judge?, hidden_errors) do
     by_family =
       temps
       |> Enum.flat_map(fn {%{meeting: name}, _i} = slot ->
@@ -8781,7 +8881,11 @@ defmodule Muro.Check do
 
     {slots, verdicts, _done} =
       Enum.reduce(fams, {[], %{}, MapSet.new()}, fn {d, i}, {slots, verdicts, done} ->
-        status = Muro.Family.check(book, d, recorded_status(meetings, d.meeting))
+        status =
+          case Map.fetch(hidden_errors, i) do
+            {:ok, msg} -> {:error, msg}
+            :error -> Muro.Family.check(book, d, recorded_status(meetings, d.meeting))
+          end
 
         # A second declaration of one name reads the formulas once.
         decls =
@@ -8789,8 +8893,8 @@ defmodule Muro.Check do
             do: [],
             else: Map.get(by_family, d.name, [])
 
-        prep = if judge?, do: family_prep(book, d, status, decls), else: :unjudged
-        {formula_slots, found} = formula_slots(book, d, status, prep, decls)
+        prep = if judge?, do: family_prep(book, d, status, decls, hidden_errors), else: :unjudged
+        {formula_slots, found} = formula_slots(book, d, status, prep, decls, hidden_errors)
         result = if status == :ok, do: Muro.Family.discharge(book, d, prep), else: status
         slot = {i, family_report(d, result)}
         if match?({:cone, _}, prep), do: Muro.Family.Graph.cone_release(prep)
@@ -8803,12 +8907,18 @@ defmodule Muro.Check do
     {Enum.reverse(slots), verdicts}
   end
 
-  defp formula_slots(book, family, status, prep, decls) do
+  defp formula_slots(book, family, status, prep, decls, hidden_errors) do
     Enum.map_reduce(decls, %{}, fn {d, i}, found ->
       verdict =
-        case relies_status(book, d) do
-          :ok -> judge(book, family, d.formula, status, prep)
-          {:error, msg} -> {:error, msg}
+        case Map.fetch(hidden_errors, i) do
+          {:ok, msg} ->
+            {:error, msg}
+
+          :error ->
+            case relies_status(book, d) do
+              :ok -> judge(book, family, d.formula, status, prep)
+              {:error, msg} -> {:error, msg}
+            end
         end
 
       found =

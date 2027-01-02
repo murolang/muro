@@ -13,7 +13,7 @@ defmodule Muro.Std do
   is resolved with `relative/2`, so it stays inside the library.
   """
 
-  @books ~w(bool.muro classical.muro ct.muro gpu.muro kernel.muro le.muro list.muro maybe.muro ord.muro path.muro pq.muro real-class.muro real-comp.muro suc_bin.muro word.muro)
+  @books ~w(bool.muro classical.muro clifford.muro ct.muro gpu.muro kernel.muro le.muro list.muro maybe.muro ord.muro path.muro pq.muro real-class.muro real-comp.muro suc_bin.muro word.muro)
 
   for name <- @books do
     @external_resource Path.join([__DIR__, "std", name])
@@ -39,6 +39,59 @@ defmodule Muro.Std do
       {:ok, bytes} -> {:ok, bytes}
       :error -> :error
     end
+  end
+
+  @doc """
+  The parsed embedded library book `name`.
+
+  Each embedded library book is parsed once in this VM, on its first load,
+  and cached in `:persistent_term` (as `Muro.Prelude.book/0` does).
+  """
+  def book(name) when is_binary(name) do
+    case Map.fetch(@sources, name) do
+      :error ->
+        :error
+
+      {:ok, bytes} ->
+        key = {__MODULE__, :book, name}
+
+        case :persistent_term.get(key, :none) do
+          :none -> parse_book(name, bytes, key)
+          parsed -> {:ok, parsed}
+        end
+    end
+  end
+
+  @doc false
+  def forget_books do
+    for name <- @books do
+      :persistent_term.erase({__MODULE__, :book, name})
+    end
+
+    :ok
+  end
+
+  defp parse_book(name, bytes, key) do
+    :global.trans(
+      {{__MODULE__, name}, self()},
+      fn ->
+        case :persistent_term.get(key, :none) do
+          :none ->
+            case Muro.Parser.parse(bytes) do
+              {:ok, parsed} ->
+                :persistent_term.put(key, parsed)
+                {:ok, parsed}
+
+              {:error, msg} ->
+                {:error, msg}
+            end
+
+          parsed ->
+            {:ok, parsed}
+        end
+      end,
+      [node()]
+    )
   end
 
   @doc """

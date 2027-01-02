@@ -149,6 +149,8 @@ defmodule Muro.Emit.Zig do
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
+
         with :ok <- Emit.refuse_may_fail(book),
              :ok <- Rep.check(funs, book) do
           compile(book, Muro.IR.Share.funs(funs, Muro.IR.Share.opts(opts)), stem)
@@ -191,6 +193,7 @@ defmodule Muro.Emit.Zig do
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
 
         with :ok <- Emit.refuse_may_fail(book),

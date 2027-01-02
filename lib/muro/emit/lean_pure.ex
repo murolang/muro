@@ -30,11 +30,11 @@ defmodule Muro.Emit.Lean.Pure do
   # `{:ok, image}`, `:skip` when the book has no run and no data, or
   # `{:error, message}`.
   def compile(book, used) when is_list(book) do
-    data_defs = Enum.filter(book, &(Map.get(&1, :kind) == :data))
+    has_user_data = Enum.any?(book, &Muro.Emit.QuotientRaw.user_data?/1)
     has_run = Enum.any?(book, &(Map.get(&1, :mode) == :run))
 
     cond do
-      not has_run and data_defs == [] ->
+      not has_run and not has_user_data ->
         :skip
 
       true ->
@@ -47,6 +47,8 @@ defmodule Muro.Emit.Lean.Pure do
 
         case funs do
           {:ok, funs} ->
+            book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
+            data_defs = Enum.filter(book, &(Map.get(&1, :kind) == :data))
             funs = Enum.map(funs, &IR.normalize_fun/1)
             build(book, data_defs, funs, used)
 

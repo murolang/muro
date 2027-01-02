@@ -167,6 +167,8 @@ defmodule Muro.Emit.Cobol do
         {:error, reason}
 
       {:ok, funs} ->
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
+
         try do
           schema = schema_of(book)
           Enum.each(funs, &validate_fun!(&1, schema))

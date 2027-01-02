@@ -156,7 +156,7 @@ defmodule Muro.Emit.Lean do
     marked = Enum.any?(book, &Muro.Fail.marked?/1)
 
     ctx = %{
-      decls: Muro.Session.payload_decls(book),
+      decls: book |> Muro.Emit.QuotientRaw.prune(funs: []) |> Muro.Session.payload_decls(),
       reprs: for(%{kind: :repr, name: name} <- book, do: name),
       match: Match.empty(),
       marked: marked,
