@@ -133,7 +133,8 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp assemble(name, params, comb, args, ctx, opts) do
     with {:ok, spec} <- parse_spec(comb, args, ctx),
          {:ok, host} <- parse_host_params(params, spec, ctx),
-         {:ok, wgsl, host_structs, arena_words} <- emit_shader(name, spec, host, ctx, opts) do
+         {:ok, wgsl, host_structs, arena_words, wgsl_vm, vm_arena_words, vm_bc} <-
+           emit_shader(name, spec, host, ctx, opts) do
       {:ok,
        Map.merge(host, %{
          status: :ok,
@@ -141,10 +142,13 @@ defmodule Muro.Emit.Wgsl.Structured do
          reason: nil,
          wgsl: wgsl,
          wgsl_add: nil,
+         wgsl_vm: wgsl_vm,
          spec: spec,
          structured: true,
          host_structs: host_structs,
-         arena_words: arena_words
+         arena_words: arena_words,
+         vm_arena_words: vm_arena_words,
+         vm_bc: vm_bc
        })}
     end
   end
@@ -726,6 +730,7 @@ defmodule Muro.Emit.Wgsl.Structured do
 
       host_structs = collect_host_structs([spec.elem | Enum.map(host.inputs, &elem(&1, 1))])
       force_vm? = Keyword.get(opts, :force_vm, false)
+      direct_wgsl = preamble <> "\n\n" <> main_fn
 
       if force_vm? or estimate_inlined_lines(main_exec_lines, st) > @vm_inline_threshold do
         case Muro.Emit.Wgsl.StructuredVm.emit_shader(
@@ -739,17 +744,20 @@ defmodule Muro.Emit.Wgsl.Structured do
                unique_inputs,
                buf_map
              ) do
-          {:ok, vm_wgsl, vm_arena_words} ->
-            {:ok, vm_wgsl, host_structs, vm_arena_words}
+          {:ok, vm_wgsl, vm_arena_words, vm_bc} when force_vm? ->
+            {:ok, vm_wgsl, host_structs, vm_arena_words, nil, vm_arena_words, vm_bc}
+
+          {:ok, vm_wgsl, vm_arena_words, vm_bc} ->
+            {:ok, direct_wgsl, host_structs, arena_words, vm_wgsl, vm_arena_words, vm_bc}
 
           {:error, _} when not force_vm? ->
-            {:ok, preamble <> "\n\n" <> main_fn, host_structs, arena_words}
+            {:ok, direct_wgsl, host_structs, arena_words, nil, 0, nil}
 
           {:error, _} = err ->
             err
         end
       else
-        {:ok, preamble <> "\n\n" <> main_fn, host_structs, arena_words}
+        {:ok, direct_wgsl, host_structs, arena_words, nil, 0, nil}
       end
     end
   end

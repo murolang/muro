@@ -13,22 +13,21 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
   # When `Muro.Emit.Wgsl.Structured` detects that a validated structured kernel
   # exceeds the direct-inlining threshold, this module compiles the exact same
   # erased Muro kernel into:
-  #   1. A static constant bytecode table (`var<private> muro_bc`) storing each
-  #      helper function once, regardless of call-site fan-in.
+  #   1. A read-only storage-buffer bytecode table (`var<storage, read> muro_bc`)
+  #      storing each helper function once, regardless of call-site fan-in, so
+  #      neither Mesa NIR nor LLVM compiles a giant per-thread private array.
   #   2. A bounded set of automatically promoted sp-free native WGSL leaf
   #      functions (value ops, indexed arena accessors, and in-place arena
   #      mutators) dispatched through a single `muro_vm_leaf` call site so hot
   #      inner loops and multi-limb arithmetic run at native GPU/SIMD speed
   #      without blowing up shader compile time.
-  #   3. A compact frame-addressed VM loop over the per-thread `muro_arena`
-  #      buffer with by-reference 1-word `u32` arena pointer passing for large
-  #      (`arena_ty?`) values, zero-copy affine indexed arena projections,
-  #      in-place self-tail-loop updates, and statically verified
-  #      `MURO_ARENA_WORDS` and `MURO_MAX_CALL_DEPTH` bounds.
-  #
-  # Bindings (`params`, read-only input buffers, `out`, `muro_arena`) and the
-  # host struct word layout are unchanged, so `WgslHost` and `GpuRollout` need
-  # no ABI changes.
+  #   3. A compact, resumable frame-addressed VM loop over the per-thread
+  #      `muro_arena` buffer with by-reference 1-word `u32` arena pointer
+  #      passing for large (`arena_ty?`) values, zero-copy affine indexed arena
+  #      projections, fail-closed provenance-checked in-place updates, bounded
+  #      per-submission step budgets (`muro_vm_status`) so long rollouts split
+  #      across submissions without hitting GPU hangchecks or poll limits, and
+  #      statically verified `MURO_ARENA_WORDS` and `MURO_MAX_CALL_DEPTH` bounds.
 
   import Bitwise
 
@@ -38,6 +37,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
   @max_groups 65_535
   @u32_max 4_294_967_295
   @max_slot_enc 8_191
+  @max_jmp_target 67_108_863
   @max_leaf_subtree_lines 2_000
   @max_leaf_total_lines 6_600
   @max_leaves 24
@@ -85,12 +85,11 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
   @un_u32_not 2
   @un_u32_suc 3
   @un_u32_pred 4
-  @un_wbool_not 5
-  @un_u32_to_u64 6
-  @un_u8_to_u64 7
-  @un_u64_not 8
-  @un_f32_neg 9
-  @un_f32_rsqrt 10
+  @un_u32_to_u64 5
+  @un_u8_to_u64 6
+  @un_u64_not 7
+  @un_f32_neg 8
+  @un_f32_rsqrt 9
 
   # 32-bit / 8-bit / F32 / Nat binary subops (OP_BINOP32).
   @b32_u32_add 0
@@ -162,7 +161,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
         buf_map
       ) do
     ptr_index_fns = detect_ptr_index_fns(direct_st)
-    mut_bc_fns = detect_mut_bc_fns(direct_st)
+    mut_bc_fns = detect_mut_bc_fns(direct_st, ctx)
     leaves = select_native_leaves(main_exec_lines, direct_st, ptr_index_fns)
     leaf_by_name = Map.new(leaves, fn l -> {l.name, l} end)
 
@@ -187,21 +186,13 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       used_u64_ops: MapSet.new(),
       used_opt_u32: false,
       used_opt_u64: false,
-      used_u32_div: false,
-      used_u32_rem: false,
-      used_u8_div: false,
-      used_u8_rem: false,
-      used_shl_8: false,
-      used_shr_8: false,
-      used_shl_32: false,
-      used_shr_32: false,
       used_f32: false,
       used_u8_ops: false
     }
 
     with {:ok, root_meta, vm1} <-
            compile_root_fn(root_body_ast, root_env, root_param_words, ret_ty, vm0),
-         {:ok, words, max_depth, arena_words} <-
+         {:ok, words, max_depth, vm_state_words, arena_words} <-
            assemble_program(root_meta, out_words, vm1),
          :ok <- check_u32_bound(arena_words, name) do
       wgsl =
@@ -215,11 +206,12 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
           buf_map,
           words,
           max_depth,
+          vm_state_words,
           arena_words,
           vm1
         )
 
-      {:ok, wgsl, arena_words}
+      {:ok, wgsl, arena_words, words}
     end
   end
 
@@ -253,14 +245,25 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
   # Detection of pure affine indexed arena projections / loads
   # ---------------------------------------------------------------------
 
-  defp detect_mut_bc_fns(direct_st) do
+  defp detect_mut_bc_fns(direct_st, ctx) do
     by_muro_name = Enum.group_by(Map.values(direct_st.fns), & &1.name)
 
     for {muro_name, [meta]} <- by_muro_name,
         is_integer(meta.mut_param),
         Structured.arena_ty?(meta.ret_ty),
+        not self_rec_run?(muro_name, ctx),
         into: %{} do
       {muro_name, %{mut_param: meta.mut_param, live_mask: meta.live_mask, params: meta.params}}
+    end
+  end
+
+  defp self_rec_run?(name, ctx) do
+    case fn_sig(name, ctx) do
+      {:ok, sig} ->
+        not MapSet.member?(sig.all_param_names, name) and mentions_var?(name, sig.body)
+
+      _ ->
+        true
     end
   end
 
@@ -638,7 +641,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
         env =
           if pname == "_",
             do: env_scalars,
-            else: Map.put(env_scalars, pname, {:index_slot, slot, :u32})
+            else: put_env(env_scalars, pname, {:index_slot, slot, :u32}, :fresh)
 
         {env, scalar_inits ++ [init_line], slot + 1, body, spec.elem}
     end
@@ -671,7 +674,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
               "muro_arena[muro_fp0 + #{sl + 1}u] = params.#{fhi};"
             ]
 
-            {Map.put(eacc, name, {:slot, sl, kind}), lacc ++ ls, sl + 2}
+            {put_env(eacc, name, {:slot, sl, kind}, :fresh), lacc ++ ls, sl + 2}
           else
             f = Map.fetch!(field_by_scalar, {:scalar, name})
 
@@ -682,7 +685,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
               end
 
             ls = ["muro_arena[muro_fp0 + #{sl}u] = #{rhs};"]
-            {Map.put(eacc, name, {:slot, sl, kind}), lacc ++ ls, sl + 1}
+            {put_env(eacc, name, {:slot, sl, kind}, :fresh), lacc ++ ls, sl + 1}
           end
         end
       end)
@@ -713,7 +716,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
     if disp_name do
       ls = ["muro_arena[muro_fp0 + #{slot}u] = params.n;"]
-      {Map.put(env, disp_name, {:slot, slot, :nat}), lines ++ ls, slot + 1}
+      {put_env(env, disp_name, {:slot, slot, :nat}, :fresh), lines ++ ls, slot + 1}
     else
       {env, lines, slot}
     end
@@ -749,7 +752,8 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
           norm ++
           ["muro_arena[muro_fp0 + #{ptr_slot}u] = muro_fp0 + #{buf_slot}u;"]
 
-      {copy_lines, Map.put(env, pname, {:slot, ptr_slot, ty}), buf_slot + w}
+      {copy_lines, put_env(env, pname, {:slot, ptr_slot, ty}, {:root, ptr_slot, {0, w}}),
+       buf_slot + w}
     else
       copy_lines =
         cond do
@@ -780,7 +784,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
             ] ++ norm
         end
 
-      {copy_lines, Map.put(env, pname, {:slot, slot, ty}), slot + w}
+      {copy_lines, put_env(env, pname, {:slot, slot, ty}, :fresh), slot + w}
     end
   end
 
@@ -875,7 +879,13 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       Enum.reduce(active_params, %{}, fn {pname, idx}, acc ->
         {_pn, pty} = Enum.at(live_params, idx)
         off = Enum.at(param_offsets, idx)
-        Map.put(acc, pname, {:slot, off, pty})
+
+        prov =
+          if Structured.arena_ty?(pty),
+            do: {:root, off, {0, Structured.type_words(pty)}},
+            else: :fresh
+
+        put_env(acc, pname, {:slot, off, pty}, prov)
       end)
 
     is_self_rec = not MapSet.member?(sig.all_param_names, name) and mentions_var?(name, body)
@@ -1319,8 +1329,8 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
   defp compile_to({:word, {:lit, k, n}, []}, _env, _exp, dst, _tail, fs, vm)
        when k in [:u8, :u32, :u64, :i64] do
     case k do
-      :u8 -> {:ok, :u8, emit_const_u32(rem(n, 256), dst, fs), vm}
-      :u32 -> {:ok, :u32, emit_const_u32(rem(n, 4_294_967_296), dst, fs), vm}
+      :u8 -> {:ok, :u8, emit_const_u32(band(n, 255), dst, fs), vm}
+      :u32 -> {:ok, :u32, emit_const_u32(band(n, 0xFFFF_FFFF), dst, fs), vm}
       k64 -> {:ok, k64, emit_const_u64(n, dst, fs), %{vm | used_u64: true}}
     end
   end
@@ -1636,16 +1646,18 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
       with {:ok, s, {:pair, ta, tb} = pty, f1, v1} <- compile_to_slot(scrut, env, nil, f0, v0) do
         wa = Structured.type_words(ta)
+        wb = Structured.type_words(tb)
+        scrut_prov = expr_prov(scrut, env, v1)
 
         env2 =
           if Structured.arena_ty?(pty) do
             env
-            |> bind_arena_field(a, s, 0, ta)
-            |> bind_arena_field(b, s, wa, tb)
+            |> bind_arena_field(a, s, 0, ta, sub_prov(scrut_prov, 0, wa))
+            |> bind_arena_field(b, s, wa, tb, sub_prov(scrut_prov, wa, wa + wb))
           else
             env
-            |> maybe_bind_slot(a, s, ta)
-            |> maybe_bind_slot(b, s + wa, tb)
+            |> maybe_bind_slot(a, s, ta, :fresh)
+            |> maybe_bind_slot(b, s + wa, tb, :fresh)
           end
 
         with {:ok, rty, f2, v2} <- compile_to(body, env2, exp, d2, t2, f1, v1) do
@@ -1720,7 +1732,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
                 else
                   {ps, f3} = alloc_slot(f2, 1)
                   f3 = emit_i(f3, {:unop, ps, @un_u32_pred, ns})
-                  {Map.put(env, pred_name, {:slot, ps, :nat}), f3}
+                  {put_env(env, pred_name, {:slot, ps, :nat}, :fresh), f3}
                 end
 
               with {:ok, _sty, f4, v4} <- compile_to(sbody, env_suc, exp, d2, t2, f2, v2) do
@@ -1761,6 +1773,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
                        extract_pattern_binders(binders, live_mask, fields) do
                   field_offs = raw_field_offsets(fields)
                   is_arena? = Structured.arena_ty?(sty)
+                  scrut_prov = if is_arena?, do: expr_prov(scrut, env, v1), else: :fresh
 
                   env2 =
                     env
@@ -1771,9 +1784,18 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
                         off = Enum.at(field_offs, li)
 
                         if is_arena? do
-                          bind_arena_field(acc, bname, s, off, fty)
+                          fw = Structured.type_words(fty)
+
+                          bind_arena_field(
+                            acc,
+                            bname,
+                            s,
+                            off,
+                            fty,
+                            sub_prov(scrut_prov, off, off + fw)
+                          )
                         else
-                          Map.put(acc, bname, {:slot, s + off, fty})
+                          put_env(acc, bname, {:slot, s + off, fty}, :fresh)
                         end
                       end)
                     end)
@@ -1913,13 +1935,13 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     {:ok, ty, fs, vm}
   end
 
-  defp bind_arena_field(env, "_", _ptr_slot, _off, _fty), do: env
+  defp bind_arena_field(env, "_", _ptr_slot, _off, _fty, _prov), do: env
 
-  defp bind_arena_field(env, name, ptr_slot, off, fty) do
+  defp bind_arena_field(env, name, ptr_slot, off, fty, prov) do
     if Structured.arena_ty?(fty) do
-      Map.put(env, name, {:ptr_field_ref, ptr_slot, off, fty})
+      put_env(env, name, {:ptr_field_ref, ptr_slot, off, fty}, prov)
     else
-      Map.put(env, name, {:ptr_field_val, ptr_slot, off, fty})
+      put_env(env, name, {:ptr_field_val, ptr_slot, off, fty}, prov)
     end
   end
 
@@ -2047,10 +2069,11 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
             with {:ok, bty} <- Structured.resolve_ty(ty_ast, v_a.ctx) do
               sw = slot_words(bty)
               {s, f_a} = alloc_slot(f_a, sw)
+              aprov = expr_prov(arg_ast, env, v_a)
 
               case compile_to(arg_ast, env, bty, {:slot, s}, nil, f_a, v_a) do
                 {:ok, _aty, f_b, v_b} ->
-                  {:cont, {:ok, bound ++ [{:live, bname, s, bty}], f_b, v_b}}
+                  {:cont, {:ok, bound ++ [{:live, bname, s, bty, aprov}], f_b, v_b}}
 
                 {:error, _} = err ->
                   {:halt, err}
@@ -2065,9 +2088,9 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
         env2 =
           Enum.reduce(bound, env, fn
             {:erased, "_"}, acc -> acc
-            {:erased, bname}, acc -> Map.delete(acc, bname)
-            {:live, "_", _s, _ty}, acc -> acc
-            {:live, bname, s, ty}, acc -> Map.put(acc, bname, {:slot, s, ty})
+            {:erased, bname}, acc -> del_env(acc, bname)
+            {:live, "_", _s, _ty, _aprov}, acc -> acc
+            {:live, bname, s, ty, aprov}, acc -> put_env(acc, bname, {:slot, s, ty}, aprov)
           end)
 
         with {:ok, rty, fs, vm} <- compile_to(body, env2, exp, dst, tail, fs, vm) do
@@ -2377,20 +2400,13 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
   defp ret_ctor_fields_safe?(_live_args, _fields, _field_offs, nil, _env, _vm), do: true
 
   defp ret_ctor_fields_safe?(live_args, fields, field_offs, mut_slot, env, vm) do
-    sensitive =
-      for {vname, binding} <- env,
-          range = mut_binding_range(binding, mut_slot),
-          range != nil,
-          into: %{} do
-        {vname, range}
-      end
-
+    sensitive = build_sensitive_map(env, mut_slot)
     triples = Enum.zip([live_args, fields, field_offs]) |> Enum.with_index()
 
     Enum.all?(triples, fn {{arg_k, {_fn, fty_k}, off_k}, k} ->
       end_k = off_k + Structured.type_words(fty_k)
 
-      # 1. No later field j > k reads mut_slot or any sub-slice overlapping [off_k, end_k).
+      # 1. No later field j > k reads mut_slot or any alias/sub-slice overlapping [off_k, end_k).
       no_later_read? =
         Enum.all?(triples, fn {{arg_j, _, _}, j} ->
           j <= k or not expr_mentions_overlap?(arg_j, sensitive, off_k, end_k)
@@ -2401,15 +2417,32 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     end)
   end
 
-  defp mut_binding_range({:slot, s, _ty}, mut_slot) when s == mut_slot, do: :all
+  defp build_sensitive_map(env, mut_slot) do
+    for {vname, _binding} <- env,
+        is_binary(vname),
+        range = prov_overlap_range(get_prov(env, vname), mut_slot),
+        range != nil,
+        into: %{} do
+      {vname, range}
+    end
+  end
 
-  defp mut_binding_range({:ptr_field_ref, p, fo, fty}, mut_slot) when p == mut_slot,
-    do: {fo, fo + Structured.type_words(fty)}
+  defp prov_overlap_range(:fresh, _mut_slot), do: nil
+  defp prov_overlap_range(:unknown, _mut_slot), do: :all
+  defp prov_overlap_range({:root, r, :any}, mut_slot) when r == mut_slot, do: :all
+  defp prov_overlap_range({:root, r, {a, b}}, mut_slot) when r == mut_slot, do: {a, b}
+  defp prov_overlap_range({:root, _other, _}, _mut_slot), do: nil
 
-  defp mut_binding_range({:ptr_field_val, p, fo, fty}, mut_slot) when p == mut_slot,
-    do: {fo, fo + Structured.type_words(fty)}
+  defp prov_disjoint_from_slot?(:fresh, _slot), do: true
+  defp prov_disjoint_from_slot?({:root, r, _}, slot) when r != slot, do: true
+  defp prov_disjoint_from_slot?(_, _slot), do: false
 
-  defp mut_binding_range(_, _), do: nil
+  defp prov_overlaps_range?(prov, mut_slot, s, e) do
+    case prov_overlap_range(prov, mut_slot) do
+      nil -> false
+      range -> range_overlaps?(range, s, e)
+    end
+  end
 
   defp range_overlaps?(:all, _s, _e), do: true
   defp range_overlaps?({a, b}, s, e), do: a < e and s < b
@@ -2427,8 +2460,16 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       case unwrap_ann(term) do
         {:var, vname} ->
           case Map.get(env, vname) do
-            {:ptr_field_ref, ^mut_slot, ^off_k, _} -> true
-            _ -> false
+            {_, _, ty} ->
+              Structured.arena_ty?(ty) and
+                get_prov(env, vname) == {:root, mut_slot, {off_k, end_k}}
+
+            {_, _, _, ty} ->
+              Structured.arena_ty?(ty) and
+                get_prov(env, vname) == {:root, mut_slot, {off_k, end_k}}
+
+            _ ->
+              false
           end
 
         {:mwbool, _s, _mv, _mot, branches} ->
@@ -2437,18 +2478,68 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
           end)
 
         {:mopt, _s, _mv, _mot, branches} ->
+          # `wsome` binds a non-arena scalar copied into a fresh slot before branch execution.
           Enum.all?(branches, fn {_, bs, b} ->
-            env2 = Enum.reduce(bs, env, &Map.delete(&2, &1))
+            env2 = Enum.reduce(bs, env, &del_env(&2, &1))
             sens2 = Enum.reduce(bs, sensitive, &Map.delete(&2, &1))
             safe_mut_field_expr?(b, mut_slot, off_k, end_k, sens2, env2, vm)
           end)
 
-        {:mdata, _s, _mv, _mot, branches} ->
-          Enum.all?(branches, fn {_, bs, b} ->
-            env2 = Enum.reduce(bs, env, &Map.delete(&2, &1))
-            sens2 = Enum.reduce(bs, sensitive, &Map.delete(&2, &1))
-            safe_mut_field_expr?(b, mut_slot, off_k, end_k, sens2, env2, vm)
-          end)
+        {:mdata, scrut, _mv, _mot, branches} ->
+          case infer_ty(scrut, env, nil, vm) do
+            {:ok, {:enum, _, _}} ->
+              Enum.all?(branches, fn {_, _, b} ->
+                safe_mut_field_expr?(b, mut_slot, off_k, end_k, sensitive, env, vm)
+              end)
+
+            {:ok, {:struct, _, cname, fields} = sty} ->
+              case Enum.find(branches, fn {c, _, _} -> c == cname end) do
+                {_, binders, body} ->
+                  %{ctor: ctor} = Map.fetch!(vm.ctx.ctors, cname)
+
+                  case extract_pattern_binders(binders, ctor_live_mask(ctor), fields) do
+                    {:ok, _live, active_by_name, all_names} ->
+                      field_offs = raw_field_offsets(fields)
+                      is_arena? = Structured.arena_ty?(sty)
+                      scrut_prov = if is_arena?, do: expr_prov(scrut, env, vm), else: :fresh
+
+                      env2 =
+                        env
+                        |> delete_shadowed_names(all_names)
+                        |> then(fn e ->
+                          Enum.reduce(active_by_name, e, fn {bname, li}, acc ->
+                            {_fn, fty} = Enum.at(fields, li)
+                            off = Enum.at(field_offs, li)
+
+                            if is_arena? do
+                              fw = Structured.type_words(fty)
+
+                              put_env(
+                                acc,
+                                bname,
+                                {:ptr_field_ref, -1, off, fty},
+                                sub_prov(scrut_prov, off, off + fw)
+                              )
+                            else
+                              put_env(acc, bname, {:slot, -1, fty}, :fresh)
+                            end
+                          end)
+                        end)
+
+                      sens2 = build_sensitive_map(env2, mut_slot)
+                      safe_mut_field_expr?(body, mut_slot, off_k, end_k, sens2, env2, vm)
+
+                    _ ->
+                      false
+                  end
+
+                nil ->
+                  false
+              end
+
+            _ ->
+              false
+          end
 
         {:app, _, _} = app ->
           case collect_apps(app, []) do
@@ -2458,14 +2549,14 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
                   clive = filter_live(cargs, mask)
 
                   length(clive) == length(params) and
-                    match_ptr_field_ref?(Enum.at(clive, mut_idx), mut_slot, off_k, env) and
+                    expr_prov(Enum.at(clive, mut_idx), env, vm) ==
+                      {:root, mut_slot, {off_k, end_k}} and
                     clive
                     |> Enum.zip(params)
                     |> Enum.with_index()
                     |> Enum.all?(fn {{ca, {_cpn, cpty}}, ci} ->
                       ci == mut_idx or not Structured.arena_ty?(cpty) or
-                        not expr_mentions_overlap?(ca, sensitive, off_k, end_k) or
-                        fresh_arena_call_or_ctor?(ca, vm)
+                        not prov_overlaps_range?(expr_prov(ca, env, vm), mut_slot, off_k, end_k)
                     end)
 
                 nil ->
@@ -2482,13 +2573,38 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     end
   end
 
-  defp match_ptr_field_ref?(arg, mut_slot, off_k, env) do
-    case unwrap_ann(arg) do
-      {:var, vname} ->
-        match?({:ptr_field_ref, ^mut_slot, ^off_k, _}, Map.get(env, vname))
+  defp ret_dst_call_safe?(cname, live_args, params, dst, ret_w, mut_slot, env, vm) do
+    {lo, hi} =
+      case dst do
+        :ret -> {0, ret_w}
+        {:ret_off, off} -> {off, off + ret_w}
+      end
 
-      _ ->
-        false
+    all_arena_disjoint? =
+      Enum.zip(live_args, params)
+      |> Enum.all?(fn {ca, {_cpn, cpty}} ->
+        not Structured.arena_ty?(cpty) or
+          not prov_overlaps_range?(expr_prov(ca, env, vm), mut_slot, lo, hi)
+      end)
+
+    if all_arena_disjoint? do
+      true
+    else
+      case lookup_mut_meta(cname, vm) do
+        %{mut_param: mut_idx} when is_integer(mut_idx) ->
+          length(live_args) == length(params) and
+            expr_prov(Enum.at(live_args, mut_idx), env, vm) == {:root, mut_slot, {lo, hi}} and
+            live_args
+            |> Enum.zip(params)
+            |> Enum.with_index()
+            |> Enum.all?(fn {{ca, {_cpn, cpty}}, ci} ->
+              ci == mut_idx or not Structured.arena_ty?(cpty) or
+                not prov_overlaps_range?(expr_prov(ca, env, vm), mut_slot, lo, hi)
+            end)
+
+        _ ->
+          false
+      end
     end
   end
 
@@ -2502,25 +2618,156 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     end
   end
 
-  defp fresh_arena_call_or_ctor?(term, vm) do
+  defp env_prov_map(env), do: Map.get(env, :__prov__, %{})
+
+  defp get_prov(env, name), do: Map.get(env_prov_map(env), name, :unknown)
+
+  defp put_prov(env, "_", _prov), do: env
+
+  defp put_prov(env, name, prov) do
+    Map.put(env, :__prov__, Map.put(env_prov_map(env), name, prov))
+  end
+
+  defp del_prov(env, "_"), do: env
+
+  defp del_prov(env, name) do
+    Map.put(env, :__prov__, Map.delete(env_prov_map(env), name))
+  end
+
+  defp put_env(env, "_", _binding, _prov), do: env
+
+  defp put_env(env, name, binding, prov) do
+    env |> Map.put(name, binding) |> put_prov(name, prov)
+  end
+
+  defp del_env(env, "_"), do: env
+
+  defp del_env(env, name) do
+    env |> Map.delete(name) |> del_prov(name)
+  end
+
+  defp sub_prov(:fresh, _lo, _hi), do: :fresh
+  defp sub_prov(:unknown, _lo, _hi), do: :unknown
+  defp sub_prov({:root, r, :any}, _lo, _hi), do: {:root, r, :any}
+  defp sub_prov({:root, r, {base, _end}}, lo, hi), do: {:root, r, {base + lo, base + hi}}
+
+  defp widen_prov(:fresh), do: :fresh
+  defp widen_prov(:unknown), do: :unknown
+  defp widen_prov({:root, r, _}), do: {:root, r, :any}
+
+  # Conservative, fail-closed expression provenance in `env`.
+  # Returns `:fresh` only when the expression is guaranteed to evaluate into
+  # newly allocated or non-pointer storage; returns `:unknown` for any form
+  # whose aliasing cannot be proved statically.
+  defp expr_prov(term, env, vm) do
     case unwrap_ann(term) do
+      {:var, name} ->
+        cond do
+          Map.has_key?(env, name) -> get_prov(env, name)
+          Map.has_key?(vm.ctx.ctors, name) -> :fresh
+          Map.has_key?(vm.ctx.runs, name) -> :fresh
+          true -> :unknown
+        end
+
+      {:def, name} ->
+        if Map.has_key?(vm.ctx.runs, name), do: :fresh, else: :unknown
+
+      :ze ->
+        :fresh
+
+      :one ->
+        :fresh
+
+      {:nat, _} ->
+        :fresh
+
+      {:su, _} ->
+        :fresh
+
+      {:word, _, _} ->
+        :fresh
+
+      {:toi64, _} ->
+        :fresh
+
+      {:f32, _, _} ->
+        :fresh
+
       {:pair, _, _} ->
-        true
+        :fresh
 
       {:app, _, _} = app ->
         case collect_apps(app, []) do
-          {{:var, cname}, _} when is_map_key(vm.ctx.ctors, cname) ->
-            true
+          {{:var, "fst"}, [arg]} ->
+            case infer_ty(arg, env, nil, vm) do
+              {:ok, {:pair, ta, _tb} = pty} ->
+                if Structured.arena_ty?(pty),
+                  do: sub_prov(expr_prov(arg, env, vm), 0, Structured.type_words(ta)),
+                  else: :fresh
 
-          {{head_tag, rname}, _} when head_tag in [:var, :def] ->
-            Map.has_key?(vm.ctx.runs, rname) and not Map.has_key?(vm.ptr_index_fns, rname)
+              _ ->
+                :unknown
+            end
+
+          {{:var, "snd"}, [arg]} ->
+            case infer_ty(arg, env, nil, vm) do
+              {:ok, {:pair, ta, tb} = pty} ->
+                if Structured.arena_ty?(pty) do
+                  wa = Structured.type_words(ta)
+                  wb = Structured.type_words(tb)
+                  sub_prov(expr_prov(arg, env, vm), wa, wa + wb)
+                else
+                  :fresh
+                end
+
+              _ ->
+                :unknown
+            end
+
+          {{:var, "fin32"}, _} ->
+            :fresh
+
+          {{head_tag, cname}, cargs} when head_tag in [:var, :def] ->
+            cond do
+              Map.has_key?(vm.ctx.nat_prims, cname) ->
+                :fresh
+
+              Map.has_key?(vm.ctx.ctors, cname) ->
+                :fresh
+
+              Map.has_key?(vm.ptr_index_fns, cname) ->
+                case Map.fetch!(vm.ptr_index_fns, cname) do
+                  {:ptr, _, _, _} ->
+                    case fn_sig(cname, vm.ctx) do
+                      {:ok, sig} ->
+                        case filter_live(cargs, sig.live_mask) do
+                          [arg0 | _] -> widen_prov(expr_prov(arg0, env, vm))
+                          _ -> :unknown
+                        end
+
+                      _ ->
+                        :unknown
+                    end
+
+                  {:load, _, _, _} ->
+                    :fresh
+                end
+
+              Map.has_key?(vm.ctx.runs, cname) ->
+                # Regular bytecode calls, promoted leaves, and boxed inlined calls
+                # always materialize their return value into a fresh destination slot.
+                :fresh
+
+              true ->
+                :unknown
+            end
 
           _ ->
-            false
+            :unknown
         end
 
       _ ->
-        false
+        :unknown
     end
   end
 
@@ -2565,7 +2812,10 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
               )
 
             # Bytecode-level inlining of tiny non-recursive helper functions.
-            inlineable_bc_fn?(name, sig, vm) ->
+            # Never inline a verified mutator (must preserve its mut_slot boundary)
+            # and never inline directly into a caller's potentially-aliasing ret_dst.
+            inlineable_bc_fn?(name, sig, vm) and not Map.has_key?(vm.mut_bc_fns, name) and
+                (fs.mut_slot == nil or not ret_dst_target?(dst)) ->
               compile_inlined_bc_call(name, live_args, sig, env, dst, fs, vm)
 
             # Regular bytecode function call.
@@ -2577,6 +2827,10 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
   catch
     {:vm_err, err} -> err
   end
+
+  defp ret_dst_target?(:ret), do: true
+  defp ret_dst_target?({:ret_off, _}), do: true
+  defp ret_dst_target?(_), do: false
 
   defp compile_self_tail_call(args, entry_lbl, mask, tparams, env, fs, vm) do
     live_args = filter_live(args, mask)
@@ -2590,19 +2844,29 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
         active? and not same_param_var?(arg, pn, poff, env)
       end)
 
-    # Identify varying `arena_ty?` params that can mutate their own `buf_slot` in place
-    # without allocating a temp buffer or copying the whole struct back.
-    inv_param_slots =
-      for {_pn, _pty, poff, _raw_w, nil, true} <- tparams, into: MapSet.new(), do: poff
+    # Identify varying `arena_ty?` params eligible to mutate their own `buf_slot`
+    # in place. Allow at most ONE in-place update per tail call (picking the
+    # largest struct), so Step 1 stages all other changed parameters into fresh
+    # temporaries while every `buf_slot` still holds its pre-iteration value.
+    in_place_candidates =
+      Enum.filter(changed, fn {{arg, {pn, _pty, poff, _raw_w, buf_slot, _act}}, _idx} ->
+        buf_slot != nil and in_place_mutator_call?(arg, pn, poff, env, vm)
+      end)
+
+    chosen_idx =
+      case in_place_candidates do
+        [] ->
+          nil
+
+        cands ->
+          {_item, idx} =
+            Enum.max_by(cands, fn {{_arg, {_pn, _pty, _poff, raw_w, _, _}}, _i} -> raw_w end)
+
+          idx
+      end
 
     {in_place_items, temp_items} =
-      Enum.split_with(changed, fn {{arg, {pn, _pty, poff, _raw_w, buf_slot, _act}}, idx} ->
-        buf_slot != nil and
-          not Enum.any?(changed, fn {{other_arg, _}, oidx} ->
-            oidx != idx and mentions_var?(pn, other_arg)
-          end) and
-          in_place_mutator_call?(arg, pn, poff, inv_param_slots, env, vm)
-      end)
+      Enum.split_with(changed, fn {_item, idx} -> idx == chosen_idx end)
 
     # Step 1: evaluate all non-in-place changed args into fresh temps while all `buf_slot`s
     # still hold the previous iteration's values.
@@ -2635,7 +2899,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       end)
 
     with {:ok, copies, fs, vm} <- res_temps do
-      # Step 2: execute in-place mutator leaf calls directly on their `buf_slot`s.
+      # Step 2: execute at most one in-place mutator call directly on its `buf_slot`.
       res_inplace =
         Enum.reduce_while(in_place_items, {:ok, fs, vm}, fn {{arg,
                                                               {_pn, pty, _poff, _raw_w, buf_slot,
@@ -2660,10 +2924,12 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     end
   end
 
-  # True when `arg` is a call to a verified mutator (native leaf or bytecode fn)
-  # `f(..., pn, ...)` whose mutated parameter IS unshadowed `pn` and every other
-  # `arena_ty?` argument is provably disjoint from `pn`'s local buffer.
-  defp in_place_mutator_call?(arg, pn, poff, inv_param_slots, env, vm) do
+  # True when `arg` is a call to a verified mutator (native leaf or non-self-rec
+  # bytecode fn) `f(..., pn, ...)` whose mutated parameter IS unshadowed `pn`
+  # with exact root provenance `{:root, poff, {0, _}}`, and every other
+  # `arena_ty?` argument has provenance provably disjoint from `poff` (failing
+  # closed on `:unknown` or any overlap).
+  defp in_place_mutator_call?(arg, pn, poff, env, vm) do
     case unwrap_ann(arg) do
       {:app, _, _} = app ->
         case collect_apps(app, []) do
@@ -2674,12 +2940,13 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
                 length(clive) == length(params) and
                   same_param_var?(Enum.at(clive, mut_idx), pn, poff, env) and
+                  match?({:root, ^poff, {0, _}}, get_prov(env, pn)) and
                   clive
                   |> Enum.zip(params)
                   |> Enum.with_index()
                   |> Enum.all?(fn {{ca, {_cpn, cpty}}, ci} ->
                     ci == mut_idx or not Structured.arena_ty?(cpty) or
-                      disjoint_arena_arg?(ca, inv_param_slots, env, vm)
+                      prov_disjoint_from_slot?(expr_prov(ca, env, vm), poff)
                   end)
 
               _ ->
@@ -2692,19 +2959,6 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
       _ ->
         false
-    end
-  end
-
-  defp disjoint_arena_arg?(term, inv_param_slots, env, vm) do
-    case unwrap_ann(term) do
-      {:var, vname} ->
-        case Map.get(env, vname) do
-          {:slot, s, _ty} -> MapSet.member?(inv_param_slots, s)
-          _ -> false
-        end
-
-      other ->
-        fresh_arena_call_or_ctor?(other, vm)
     end
   end
 
@@ -2833,11 +3087,12 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
   defp compile_leaf_call(leaf, live_args, sig, env, dst, fs, vm) do
     ret_arena? = Structured.arena_ty?(sig.ret_ty)
+    ret_w = Structured.type_words(sig.ret_ty)
 
     {box_dst, raw_dst, fs} =
       case dst do
         {:slot, d} when ret_arena? ->
-          {buf, fs1} = alloc_slot(fs, Structured.type_words(sig.ret_ty))
+          {buf, fs1} = alloc_slot(fs, ret_w)
           {d, {:raw, buf}, fs1}
 
         {:slot, d} ->
@@ -2854,6 +3109,24 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       end
 
     saved = fs.cur
+
+    {stage_dst, call_dst, fs} =
+      if ret_dst_target?(raw_dst) and fs.mut_slot != nil and
+           not ret_dst_call_safe?(
+             leaf.name,
+             live_args,
+             sig.params,
+             raw_dst,
+             ret_w,
+             fs.mut_slot,
+             env,
+             vm
+           ) do
+        {tmp, fs1} = alloc_slot(fs, ret_w)
+        {{raw_dst, tmp}, {:raw, tmp}, fs1}
+      else
+        {nil, raw_dst, fs}
+      end
 
     total_arg_w = Enum.reduce(sig.params, 0, fn {_, ty}, a -> a + slot_words(ty) end)
 
@@ -2881,7 +3154,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       end
 
     fs =
-      case raw_dst do
+      case call_dst do
         {:raw, rd} ->
           f1 = emit_i(fs, {:leaf, rd, leaf.id, arg_base})
           if box_dst != nil, do: emit_i(f1, {:addr, box_dst, rd}), else: f1
@@ -2891,6 +3164,13 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
         :ret ->
           emit_i(fs, {:leaf_ret, leaf.id, arg_base})
+      end
+
+    fs =
+      case stage_dst do
+        nil -> fs
+        {:ret, tmp} -> emit_i(fs, {:ret, tmp, ret_w})
+        {{:ret_off, off}, tmp} -> emit_i(fs, {:store_roff, off, tmp, ret_w, 0})
       end
 
     {:ok, sig.ret_ty, restore_slot(fs, saved), vm}
@@ -2907,11 +3187,12 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
   defp compile_inlined_bc_call(name, live_args, sig, env, dst, fs, vm) do
     ret_arena? = Structured.arena_ty?(sig.ret_ty)
+    ret_w = Structured.type_words(sig.ret_ty)
 
     {box_dst, raw_dst, fs} =
       case dst do
         {:slot, d} when ret_arena? ->
-          {buf, fs1} = alloc_slot(fs, Structured.type_words(sig.ret_ty))
+          {buf, fs1} = alloc_slot(fs, ret_w)
           {d, {:raw, buf}, fs1}
 
         {:slot, d} ->
@@ -2937,9 +3218,11 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       |> Enum.reduce_while({:ok, %{}, fs, vm}, fn {{arg, {_pn, pty}}, idx},
                                                   {:ok, slot_map, f_a, v_a} ->
         if MapSet.member?(active_indices, idx) do
+          aprov = expr_prov(arg, env, v_a)
+
           case compile_to_slot(arg, env, pty, f_a, v_a) do
             {:ok, s, _, f_b, v_b} ->
-              {:cont, {:ok, Map.put(slot_map, idx, {s, pty}), f_b, v_b}}
+              {:cont, {:ok, Map.put(slot_map, idx, {s, pty, aprov}), f_b, v_b}}
 
             {:error, _} = err ->
               {:halt, err}
@@ -2952,8 +3235,8 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     with {:ok, slot_map, fs, vm} <- eval_res do
       callee_env =
         Enum.reduce(sig.active_params, %{}, fn {pname, idx}, acc ->
-          {s, pty} = Map.fetch!(slot_map, idx)
-          Map.put(acc, pname, {:slot, s, pty})
+          {s, pty, aprov} = Map.fetch!(slot_map, idx)
+          put_env(acc, pname, {:slot, s, pty}, aprov)
         end)
 
       vm_in = %{
@@ -2983,11 +3266,12 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
   defp compile_regular_bc_call(name, live_args, sig, env, dst, fs, vm) do
     ret_arena? = Structured.arena_ty?(sig.ret_ty)
+    ret_w = Structured.type_words(sig.ret_ty)
 
     {box_dst, raw_dst, fs} =
       case dst do
         {:slot, d} when ret_arena? ->
-          {buf, fs1} = alloc_slot(fs, Structured.type_words(sig.ret_ty))
+          {buf, fs1} = alloc_slot(fs, ret_w)
           {d, {:raw, buf}, fs1}
 
         {:slot, d} ->
@@ -3004,6 +3288,24 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       end
 
     saved = fs.cur
+
+    {stage_dst, call_dst, fs} =
+      if ret_dst_target?(raw_dst) and fs.mut_slot != nil and
+           not ret_dst_call_safe?(
+             name,
+             live_args,
+             sig.params,
+             raw_dst,
+             ret_w,
+             fs.mut_slot,
+             env,
+             vm
+           ) do
+        {tmp, fs1} = alloc_slot(fs, ret_w)
+        {{raw_dst, tmp}, {:raw, tmp}, fs1}
+      else
+        {nil, raw_dst, fs}
+      end
 
     eval_res =
       Enum.zip(live_args, sig.params)
@@ -3028,7 +3330,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       fs = %{fs | callees: MapSet.put(fs.callees, name)}
 
       fs =
-        case raw_dst do
+        case call_dst do
           {:raw, rd} ->
             f1 = emit_i(fs, {:call, rd, name})
             if box_dst != nil, do: emit_i(f1, {:addr, box_dst, rd}), else: f1
@@ -3040,6 +3342,13 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
             fs
             |> emit_i({:call_ret, name})
             |> emit_i(:ret_void)
+        end
+
+      fs =
+        case stage_dst do
+          nil -> fs
+          {:ret, tmp} -> emit_i(fs, {:ret, tmp, ret_w})
+          {{:ret_off, off}, tmp} -> emit_i(fs, {:store_roff, off, tmp, ret_w, 0})
         end
 
       {:ok, sig.ret_ty, restore_slot(fs, saved), vm}
@@ -3313,24 +3622,12 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
   defp emit_word_divrem(op, :u32, s1, s2, dst, fs, vm) do
     sub = if op == :div, do: @b32_u32_div, else: @b32_u32_rem
-
-    vm =
-      if op == :div,
-        do: %{vm | used_opt_u32: true, used_u32_div: true},
-        else: %{vm | used_opt_u32: true, used_u32_rem: true}
-
     {emit_binop32_to_dst(sub, s1, s2, 2, dst, fs), vm}
   end
 
   defp emit_word_divrem(op, :u8, s1, s2, dst, fs, vm) do
     sub = if op == :div, do: @b32_u8_div, else: @b32_u8_rem
-
-    vm =
-      if op == :div,
-        do: %{vm | used_opt_u32: true, used_u8_div: true, used_u8_ops: true},
-        else: %{vm | used_opt_u32: true, used_u8_rem: true, used_u8_ops: true}
-
-    {emit_binop32_to_dst(sub, s1, s2, 2, dst, fs), vm}
+    {emit_binop32_to_dst(sub, s1, s2, 2, dst, fs), %{vm | used_u8_ops: true}}
   end
 
   defp emit_word_divrem(op, k, s1, s2, dst, fs, vm) when k in [:u64, :i64] do
@@ -3354,19 +3651,12 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
   defp emit_word_shift(op, :u32, s1, s2, dst, fs, vm) do
     sub = if op == :shl, do: @b32_u32_shl, else: @b32_u32_shr
-    vm = if op == :shl, do: %{vm | used_shl_32: true}, else: %{vm | used_shr_32: true}
     {emit_binop32_to_dst(sub, s1, s2, 1, dst, fs), vm}
   end
 
   defp emit_word_shift(op, :u8, s1, s2, dst, fs, vm) do
     sub = if op == :shl, do: @b32_u8_shl, else: @b32_u8_shr
-
-    vm =
-      if op == :shl,
-        do: %{vm | used_shl_8: true, used_u8_ops: true},
-        else: %{vm | used_shr_8: true, used_u8_ops: true}
-
-    {emit_binop32_to_dst(sub, s1, s2, 1, dst, fs), vm}
+    {emit_binop32_to_dst(sub, s1, s2, 1, dst, fs), %{vm | used_u8_ops: true}}
   end
 
   defp emit_word_shift(op, k, s1, s2, dst, fs, vm) when k in [:u64, :i64] do
@@ -3614,7 +3904,8 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     {peak_map, depth_map} = compute_fn_bounds(root_meta, peak_map, depth_map)
     root_peak = Map.fetch!(peak_map, "__root__")
     max_depth = max(1, Map.fetch!(depth_map, "__root__"))
-    raw_arena = out_words + root_peak
+    vm_state_words = 5 + 3 * max_depth
+    raw_arena = vm_state_words + out_words + root_peak
     arena_words = div(raw_arena + 15, 16) * 16
 
     # 2. Expand `:arg_copy` pseudo-instructions using finalized `frame_words`.
@@ -3668,26 +3959,47 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
           {Map.put(tmap, tab_id, start), tws ++ targets}
         end)
 
-      # 4. Pass 2: encode every instruction to `u32` words.
-      {code_words, _tab_cursor} =
-        Enum.reduce(expanded, {[], 0}, fn m, {wacc, tid} ->
-          Enum.reduce(m.insns, {wacc, tid}, fn insn, {wa, ti} ->
-            case insn do
-              {:label, _} ->
-                {wa, ti}
+      # 4. Pass 2: verify 26-bit jump target bounds and encode every instruction to `u32` words.
+      with :ok <- check_jmp_targets(expanded, lbl_pcs) do
+        {code_words, _tab_cursor} =
+          Enum.reduce(expanded, {[], 0}, fn m, {wacc, tid} ->
+            Enum.reduce(m.insns, {wacc, tid}, fn insn, {wa, ti} ->
+              case insn do
+                {:label, _} ->
+                  {wa, ti}
 
-              {:switch, s, cnt, _lbls} ->
-                tpc = Map.fetch!(tab_pcs, ti)
-                {wa ++ [pack(@op_switch, s, cnt), tpc], ti + 1}
+                {:switch, s, cnt, _lbls} ->
+                  tpc = Map.fetch!(tab_pcs, ti)
+                  {wa ++ [pack(@op_switch, s, cnt), tpc], ti + 1}
 
-              other ->
-                {wa ++ encode_insn(other, m.name, fn_pcs, lbl_pcs), ti}
-            end
+                other ->
+                  {wa ++ encode_insn(other, m.name, fn_pcs, lbl_pcs), ti}
+              end
+            end)
           end)
-        end)
 
-      {:ok, code_words ++ table_words, max_depth, arena_words}
+        {:ok, code_words ++ table_words, max_depth, vm_state_words, arena_words}
+      end
     end
+  end
+
+  defp check_jmp_targets(expanded, lbl_pcs) do
+    Enum.reduce_while(expanded, :ok, fn m, :ok ->
+      case Enum.find_value(m.insns, fn
+             {:jmp, lbl} ->
+               t = Map.fetch!(lbl_pcs, {m.name, lbl})
+
+               if t > @max_jmp_target,
+                 do: {:error, "WGSL VM jmp target #{t} exceeds #{@max_jmp_target}"},
+                 else: nil
+
+             _ ->
+               nil
+           end) do
+        nil -> {:cont, :ok}
+        err -> {:halt, err}
+      end
+    end)
   end
 
   defp compute_fn_bounds(m, peak_map, depth_map) do
@@ -3887,6 +4199,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
          buf_map,
          bc_words,
          max_depth,
+         vm_state_words,
          arena_words,
          vm
        ) do
@@ -3897,6 +4210,8 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
     out_at = 1 + length(unique_inputs)
     arena_at = out_at + 1
+    bc_at = out_at + 2
+    status_at = out_at + 3
 
     input_decls =
       unique_inputs
@@ -3907,7 +4222,8 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
     params_rows = Enum.map_join(fields, "\n", fn {f, _} -> "    #{f}: u32," end)
 
-    {bc_chunks, bc_decl} = render_bc_table(bc_words)
+    bc_bytes = for w <- bc_words, into: <<>>, do: <<w::little-unsigned-32>>
+    bc_sha = :crypto.hash(:sha256, bc_bytes) |> Base.encode16(case: :lower)
     binop64_case = render_binop64_case(vm)
     vm_loop = render_vm_loop(vm, binop64_case)
 
@@ -3942,20 +4258,23 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
         ""
       end
 
-    init_indented = Enum.map_join(root_init_wgsl, "\n", &"    #{&1}")
-    out_indented = Enum.map_join(out_copy_lines, "\n", &"    #{&1}")
+    init_indented = Enum.map_join(root_init_wgsl, "\n", &"        #{&1}")
+    out_indented = Enum.map_join(out_copy_lines, "\n", &"        #{&1}")
 
     sections =
       [
         @trust,
         "// #{name}: structured bytecode kernel. Workgroup #{@wg}. Guard: muro_ix >= n.",
+        "// muro_vm_bc: #{length(bc_words)} words (sha256 #{bc_sha})",
         Structured.runtime_helpers_for(merged_runtime_st),
         leaf_structs_src,
         """
         const MURO_ARENA_WORDS: u32 = #{arena_words}u;
+        const MURO_VM_STATE_WORDS: u32 = #{vm_state_words}u;
         const MURO_MAX_CALL_DEPTH: u32 = #{max_depth}u;
-        const MURO_BC_CHUNKS: u32 = #{bc_chunks}u;
         @group(0) @binding(#{arena_at}) var<storage, read_write> muro_arena: array<u32>;
+        @group(0) @binding(#{bc_at}) var<storage, read> muro_bc: array<u32>;
+        @group(0) @binding(#{status_at}) var<storage, read_write> muro_vm_status: array<atomic<u32>>;
         var<private> muro_cs_pc: array<u32, #{max_depth}>;
         var<private> muro_cs_fp: array<u32, #{max_depth}>;
         var<private> muro_cs_ret: array<u32, #{max_depth}>;
@@ -3969,20 +4288,14 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
                 }
             }
         }
+
+        fn muro_bc_word(idx: u32) -> u32 {
+            return muro_bc[idx];
+        }
         """
         |> String.trim(),
         a_copy_alias,
         leaf_arena_helpers_src,
-        bc_decl,
-        """
-        fn muro_bc_word(idx: u32) -> u32 {
-            let c = min(idx >> 8u, MURO_BC_CHUNKS - 1u);
-            let v = muro_bc[c][(idx >> 2u) & 63u];
-            let lane = idx & 3u;
-            return select(select(v.z, v.w, lane == 3u), select(v.x, v.y, lane == 1u), lane < 2u);
-        }
-        """
-        |> String.trim(),
         leaf_fns_src,
         leaf_dispatch_fn,
         Structured.groups_fn_src(),
@@ -4001,15 +4314,47 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
             let muro_ix = muro_g * #{@wg}u + lid.x;
             if (muro_ix >= params.n) { return; }
             if (muro_ix >= arrayLength(&muro_arena) / MURO_ARENA_WORDS) { return; }
-            let muro_base = muro_ix * MURO_ARENA_WORDS;
+            let muro_st = muro_ix * MURO_ARENA_WORDS;
+            let muro_base = muro_st + MURO_VM_STATE_WORDS;
             let muro_fp0 = muro_base + #{out_words}u;
-        #{init_indented}
+            let muro_resume = atomicLoad(&muro_vm_status[0]);
+            let muro_budget = atomicLoad(&muro_vm_status[2]);
             var pc: u32 = 0u;
             var fp: u32 = muro_fp0;
             var ret_dst: u32 = muro_base;
             var csp: u32 = 0u;
+            if (muro_resume == 0u) {
+                muro_arena[muro_st] = 0u;
+        #{init_indented}
+            } else {
+                if (muro_arena[muro_st] == 2u) { return; }
+                pc = muro_arena[muro_st + 1u];
+                fp = muro_arena[muro_st + 2u];
+                ret_dst = muro_arena[muro_st + 3u];
+                csp = muro_arena[muro_st + 4u];
+                for (var ci: u32 = 0u; ci < csp; ci = ci + 1u) {
+                    muro_cs_pc[ci] = muro_arena[muro_st + 5u + ci];
+                    muro_cs_fp[ci] = muro_arena[muro_st + 5u + MURO_MAX_CALL_DEPTH + ci];
+                    muro_cs_ret[ci] = muro_arena[muro_st + 5u + 2u * MURO_MAX_CALL_DEPTH + ci];
+                }
+            }
         #{vm_loop}
+            if (done) {
+                muro_arena[muro_st] = 2u;
         #{out_indented}
+            } else {
+                muro_arena[muro_st] = 1u;
+                muro_arena[muro_st + 1u] = pc;
+                muro_arena[muro_st + 2u] = fp;
+                muro_arena[muro_st + 3u] = ret_dst;
+                muro_arena[muro_st + 4u] = csp;
+                for (var ci: u32 = 0u; ci < csp; ci = ci + 1u) {
+                    muro_arena[muro_st + 5u + ci] = muro_cs_pc[ci];
+                    muro_arena[muro_st + 5u + MURO_MAX_CALL_DEPTH + ci] = muro_cs_fp[ci];
+                    muro_arena[muro_st + 5u + 2u * MURO_MAX_CALL_DEPTH + ci] = muro_cs_ret[ci];
+                }
+                atomicStore(&muro_vm_status[1], 1u);
+            }
         }
         """
         |> String.trim()
@@ -4060,10 +4405,10 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     leaf_structs_src = render_needed_structs(needed_structs, direct_st)
 
     u64_ops = merge_leaf_u64_ops(vm.used_u64_ops, combined_leaf_src)
-    u32_div = vm.used_u32_div or String.contains?(combined_leaf_src, "muro_u32_div(")
-    u32_rem = vm.used_u32_rem or String.contains?(combined_leaf_src, "muro_u32_rem(")
-    u8_div = vm.used_u8_div or String.contains?(combined_leaf_src, "muro_u8_div(")
-    u8_rem = vm.used_u8_rem or String.contains?(combined_leaf_src, "muro_u8_rem(")
+    u32_div = String.contains?(combined_leaf_src, "muro_u32_div(")
+    u32_rem = String.contains?(combined_leaf_src, "muro_u32_rem(")
+    u8_div = String.contains?(combined_leaf_src, "muro_u8_div(")
+    u8_rem = String.contains?(combined_leaf_src, "muro_u8_rem(")
 
     opt_u32 =
       vm.used_opt_u32 or u32_div or u32_rem or u8_div or u8_rem or
@@ -4090,10 +4435,10 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
       used_u32_rem: u32_rem,
       used_u8_div: u8_div,
       used_u8_rem: u8_rem,
-      used_shl_8: vm.used_shl_8 or String.contains?(combined_leaf_src, "muro_shl_8("),
-      used_shr_8: vm.used_shr_8 or String.contains?(combined_leaf_src, "muro_shr_8("),
-      used_shl_32: vm.used_shl_32 or String.contains?(combined_leaf_src, "muro_shl_32("),
-      used_shr_32: vm.used_shr_32 or String.contains?(combined_leaf_src, "muro_shr_32(")
+      used_shl_8: String.contains?(combined_leaf_src, "muro_shl_8("),
+      used_shr_8: String.contains?(combined_leaf_src, "muro_shr_8("),
+      used_shl_32: String.contains?(combined_leaf_src, "muro_shl_32("),
+      used_shr_32: String.contains?(combined_leaf_src, "muro_shr_32(")
     }
 
     {leaf_arena_helpers_src, leaf_fns_src, leaf_structs_src, merged, needs_a_copy?}
@@ -4195,7 +4540,7 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     all_names = MapSet.union(all_struct_names, all_pair_names)
 
     seeds =
-      Regex.scan(~r/\b(MuroD_[A-Za-z0-9_]+|MuroP_[A-Za-z0-9_]+)\b/, src)
+      Regex.scan(~r/\b(MuroD_[A-Za-z0-9_]+|MuroPair_[A-Za-z0-9_]+)\b/, src)
       |> Enum.map(fn [_, n] -> n end)
       |> Enum.filter(&MapSet.member?(all_names, &1))
       |> MapSet.new()
@@ -4269,31 +4614,6 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
       Enum.join(data_structs ++ pair_structs, "\n\n")
     end
-  end
-
-  defp render_bc_table(words) do
-    total = max(256, div(length(words) + 255, 256) * 256)
-    n_chunks = div(total, 256)
-    padded = words ++ List.duplicate(0, total - length(words))
-
-    chunks_str =
-      padded
-      |> Enum.chunk_every(256)
-      |> Enum.map_join(",\n", fn chunk ->
-        vecs =
-          chunk
-          |> Enum.chunk_every(4)
-          |> Enum.map_join(",", fn [w0, w1, w2, w3] ->
-            "vec4<u32>(#{w0}u,#{w1}u,#{w2}u,#{w3}u)"
-          end)
-
-        "    array<vec4<u32>, 64>(#{vecs})"
-      end)
-
-    decl =
-      "var<private> muro_bc: array<array<vec4<u32>, 64>, #{n_chunks}> = array<array<vec4<u32>, 64>, #{n_chunks}>(\n#{chunks_str}\n);"
-
-    {n_chunks, decl}
   end
 
   defp render_leaf_dispatch(%{leaves: []}), do: ""
@@ -4664,8 +4984,11 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
 
     """
         var done: bool = false;
+        var vm_steps: u32 = 0u;
         loop {
             if (done) { break; }
+            if (muro_budget > 0u && vm_steps >= muro_budget) { break; }
+            vm_steps = vm_steps + 1u;
             let w0 = muro_bc_word(pc);
             pc = pc + 1u;
             let op = w0 & 63u;
@@ -4775,7 +5098,6 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
                         case #{@un_u32_not}u: { muro_arena[fp + a] = ~x; }
                         case #{@un_u32_suc}u: { muro_arena[fp + a] = x + 1u; }
                         case #{@un_u32_pred}u: { muro_arena[fp + a] = select(x - 1u, 0u, x == 0u); }
-                        case #{@un_wbool_not}u: { muro_arena[fp + a] = select(1u, 0u, x != 0u); }
                         case #{@un_u32_to_u64}u: { muro_arena[fp + a] = x; muro_arena[fp + a + 1u] = 0u; }
                         case #{@un_u8_to_u64}u: { muro_arena[fp + a] = x & 255u; muro_arena[fp + a + 1u] = 0u; }
                         case #{@un_u64_not}u: { muro_arena[fp + a] = ~x; muro_arena[fp + a + 1u] = ~muro_arena[fp + src + 1u]; }
@@ -4958,11 +5280,11 @@ defmodule Muro.Emit.Wgsl.StructuredVm do
     end
   end
 
-  defp maybe_bind_slot(env, "_", _s, _ty), do: env
-  defp maybe_bind_slot(env, name, s, ty), do: Map.put(env, name, {:slot, s, ty})
+  defp maybe_bind_slot(env, name, s, ty, prov \\ :fresh),
+    do: put_env(env, name, {:slot, s, ty}, prov)
 
   defp delete_shadowed_names(env, names),
-    do: Enum.reduce(names, env, fn n, acc -> Map.delete(acc, n) end)
+    do: Enum.reduce(names, env, fn n, acc -> del_env(acc, n) end)
 
   defp ctor_live_mask(ctor), do: ctor.type |> pi_qtys() |> Enum.map(&(not erased_qty?(&1)))
 

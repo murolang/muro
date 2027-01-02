@@ -473,7 +473,7 @@ defmodule Muro do
     with {:ok, book} <- checked_book(path, opts) do
       case Keyword.get(opts, :out) do
         nil -> Emit.Wgsl.render(book, stem)
-        dir when is_binary(dir) -> Emit.Wgsl.write(book, stem, dir)
+        dir when is_binary(dir) -> Emit.Wgsl.write(book, stem, dir, opts)
       end
     end
   end

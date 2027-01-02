@@ -90,8 +90,9 @@ defmodule Muro.Emit.Wgsl do
   Write `DIR/kernels/<name>.wgsl` and a wgpu crate at `DIR`.
   Refused runs are comments in `src/lib.rs`, not shader files.
   """
-  def write(book, stem, dir) when is_list(book) and is_binary(stem) and is_binary(dir) do
-    ks = kernels(book)
+  def write(book, stem, dir, opts \\ [])
+      when is_list(book) and is_binary(stem) and is_binary(dir) and is_list(opts) do
+    ks = kernels(book, opts)
     kdir = Path.join(dir, "kernels")
     File.mkdir_p!(kdir)
     src = Path.join(dir, "src")
@@ -102,15 +103,41 @@ defmodule Muro.Emit.Wgsl do
         path = Path.join(kdir, name <> ".wgsl")
         File.write!(path, wgsl)
 
-        case k.wgsl_add do
-          nil ->
-            [path]
+        vm_wgsl_paths =
+          case Map.get(k, :wgsl_vm) do
+            vm_src when is_binary(vm_src) ->
+              vm_path = Path.join(kdir, name <> "_vm.wgsl")
+              File.write!(vm_path, vm_src)
+              [vm_path]
 
-          add ->
-            extra = Path.join(kdir, name <> "_add.wgsl")
-            File.write!(extra, add)
-            [path, extra]
-        end
+            _ ->
+              []
+          end
+
+        bc_paths =
+          case Map.get(k, :vm_bc) do
+            words when is_list(words) and words != [] ->
+              bc_path = Path.join(kdir, name <> ".bc")
+              bc_bytes = for w <- words, into: <<>>, do: <<w::little-unsigned-32>>
+              File.write!(bc_path, bc_bytes)
+              [bc_path]
+
+            _ ->
+              []
+          end
+
+        add_paths =
+          case k.wgsl_add do
+            nil ->
+              []
+
+            add ->
+              extra = Path.join(kdir, name <> "_add.wgsl")
+              File.write!(extra, add)
+              [extra]
+          end
+
+        [path] ++ vm_wgsl_paths ++ bc_paths ++ add_paths
       end
       |> List.flatten()
 
@@ -169,21 +196,28 @@ defmodule Muro.Emit.Wgsl do
   end
 
   @doc false
-  def kernels(book) when is_list(book) do
+  def kernels(book, opts \\ []) when is_list(book) and is_list(opts) do
     defs = Map.new(Muro.Emit.run_defs(book), &{&1.name, &1})
 
     book
     |> Muro.Emit.run_defs()
-    |> Enum.map(&classify(&1, defs, book))
+    |> Enum.map(&classify(&1, defs, book, opts))
   end
 
   defp image(%{status: :refused, name: name, reason: reason}) do
     "// refused #{one(name)}: #{one(reason)}"
   end
 
-  defp image(%{status: :ok, name: name, wgsl: wgsl, wgsl_add: add}) do
-    extra = if add, do: "\n" <> add, else: ""
-    "// kernel #{one(name)}\n#{wgsl}#{extra}"
+  defp image(%{status: :ok, name: name, wgsl: wgsl, wgsl_add: add} = k) do
+    extra_add = if add, do: "\n" <> add, else: ""
+
+    extra_vm =
+      case Map.get(k, :wgsl_vm) do
+        vm when is_binary(vm) -> "\n" <> vm
+        _ -> ""
+      end
+
+    "// kernel #{one(name)}\n#{wgsl}#{extra_add}#{extra_vm}"
   end
 
   defp one(s), do: s |> to_string() |> String.replace(~r/\s+/, " ") |> String.trim()
@@ -199,19 +233,27 @@ defmodule Muro.Emit.Wgsl do
   # Element combinators (gmap, gzip, ggen) using U64/I64, divi/remi,
   # non-recursive data structs, or tail-recursive Nat loops fall through
   # to `Muro.Emit.Wgsl.Structured`.
-  defp classify(defn, defs, book) do
+  defp classify(defn, defs, book, opts) do
     name = defn.name
     reason = forbidden(defn.type) || forbidden(defn.body)
+    force_vm? = Keyword.get(opts, :force_vm, false)
 
     cond do
+      force_vm? and structured_candidate?(defn, defs) ->
+        case Muro.Emit.Wgsl.Structured.build(defn, book, opts) do
+          {:ok, kernel} -> kernel
+          {:error, {:arena_error, msg}} -> refused(name, msg)
+          {:error, msg} -> refused(name, msg)
+        end
+
       reason == nil ->
-        finish(defn, defs, book)
+        finish(defn, defs, book, opts)
 
       f32_pass?(defn, defs) ->
-        finish(defn, defs, book)
+        finish(defn, defs, book, opts)
 
       structured_candidate?(defn, defs) ->
-        case Muro.Emit.Wgsl.Structured.build(defn, book) do
+        case Muro.Emit.Wgsl.Structured.build(defn, book, opts) do
           {:ok, kernel} -> kernel
           {:error, {:arena_error, msg}} -> refused(name, msg)
           {:error, _} -> refused(name, reason)
@@ -222,14 +264,14 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp finish(defn, defs, book) do
+  defp finish(defn, defs, book, opts) do
     case build(defn, defs) do
       {:ok, kernel} ->
         kernel
 
       {:error, reason} ->
         if structured_candidate?(defn, defs) do
-          case Muro.Emit.Wgsl.Structured.build(defn, book) do
+          case Muro.Emit.Wgsl.Structured.build(defn, book, opts) do
             {:ok, kernel} -> kernel
             {:error, {:arena_error, msg}} -> refused(defn.name, msg)
             {:error, _} -> refused(defn.name, reason)

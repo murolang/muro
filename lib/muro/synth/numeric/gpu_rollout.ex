@@ -1537,7 +1537,7 @@ defmodule Muro.Synth.Numeric.GpuRollout do
       when is_binary(crate_name) and is_map(schema) do
     """
     use #{crate_name}::{
-        FeedbackRolloutInW, Gpu, PhaseRolloutInW, RolloutOutW,
+        kernel_vm_bc, kernel_vm_wgsl, FeedbackRolloutInW, Gpu, PhaseRolloutInW, RolloutOutW,
     };
 
     const _: () = {
@@ -1594,7 +1594,7 @@ defmodule Muro.Synth.Numeric.GpuRollout do
           0
       }
 
-      fn make_bgl(dev: &wgpu::Device, has_arena: bool) -> wgpu::BindGroupLayout {
+      fn make_bgl(dev: &wgpu::Device, has_arena: bool, has_vm: bool) -> wgpu::BindGroupLayout {
           let mut entries = vec![
               wgpu::BindGroupLayoutEntry {
                   binding: 0,
@@ -1639,6 +1639,28 @@ defmodule Muro.Synth.Numeric.GpuRollout do
                   count: None,
               });
           }
+          if has_vm {
+              entries.push(wgpu::BindGroupLayoutEntry {
+                  binding: 4,
+                  visibility: wgpu::ShaderStages::COMPUTE,
+                  ty: wgpu::BindingType::Buffer {
+                      ty: wgpu::BufferBindingType::Storage { read_only: true },
+                      has_dynamic_offset: false,
+                      min_binding_size: None,
+                  },
+                  count: None,
+              });
+              entries.push(wgpu::BindGroupLayoutEntry {
+                  binding: 5,
+                  visibility: wgpu::ShaderStages::COMPUTE,
+                  ty: wgpu::BindingType::Buffer {
+                      ty: wgpu::BufferBindingType::Storage { read_only: false },
+                      has_dynamic_offset: false,
+                      min_binding_size: None,
+                  },
+                  count: None,
+              });
+          }
           dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
               label: Some("hc_rollout_bgl"),
               entries: &entries,
@@ -1650,6 +1672,7 @@ defmodule Muro.Synth.Numeric.GpuRollout do
           bgl: &wgpu::BindGroupLayout,
           pipe: &wgpu::ComputePipeline,
           arena_words: u32,
+          vm_bc_buf: Option<&wgpu::Buffer>,
           horizon: u32,
           lanes: u32,
           in_bytes: &[u8],
@@ -1701,6 +1724,28 @@ defmodule Muro.Synth.Numeric.GpuRollout do
           } else {
               None
           };
+          let vm_st = if vm_bc_buf.is_some() {
+              Some(dev.create_buffer(&wgpu::BufferDescriptor {
+                  label: Some("vm_status"),
+                  size: 12,
+                  usage: wgpu::BufferUsages::STORAGE
+                      | wgpu::BufferUsages::COPY_DST
+                      | wgpu::BufferUsages::COPY_SRC,
+                  mapped_at_creation: false,
+              }))
+          } else {
+              None
+          };
+          let vm_stg = if vm_bc_buf.is_some() {
+              Some(dev.create_buffer(&wgpu::BufferDescriptor {
+                  label: Some("vm_status_stg"),
+                  size: 4,
+                  usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                  mapped_at_creation: false,
+              }))
+          } else {
+              None
+          };
           let stg = dev.create_buffer(&wgpu::BufferDescriptor {
               label: Some("stg"),
               size: out_bytes_len.max(4),
@@ -1721,6 +1766,16 @@ defmodule Muro.Synth.Numeric.GpuRollout do
                   resource: arena_buf.as_entire_binding(),
               });
           }
+          if let (Some(bc_buf), Some(ref st_buf)) = (vm_bc_buf, &vm_st) {
+              bg_entries.push(wgpu::BindGroupEntry {
+                  binding: 4,
+                  resource: bc_buf.as_entire_binding(),
+              });
+              bg_entries.push(wgpu::BindGroupEntry {
+                  binding: 5,
+                  resource: st_buf.as_entire_binding(),
+              });
+          }
           let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
               label: None,
               layout: bgl,
@@ -1732,19 +1787,76 @@ defmodule Muro.Synth.Numeric.GpuRollout do
           let gy = groups.div_ceil(65535).max(1);
 
           let t0 = Instant::now();
-          let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-          {
-              let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-              pass.set_pipeline(pipe);
-              pass.set_bind_group(0, &bg, &[]);
-              pass.dispatch_workgroups(gx, gy, 1);
+          if let (Some(ref st_buf), Some(ref st_stg)) = (&vm_st, &vm_stg) {
+              let default_budget: u32 = if gpu.device_type() == "Cpu" { 2_000_000 } else { 131_072 };
+              let budget: u32 = std::env::var("MURO_VM_STEP_BUDGET")
+                  .ok()
+                  .and_then(|s| s.parse::<u32>().ok())
+                  .filter(|&v| v > 0)
+                  .unwrap_or(default_budget);
+              let mut resume: u32 = 0;
+              loop {
+                  let st_bytes: Vec<u8> = [resume, 0u32, budget]
+                      .iter()
+                      .flat_map(|w| w.to_le_bytes())
+                      .collect();
+                  q.write_buffer(st_buf, 0, &st_bytes);
+                  let mut enc =
+                      dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                  {
+                      let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                      pass.set_pipeline(pipe);
+                      pass.set_bind_group(0, &bg, &[]);
+                      pass.dispatch_workgroups(gx, gy, 1);
+                  }
+                  enc.copy_buffer_to_buffer(st_buf, 4, st_stg, 0, 4);
+                  let sub = q.submit([enc.finish()]);
+                  let _ = dev.poll(wgpu::PollType::Wait {
+                      submission_index: sub,
+                      timeout: None,
+                  });
+                  let slice = st_stg.slice(..);
+                  let (tx, rx) = std::sync::mpsc::channel();
+                  slice.map_async(wgpu::MapMode::Read, move |r| {
+                      let _ = tx.send(r);
+                  });
+                  let _ = dev.poll(wgpu::PollType::Wait {
+                      submission_index: None,
+                      timeout: None,
+                  });
+                  rx.recv().expect("status map recv").expect("status map ok");
+                  let view = slice.get_mapped_range().expect("status mapped range");
+                  let pending = u32::from_le_bytes([view[0], view[1], view[2], view[3]]);
+                  drop(view);
+                  st_stg.unmap();
+                  if pending == 0 {
+                      break;
+                  }
+                  resume = 1;
+              }
+              let mut enc =
+                  dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+              enc.copy_buffer_to_buffer(&ob, 0, &stg, 0, out_bytes_len);
+              let sub = q.submit([enc.finish()]);
+              let _ = dev.poll(wgpu::PollType::Wait {
+                  submission_index: sub,
+                  timeout: None,
+              });
+          } else {
+              let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+              {
+                  let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                  pass.set_pipeline(pipe);
+                  pass.set_bind_group(0, &bg, &[]);
+                  pass.dispatch_workgroups(gx, gy, 1);
+              }
+              enc.copy_buffer_to_buffer(&ob, 0, &stg, 0, out_bytes_len);
+              let sub = q.submit([enc.finish()]);
+              let _ = dev.poll(wgpu::PollType::Wait {
+                  submission_index: sub,
+                  timeout: None,
+              });
           }
-          enc.copy_buffer_to_buffer(&ob, 0, &stg, 0, out_bytes_len);
-          let sub = q.submit([enc.finish()]);
-          let _ = dev.poll(wgpu::PollType::Wait {
-              submission_index: sub,
-              timeout: None,
-          });
           let gpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
           let slice = stg.slice(..);
@@ -1788,12 +1900,60 @@ defmodule Muro.Synth.Numeric.GpuRollout do
               }
           };
           let dev = gpu.wgpu_device();
-          let phase_wgsl = include_str!("../../kernels/batchRolloutPhaseHCW.wgsl");
+          let q = gpu.wgpu_queue();
+          let prefer_vm = match std::env::var("MURO_WGSL_USE_VM").ok().as_deref() {
+              Some("1") => true,
+              Some("0") => false,
+              _ => gpu.device_type() == "Cpu" || gpu.backend() == "Gl",
+          };
+          let (phase_wgsl, phase_bc): (&'static str, &'static [u8]) =
+              if prefer_vm && !kernel_vm_bc("batchRolloutPhaseHCW").is_empty() {
+                  (
+                      kernel_vm_wgsl("batchRolloutPhaseHCW")
+                          .unwrap_or(include_str!("../../kernels/batchRolloutPhaseHCW.wgsl")),
+                      kernel_vm_bc("batchRolloutPhaseHCW"),
+                  )
+              } else {
+                  (include_str!("../../kernels/batchRolloutPhaseHCW.wgsl"), &[])
+              };
           let phase_arena = parse_arena_words(phase_wgsl);
-          let phase_bgl = make_bgl(dev, phase_arena > 0);
-          let fb_wgsl = include_str!("../../kernels/batchRolloutFeedbackHCW.wgsl");
+          let phase_bc_buf = if !phase_bc.is_empty() {
+              let b = dev.create_buffer(&wgpu::BufferDescriptor {
+                  label: Some("phase_vm_bc"),
+                  size: phase_bc.len().max(4) as u64,
+                  usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                  mapped_at_creation: false,
+              });
+              q.write_buffer(&b, 0, phase_bc);
+              Some(b)
+          } else {
+              None
+          };
+          let phase_bgl = make_bgl(dev, phase_arena > 0, !phase_bc.is_empty());
+          let (fb_wgsl, fb_bc): (&'static str, &'static [u8]) =
+              if prefer_vm && !kernel_vm_bc("batchRolloutFeedbackHCW").is_empty() {
+                  (
+                      kernel_vm_wgsl("batchRolloutFeedbackHCW")
+                          .unwrap_or(include_str!("../../kernels/batchRolloutFeedbackHCW.wgsl")),
+                      kernel_vm_bc("batchRolloutFeedbackHCW"),
+                  )
+              } else {
+                  (include_str!("../../kernels/batchRolloutFeedbackHCW.wgsl"), &[])
+              };
           let fb_arena = parse_arena_words(fb_wgsl);
-          let fb_bgl = make_bgl(dev, fb_arena > 0);
+          let fb_bc_buf = if !fb_bc.is_empty() {
+              let b = dev.create_buffer(&wgpu::BufferDescriptor {
+                  label: Some("fb_vm_bc"),
+                  size: fb_bc.len().max(4) as u64,
+                  usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                  mapped_at_creation: false,
+              });
+              q.write_buffer(&b, 0, fb_bc);
+              Some(b)
+          } else {
+              None
+          };
+          let fb_bgl = make_bgl(dev, fb_arena > 0, !fb_bc.is_empty());
 
           let t0 = Instant::now();
           let phase_pipe = make_pipeline(
@@ -1828,7 +1988,7 @@ defmodule Muro.Synth.Numeric.GpuRollout do
                       let horizon: u32 = parts[1].parse().expect("horizon");
                       let lanes: u32 = parts[2].parse().expect("lanes");
                       let in_bytes = fs::read(parts[3]).expect("read in");
-                      let (summary, ms) = dispatch(&gpu, &phase_bgl, &phase_pipe, phase_arena, horizon, lanes, &in_bytes);
+                      let (summary, ms) = dispatch(&gpu, &phase_bgl, &phase_pipe, phase_arena, phase_bc_buf.as_ref(), horizon, lanes, &in_bytes);
                       fs::write(parts[4], &summary).expect("write out");
                       println!("OK {:.3}", ms);
                       let _ = io::stdout().flush();
@@ -1845,7 +2005,7 @@ defmodule Muro.Synth.Numeric.GpuRollout do
                           )
                       });
                       let in_bytes = fs::read(parts[3]).expect("read in");
-                      let (summary, ms) = dispatch(&gpu, &fb_bgl, pipe, fb_arena, horizon, lanes, &in_bytes);
+                      let (summary, ms) = dispatch(&gpu, &fb_bgl, pipe, fb_arena, fb_bc_buf.as_ref(), horizon, lanes, &in_bytes);
                       fs::write(parts[4], &summary).expect("write out");
                       println!("OK {:.3}", ms);
                       let _ = io::stdout().flush();
