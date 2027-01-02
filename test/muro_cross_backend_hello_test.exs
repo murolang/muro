@@ -174,7 +174,9 @@ defmodule Muro.CrossBackendHelloTest do
     assert {:ok, report} = CrossBackendHello.run_tour(env: env, gpu: false, steps_per_hop: 1)
 
     assert report.initial_state == %{step: 0, phase: 0, checksum: 0}
+    assert report.initial_phase_name == "greet"
     assert report.final_state == %{step: 4, phase: 0, checksum: 20}
+    assert report.final_phase_name == "greet"
     assert report.steps_checked == 4
     assert report.roundtrips_checked == 4
     refute report.gpu_ran?
@@ -214,6 +216,101 @@ defmodule Muro.CrossBackendHelloTest do
     refute fallback.gpu_ran?
     assert CrossBackendHello.format_report(fallback) =~ "skipped: no adapter found"
     assert CrossBackendHello.format_report(fallback) =~ "BEAM -> C -> Rust -> BEAM"
+
+    # Explicit gpu: true errors when no GPU adapter is available.
+    assert {:error, {:gpu_unavailable, "no adapter found"}} =
+             CrossBackendHello.run_tour(env: no_adapter_env, gpu: true)
+  end
+
+  test "report initial/final phase labels and hop lines use emitted helloWord and phaseName from the book" do
+    dir = tmp_dir("custom_book")
+    custom_book = Path.join(dir, "cross_backend_hello.muro")
+
+    custom_src =
+      @book
+      |> File.read!()
+      |> String.replace(~s("hello"), ~s("hola"))
+      |> String.replace(~s("greet"), ~s("phaseA"))
+      |> String.replace(~s("count"), ~s("phaseB"))
+      |> String.replace(~s("relay"), ~s("phaseC"))
+      |> String.replace(~s("return"), ~s("phaseD"))
+
+    File.write!(custom_book, custom_src)
+
+    assert {:ok, report} =
+             CrossBackendHello.run_tour(book: custom_book, gpu: false, steps_per_hop: 1)
+
+    assert report.initial_phase_name == "phaseA"
+    assert report.final_phase_name == "phaseA"
+
+    text = CrossBackendHello.format_report(report)
+    assert text =~ "Initial state: step=0 phase=phaseA checksum=0"
+    assert text =~ "hola from BEAM, step 1 (phase=phaseB, checksum=2)"
+    assert text =~ "hola from C, step 2 (phase=phaseC, checksum=6)"
+    assert text =~ "hola from Rust, step 3 (phase=phaseD, checksum=12)"
+    assert text =~ "hola from BEAM, step 4 (phase=phaseA, checksum=20)"
+    assert text =~ "Final state returned to BEAM: step=4 phase=phaseA checksum=20"
+    refute text =~ "phase=greet"
+    refute text =~ "phase=count"
+    refute text =~ "hello from"
+
+    assert {:ok, report_b} =
+             CrossBackendHello.run_tour(
+               book: custom_book,
+               gpu: false,
+               steps_per_hop: 1,
+               initial_state: %{step: 0, phase: 1, checksum: 0}
+             )
+
+    assert report_b.initial_phase_name == "phaseB"
+    assert report_b.final_phase_name == "phaseB"
+    text_b = CrossBackendHello.format_report(report_b)
+    assert text_b =~ "Initial state: step=0 phase=phaseB checksum=0"
+
+    assert text_b =~
+             "Final state returned to BEAM: step=4 phase=phaseB checksum=#{report_b.final_state.checksum}"
+  end
+
+  test "GPU skip detection requires status 2 and no-adapter text, and gpu: true errors when unavailable",
+       %{env: env} do
+    dir = tmp_dir("gpu_skip_policy")
+
+    write_script = fn name, body ->
+      path = Path.join(dir, name)
+      File.write!(path, "#!/bin/sh\n" <> body)
+      File.chmod!(path, 0o755)
+      path
+    end
+
+    no_adapter_2 =
+      write_script.("no_adapter_2.sh", ~s(echo "skipped: no adapter found" >&2\nexit 2\n))
+
+    no_adapter_1 =
+      write_script.("no_adapter_1.sh", ~s(echo "skipped: no adapter found" >&2\nexit 1\n))
+
+    other_err_2 =
+      write_script.("other_err_2.sh", ~s(echo "gpu_hop: wgpu error: device lost" >&2\nexit 2\n))
+
+    env_skip = %{env | gpu: {:ok, no_adapter_2}}
+    assert {:ok, fallback} = CrossBackendHello.run_tour(env: env_skip, gpu: :auto)
+    refute fallback.gpu_ran?
+    assert fallback.final_state == %{step: 4, phase: 0, checksum: 20}
+    assert CrossBackendHello.format_report(fallback) =~ "skipped: no adapter found"
+
+    assert {:error, {:gpu_unavailable, "no adapter found"}} =
+             CrossBackendHello.run_tour(env: env_skip, gpu: true)
+
+    assert {:ok, disabled} = CrossBackendHello.run_tour(env: env_skip, gpu: false)
+    refute disabled.gpu_ran?
+    assert CrossBackendHello.format_report(disabled) =~ "skipped (--no-gpu"
+
+    # Exit status 1 with no-adapter text must fail, not skip.
+    assert {:error, {:hop_failed, :gpu, 1, "skipped: no adapter found"}} =
+             CrossBackendHello.run_tour(env: %{env | gpu: {:ok, no_adapter_1}}, gpu: :auto)
+
+    # Exit status 2 without no-adapter text must fail, not skip.
+    assert {:error, {:hop_failed, :gpu, 2, "gpu_hop: wgpu error: device lost"}} =
+             CrossBackendHello.run_tour(env: %{env | gpu: {:ok, other_err_2}}, gpu: :auto)
   end
 
   test "single-command runner script runs the CPU tour cleanly" do
@@ -346,6 +443,70 @@ defmodule Muro.CrossBackendHelloTest do
     end
   end
 
+  test "tamper checks reject mismatched external hop display text on C and Rust", %{env: env} do
+    # Tamper hook alters phase text while leaving wire state untouched.
+    for target <- [:c, :rust] do
+      assert {:error, {:hop_display_text_mismatch, ^target, 1, expected, got}} =
+               CrossBackendHello.run_tour(
+                 env: env,
+                 gpu: false,
+                 tamper: %{target: target, kind: :corrupt_display_text}
+               )
+
+      assert got != expected
+
+      assert {:error, {:hop_display_text_mismatch, ^target, 1, ^expected, "bogus display"}} =
+               CrossBackendHello.run_tour(
+                 env: env,
+                 gpu: false,
+                 tamper: %{target: target, kind: {:corrupt_display_text, "bogus display"}}
+               )
+    end
+
+    # Real external stdout tampering of greeting word and phase name with intact wire hex.
+    dir = tmp_dir("tamper_display")
+
+    wrap_sed = fn name, bin, sed_expr ->
+      wrapper = Path.join(dir, name)
+
+      File.write!(wrapper, """
+      #!/bin/sh
+      set -e
+      "#{bin}" "$@" | sed '#{sed_expr}'
+      """)
+
+      File.chmod!(wrapper, 0o755)
+      wrapper
+    end
+
+    c_bad_greet = wrap_sed.("c_bad_greet.sh", env.c_bin, "s/hello from C/bogus from C/")
+    c_bad_phase = wrap_sed.("c_bad_phase.sh", env.c_bin, "s/phase=relay/phase=wrong/")
+    r_bad_greet = wrap_sed.("r_bad_greet.sh", env.rust_bin, "s/hello from Rust/bogus from Rust/")
+    r_bad_phase = wrap_sed.("r_bad_phase.sh", env.rust_bin, "s/phase=return/phase=wrong/")
+
+    assert {:error, {:hop_display_text_mismatch, :c, 1, expected_c, got_c_greet}} =
+             CrossBackendHello.run_tour(env: %{env | c_bin: c_bad_greet}, gpu: false)
+
+    assert expected_c == "hello from C, step 2 (phase=relay, checksum=6)"
+    assert got_c_greet == "bogus from C, step 2 (phase=relay, checksum=6)"
+
+    assert {:error, {:hop_display_text_mismatch, :c, 1, ^expected_c, got_c_phase}} =
+             CrossBackendHello.run_tour(env: %{env | c_bin: c_bad_phase}, gpu: false)
+
+    assert got_c_phase == "hello from C, step 2 (phase=wrong, checksum=6)"
+
+    assert {:error, {:hop_display_text_mismatch, :rust, 1, expected_r, got_r_greet}} =
+             CrossBackendHello.run_tour(env: %{env | rust_bin: r_bad_greet}, gpu: false)
+
+    assert expected_r == "hello from Rust, step 3 (phase=return, checksum=12)"
+    assert got_r_greet == "bogus from Rust, step 3 (phase=return, checksum=12)"
+
+    assert {:error, {:hop_display_text_mismatch, :rust, 1, ^expected_r, got_r_phase}} =
+             CrossBackendHello.run_tour(env: %{env | rust_bin: r_bad_phase}, gpu: false)
+
+    assert got_r_phase == "hello from Rust, step 3 (phase=wrong, checksum=12)"
+  end
+
   @tag :gpu
   @tag timeout: 1_200_000
   test "live GPU/WGSL tour runs BEAM -> C -> Rust -> GPU (WGSL) -> BEAM and verifies per-hop agreement and tamper checks" do
@@ -399,9 +560,18 @@ defmodule Muro.CrossBackendHelloTest do
         IO.puts("backend: #{adapter.backend}")
       end
 
+      assert report.initial_phase_name == "greet"
       assert report.final_state == %{step: 5, phase: 1, checksum: 26}
+      assert report.final_phase_name == "count"
       assert report.steps_checked == 5
       assert report.roundtrips_checked == 5
+
+      # Explicit gpu: true succeeds when an adapter is available.
+      assert {:ok, required_report} =
+               CrossBackendHello.run_tour(env: env, gpu: true, steps_per_hop: 1)
+
+      assert required_report.gpu_ran?
+      assert required_report.final_state == %{step: 5, phase: 1, checksum: 26}
 
       assert Enum.map(report.hops, &{&1.target, &1.status, &1.out_state}) == [
                {:beam, :ok, %{step: 1, phase: 1, checksum: 2}},
@@ -448,6 +618,33 @@ defmodule Muro.CrossBackendHelloTest do
                  gpu: :auto,
                  tamper: %{target: :gpu, kind: :corrupt_decoded_in}
                )
+
+      # Simulated unavailable-adapter environment scoped strictly to the child demo process:
+      # default falls back cleanly while explicit --gpu exits nonzero.
+      no_adapter_env = [
+        {"WGPU_BACKEND", "vulkan"},
+        {"VK_ICD_FILENAMES", "/nonexistent"},
+        {"VK_DRIVER_FILES", "/nonexistent"}
+      ]
+
+      {auto_out, auto_status} =
+        System.cmd("mix", ["run", "--no-compile", "scripts/cross_backend_hello.exs"],
+          env: no_adapter_env,
+          stderr_to_stdout: true
+        )
+
+      assert auto_status == 0, auto_out
+      assert auto_out =~ "skipped: no adapter found"
+      assert auto_out =~ "4/4 steps matched"
+
+      {req_out, req_status} =
+        System.cmd("mix", ["run", "--no-compile", "scripts/cross_backend_hello.exs", "--gpu"],
+          env: no_adapter_env,
+          stderr_to_stdout: true
+        )
+
+      assert req_status != 0, req_out
+      assert req_out =~ "gpu_unavailable"
     end
   end
 

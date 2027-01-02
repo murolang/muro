@@ -108,14 +108,6 @@ fn f32_to_exact_u32(f: f32) -> Result<u32, String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() == 2 && args[1] == "--probe" {
-        if cross_backend_hello::Gpu::open().is_none() {
-            eprintln!("skipped: no adapter found");
-            std::process::exit(2);
-        }
-        return;
-    }
-
     if args.len() != 3 {
         eprintln!("gpu_hop: usage: gpu_hop <wire_hex> <steps>");
         std::process::exit(1);

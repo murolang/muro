@@ -193,10 +193,11 @@ end
 
 ## Cross-backend hello world demo (tested, not certified)
 
-[`examples/cross_backend_hello.muro`](examples/cross_backend_hello.muro) defines a small counter and phase machine whose `stepVec` run compiles through Muro's existing Elixir, C, Rust, and WGSL (GPU via `wgpu`) emitters. The BEAM controller in [`scripts/cross_backend_hello.exs`](scripts/cross_backend_hello.exs) runs an end-to-end tour (`BEAM -> C -> Rust -> GPU (WGSL) -> BEAM`, falling back to `BEAM -> C -> Rust -> BEAM` when no GPU adapter is present or `--no-gpu` is passed), checks first-order wire encode/decode round-trips at every hop, and compares every step against `Muro.IR.Eval` on the same book:
+[`examples/cross_backend_hello.muro`](examples/cross_backend_hello.muro) defines a small counter and phase machine whose `stepVec` run compiles through Muro's existing Elixir, C, Rust, and WGSL (GPU via `wgpu`) emitters. The BEAM controller in [`scripts/cross_backend_hello.exs`](scripts/cross_backend_hello.exs) runs an end-to-end tour (`BEAM -> C -> Rust -> GPU (WGSL) -> BEAM`, falling back to `BEAM -> C -> Rust -> BEAM` when no GPU adapter is present or `--no-gpu` is passed, and failing with nonzero status when `--gpu` is passed without an adapter), checks first-order wire encode/decode round-trips at every hop, cross-checks external hop display text against emitted `helloWord`/`phaseName`, and compares every step against `Muro.IR.Eval` on the same book:
 
 ```
 mix run scripts/cross_backend_hello.exs
+mix run scripts/cross_backend_hello.exs --gpu
 mix run scripts/cross_backend_hello.exs --no-gpu
 ```
 

@@ -2,6 +2,7 @@
 #
 # Usage:
 #   mix run scripts/cross_backend_hello.exs
+#   mix run scripts/cross_backend_hello.exs --gpu
 #   mix run scripts/cross_backend_hello.exs --no-gpu
 #   mix run scripts/cross_backend_hello.exs --steps-per-hop 2
 #
@@ -18,7 +19,7 @@ cond do
   invalid != [] or rest != [] ->
     IO.puts(
       :stderr,
-      "usage: mix run scripts/cross_backend_hello.exs [--no-gpu] [--steps-per-hop N] [--book PATH]"
+      "usage: mix run scripts/cross_backend_hello.exs [--gpu | --no-gpu] [--steps-per-hop N] [--book PATH]"
     )
 
     System.halt(1)

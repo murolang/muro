@@ -1205,12 +1205,13 @@ A cross-backend hello world counter and phase machine (`examples/cross_backend_h
 
 The first-order state has three fields: a step counter (`step`), a 4-state phase cycle (`Phase`: `pGreet -> pCount -> pRelay -> pReturn -> pGreet`), and a running checksum (`checksum' = checksum + (step + 1) + (phaseCode + 1)`). `stepVec` expresses the transition via `std:gpu.muro`'s `gfold2` over a 3-lane vector `[step, phaseCode, checksum]` paired with lane selectors `[0.0, 1.0, 2.0]`, which all four target emitters compile directly (`mix muro.emit`, `--backend c`, `--backend rust`, and `--backend wgsl --out DIR`). The book also exports `helloWord`, `phaseName`, `phaseCode`, `phaseOfCode`, `nextPhase`, `stepWord`, and `stepAt` (runnable with `mix muro.run`), together with checked internal evidence (`phase-roundtrip`, `phase-cycle-4`, and closed trajectory equations `stepAt-1` through `stepAt-5`) formally proved with zero axioms and zero holes.
 
-The BEAM controller (`scripts/cross_backend_hello/tour.ex`) hands the 20-byte first-order wire state across each boundary (`BEAM -> C -> Rust -> GPU (WGSL) -> BEAM`, or `BEAM -> C -> Rust -> BEAM` when no GPU adapter is found or `--no-gpu` is passed), checks encode/decode round-trips on both sender and receiver, and checks every hop step by step against `Muro.IR.Eval` (`stepVec` and `stepWord`). Minimal target glue in `scripts/cross_backend_hello/{c_hop.c,rust_hop.rs,gpu_hop.rs}` handles only wire framing, invoking the emitted code, and printing the hop line.
+The BEAM controller (`scripts/cross_backend_hello/tour.ex`) hands the 20-byte first-order wire state across each boundary (`BEAM -> C -> Rust -> GPU (WGSL) -> BEAM`, falling back to `BEAM -> C -> Rust -> BEAM` when no GPU adapter is found or `--no-gpu` is passed, and failing with nonzero status when `--gpu` is passed without an available adapter), checks encode/decode round-trips on both sender and receiver, cross-checks external hop display text against emitted `helloWord`/`phaseName`, and checks every hop step by step against `Muro.IR.Eval` (`stepVec` and `stepWord`). Minimal target glue in `scripts/cross_backend_hello/{c_hop.c,rust_hop.rs,gpu_hop.rs}` handles only wire framing, invoking the emitted code, and printing the hop line.
 
 ```
 mix muro.check examples/cross_backend_hello.muro
 mix muro.run examples/cross_backend_hello.muro stepAt 5
 mix run scripts/cross_backend_hello.exs
+mix run scripts/cross_backend_hello.exs --gpu
 mix run scripts/cross_backend_hello.exs --no-gpu
 ```
 

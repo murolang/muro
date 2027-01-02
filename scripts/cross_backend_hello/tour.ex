@@ -249,7 +249,7 @@ defmodule Muro.CrossBackendHello do
 
   Options:
     * `:book` - path to `.muro` file (default `examples/cross_backend_hello.muro`)
-    * `:gpu` - `:auto` (default), `true`, or `false`
+    * `:gpu` - `:auto` (default, skip if unavailable), `true` (require GPU, error if unavailable), or `false` (skip GPU)
     * `:steps_per_hop` - positive integer (default `1`)
     * `:initial_state` - starting state (default `initial_state/0`)
     * `:work_dir` - optional build directory (preserved on exit when set)
@@ -262,26 +262,31 @@ defmodule Muro.CrossBackendHello do
     init = Keyword.get(opts, :initial_state, initial_state())
     tamper = Keyword.get(opts, :tamper)
 
-    if not (is_integer(steps_per_hop) and steps_per_hop >= 1) do
-      {:error, {:invalid_steps_per_hop, steps_per_hop}}
-    else
-      case Keyword.get(opts, :env) do
-        nil ->
-          case prepare(Keyword.take(opts, [:book, :gpu, :work_dir])) do
-            {:ok, env} ->
-              try do
-                execute_tour(env, init, steps_per_hop, gpu_mode, tamper)
-              after
-                cleanup(env)
-              end
+    cond do
+      not (is_integer(steps_per_hop) and steps_per_hop >= 1) ->
+        {:error, {:invalid_steps_per_hop, steps_per_hop}}
 
-            {:error, reason} ->
-              {:error, reason}
-          end
+      gpu_mode not in [:auto, true, false] ->
+        {:error, {:invalid_gpu_option, gpu_mode}}
 
-        env when is_map(env) ->
-          execute_tour(env, init, steps_per_hop, gpu_mode, tamper)
-      end
+      true ->
+        case Keyword.get(opts, :env) do
+          nil ->
+            case prepare(Keyword.take(opts, [:book, :gpu, :work_dir])) do
+              {:ok, env} ->
+                try do
+                  execute_tour(env, init, steps_per_hop, gpu_mode, tamper)
+                after
+                  cleanup(env)
+                end
+
+              {:error, reason} ->
+                {:error, reason}
+            end
+
+          env when is_map(env) ->
+            execute_tour(env, init, steps_per_hop, gpu_mode, tamper)
+        end
     end
   end
 
@@ -309,11 +314,16 @@ defmodule Muro.CrossBackendHello do
   end
 
   defp walk_plan([], env, state, _gpu_mode, _tamper, acc) do
+    initial_phase_name = emitted_phase_name(env.elixir_mod, acc.initial_state.phase)
+    final_phase_name = emitted_phase_name(env.elixir_mod, state.phase)
+
     {:ok,
      %{
        book: env.book,
        initial_state: acc.initial_state,
+       initial_phase_name: initial_phase_name,
        final_state: state,
+       final_phase_name: final_phase_name,
        hops: Enum.reverse(acc.hops),
        lines: Enum.reverse(acc.lines),
        steps_checked: acc.steps_checked,
@@ -350,6 +360,9 @@ defmodule Muro.CrossBackendHello do
 
   defp walk_plan([{:gpu, label, steps} | rest], env, state, gpu_mode, tamper, acc) do
     case env.gpu do
+      {:unavailable, reason} when gpu_mode == true ->
+        {:error, {:gpu_unavailable, reason}}
+
       {:unavailable, reason} ->
         line = "[#{label}]    skipped: #{reason} (continuing BEAM -> C -> Rust -> BEAM)"
 
@@ -375,6 +388,9 @@ defmodule Muro.CrossBackendHello do
 
       {:ok, gpu_bin} ->
         case run_external_hop(env, :gpu, label, gpu_bin, state, steps, tamper) do
+          {:skipped_no_adapter, _msg} when gpu_mode == true ->
+            {:error, {:gpu_unavailable, "no adapter found"}}
+
           {:skipped_no_adapter, msg} ->
             line = "[#{label}]    #{msg} (continuing BEAM -> C -> Rust -> BEAM)"
 
@@ -523,7 +539,7 @@ defmodule Muro.CrossBackendHello do
         System.cmd(bin, [wire_in, Integer.to_string(steps)], stderr_to_stdout: true)
 
       cond do
-        target == :gpu and (status == 2 or String.contains?(out, "skipped: no adapter")) ->
+        target == :gpu and status == 2 and String.contains?(out, "skipped: no adapter") ->
           {:skipped_no_adapter, "skipped: no adapter found"}
 
         status != 0 ->
@@ -558,7 +574,8 @@ defmodule Muro.CrossBackendHello do
              else:
                {:error, {:final_step_mismatch, target, List.last(step_records).state, out_state}}
            ),
-         :ok <- verify_steps_against_reference(env.ir_funs, target, in_state, step_records) do
+         :ok <- verify_steps_against_reference(env.ir_funs, target, in_state, step_records),
+         :ok <- verify_external_display_text(env.elixir_mod, target, label, step_records) do
       adapter = extract_adapter(lines)
       formatted = format_external_lines(env.elixir_mod, target, label, adapter, step_records)
 
@@ -674,15 +691,15 @@ defmodule Muro.CrossBackendHello do
 
   defp maybe_build_gpu_hop(_work_book, _work_dir, false), do: {:ok, {:unavailable, "disabled"}}
 
-  defp maybe_build_gpu_hop(work_book, work_dir, _gpu_mode) do
+  defp maybe_build_gpu_hop(work_book, work_dir, gpu_mode) do
     cargo = System.find_executable("cargo")
 
     cond do
       is_nil(cargo) ->
-        {:ok, {:unavailable, "cargo not found"}}
+        unavailable_gpu(gpu_mode, "cargo not found")
 
       not gpu_driver_likely_available?() ->
-        {:ok, {:unavailable, "no adapter found"}}
+        unavailable_gpu(gpu_mode, "no adapter found")
 
       true ->
         wgsl_dir = Path.join(work_dir, "wgsl")
@@ -714,6 +731,9 @@ defmodule Muro.CrossBackendHello do
         end
     end
   end
+
+  defp unavailable_gpu(true, reason), do: {:error, {:gpu_unavailable, reason}}
+  defp unavailable_gpu(_gpu_mode, reason), do: {:ok, {:unavailable, reason}}
 
   @doc "Shared Cargo target directory used to avoid cold wgpu rebuilds."
   def gpu_target_dir do
@@ -778,13 +798,13 @@ defmodule Muro.CrossBackendHello do
     header = [
       "Cross-backend hello world tour (tested, not certified; see issue #679 after #673)",
       "Book: #{Path.relative_to_cwd(report.book)}",
-      "Initial state: step=#{init.step} phase=#{phase_label(init.phase)} checksum=#{init.checksum}",
+      "Initial state: step=#{init.step} phase=#{report.initial_phase_name} checksum=#{init.checksum}",
       ""
     ]
 
     footer = [
       "",
-      "Final state returned to BEAM: step=#{fin.step} phase=#{phase_label(fin.phase)} checksum=#{fin.checksum}",
+      "Final state returned to BEAM: step=#{fin.step} phase=#{report.final_phase_name} checksum=#{fin.checksum}",
       "Reference checks (Muro.IR.Eval stepVec + stepWord): #{report.steps_checked}/#{report.steps_checked} steps matched",
       "Wire round-trip checks (encode/decode): #{report.roundtrips_checked}/#{report.roundtrips_checked} hops matched",
       "Note: this demo is tested, not certified. Certification is tracked in #679 after #673."
@@ -793,15 +813,42 @@ defmodule Muro.CrossBackendHello do
     Enum.join(header ++ report.lines ++ footer, "\n") <> "\n"
   end
 
-  defp format_hop_line(elixir_mod, bracket_label, target_name, %{
-         step: s,
-         phase: p,
-         checksum: c
-       }) do
+  defp emitted_phase_name(elixir_mod, phase_code) do
+    apply(elixir_mod, :phaseName, [apply(elixir_mod, :phaseOfCode, [phase_code])])
+  end
+
+  defp expected_hop_text(elixir_mod, target_name, %{step: s, phase: p, checksum: c}) do
     greet = apply(elixir_mod, :helloWord, [])
-    pname = apply(elixir_mod, :phaseName, [apply(elixir_mod, :phaseOfCode, [p])])
+    pname = emitted_phase_name(elixir_mod, p)
+    "#{greet} from #{target_name}, step #{s} (phase=#{pname}, checksum=#{c})"
+  end
+
+  defp format_hop_line(elixir_mod, bracket_label, target_name, state) do
     pad = String.pad_trailing("[#{bracket_label}]", 16)
-    "#{pad}#{greet} from #{target_name}, step #{s} (phase=#{pname}, checksum=#{c})"
+    "#{pad}#{expected_hop_text(elixir_mod, target_name, state)}"
+  end
+
+  defp verify_external_display_text(_elixir_mod, :gpu, _label, step_records) do
+    Enum.reduce_while(step_records, :ok, fn %{k: k, text: got}, :ok ->
+      if got == "" do
+        {:cont, :ok}
+      else
+        {:halt, {:error, {:hop_display_text_mismatch, :gpu, k, "", got}}}
+      end
+    end)
+  end
+
+  defp verify_external_display_text(elixir_mod, target, label, step_records)
+       when target in [:c, :rust] do
+    Enum.reduce_while(step_records, :ok, fn %{k: k, state: st, text: got}, :ok ->
+      expected = expected_hop_text(elixir_mod, label, st)
+
+      if got == expected do
+        {:cont, :ok}
+      else
+        {:halt, {:error, {:hop_display_text_mismatch, target, k, expected, got}}}
+      end
+    end)
   end
 
   defp format_external_lines(elixir_mod, :gpu, label, adapter, step_records) do
@@ -855,6 +902,7 @@ defmodule Muro.CrossBackendHello do
                   [t] -> t
                   [] -> ""
                 end
+                |> maybe_tamper_text(target, idx, tamper)
 
               {:cont, {:ok, acc ++ [%{k: idx, state: st2, hex: hex, text: text}]}}
             else
@@ -919,6 +967,20 @@ defmodule Muro.CrossBackendHello do
   end
 
   defp maybe_tamper_final(st, _target, _tamper), do: st
+
+  defp maybe_tamper_text(
+         _text,
+         target,
+         1,
+         %{target: target, kind: {:corrupt_display_text, bad_text}}
+       ),
+       do: bad_text
+
+  defp maybe_tamper_text(text, target, 1, %{target: target, kind: :corrupt_display_text}) do
+    String.replace(text, "phase=", "phase=tampered_")
+  end
+
+  defp maybe_tamper_text(text, _target, _k, _tamper), do: text
 
   # ---------------------------------------------------------------------------
   # Low-level Vec / F32 / Phase representation helpers
@@ -1006,9 +1068,4 @@ defmodule Muro.CrossBackendHello do
   defp phase_code_from_ir({:con, "Phase", "pRelay", []}), do: {:ok, 2}
   defp phase_code_from_ir({:con, "Phase", "pReturn", []}), do: {:ok, 3}
   defp phase_code_from_ir(other), do: {:error, {:unknown_ir_phase, other}}
-
-  defp phase_label(0), do: "greet"
-  defp phase_label(1), do: "count"
-  defp phase_label(2), do: "relay"
-  defp phase_label(3), do: "return"
 end
