@@ -85,7 +85,9 @@ examples/*.muro         programs
 examples/cshrl/         CSHRL: lib/ on params, envs/ supply them
 core-erlang/            Sequential Core Erlang kernel (ceval_mono), layered semantics, and lower_agrees
 lib/muro/parser.ex      .muro → named FOAS
+lib/muro/quotient.ex    surface `quotient` desugaring (Form A `Carrier / Rel` and Form B `Type where ...`) into `Quot` + `evidence` combinators
 lib/muro/ast.ex         named FOAS, to_db
+lib/muro/ast/visibility.ex central exhaustive cross-file hiding of quotient-internal names across all AST forms
 lib/muro/print.ex       surface syntax, locations, hole messages
 lib/muro/subst.ex       de Bruijn subst
 lib/muro/check.ex       Elixir mirror of Agda Check (unproved; broader than ⊢)
@@ -107,6 +109,7 @@ lib/muro/std.ex         the ordinary library, embedded at compile time
 lib/muro/std/*.muro     bool, classical, clifford, ct, gpu, kernel, le, list, maybe, ord, path, pq, real-class, real-comp, suc_bin, wide, word
 lib/muro/axiom.ex       declared axioms; lines for definitions the entry file reaches; a run that reaches one is refused
 lib/muro/emit.ex        run → Elixir source
+lib/muro/emit/quotient_raw.ex per-backend post-erasure pruning of unreachable Form B `quotient_raw` carriers
 lib/muro/repr.ex        a repr: check the host shape and emit decode/1, decode/2, and encode/2. Not a kernel term.
 lib/muro/emit/equations.ex closed equations shared by the ExUnit, pytest, Rust test, C# test, and F# test suites
 lib/muro/emit/exunit.ex closed equations → one ExUnit module (`--backend exunit`, `kind: :exunit`)
@@ -248,7 +251,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.63`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.65`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -261,7 +264,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.29.63.ez
+mix archive.install muro-0.29.65.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -364,7 +367,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.29.63
+Muro v0.29.65
 All terms check. Design rule: evidence never becomes a run.
 ```
 

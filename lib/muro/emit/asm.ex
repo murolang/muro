@@ -141,6 +141,7 @@ defmodule Muro.Emit.Asm do
       :ok ->
         case IR.elaborate(book, refuse_f32: true) do
           {:ok, funs} ->
+            book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
             # A generated fold is `stepN` in the run image. A source run
             # may have that name. Rename the fold before either image
             # builds its label map, and retarget only the fold reference.
@@ -308,6 +309,7 @@ defmodule Muro.Emit.Asm do
 
   defp session_layout_strict(book, stem) do
     with {:ok, funs} <- IR.elaborate(book, refuse_f32: true) do
+      book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
       names = names_of(book, funs)
       sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
       proto? = not (scope_ok?(funs) and not sessions_only?)
@@ -803,7 +805,7 @@ defmodule Muro.Emit.Asm do
           other -> other
         end
 
-      {:ok, %{kept: kept, skips: skips, proto?: proto?, heap?: heap?}} ->
+      {:ok, %{book: book, kept: kept, skips: skips, proto?: proto?, heap?: heap?}} ->
         case compile_kept(book, kept, stem, mode, proto?, heap?) do
           {:ok, source} ->
             source = source |> apply_prefix(prefix) |> insert_skips(skips)
@@ -826,7 +828,7 @@ defmodule Muro.Emit.Asm do
           {:ok, {prefix_layouts(kept, prefix), omitted}}
         end
 
-      {:ok, %{kept: kept, proto?: proto?}} ->
+      {:ok, %{book: book, kept: kept, proto?: proto?}} ->
         names = names_of(book, kept)
         used = MapSet.new(@runtime ++ Map.values(names))
         {plans, omitted} = AsmSession.layout(book, stem <> ".muro", kept, names, used, proto?)
@@ -845,6 +847,7 @@ defmodule Muro.Emit.Asm do
 
       :ok ->
         {:ok, funs, elab_skipped} = IR.elaborate_partial(book)
+        book = Muro.Emit.QuotientRaw.prune(book, funs: funs)
         funs = disambiguate_steps(funs, Enum.map(elab_skipped, &elem(&1, 0)))
         skipped = Map.new(elab_skipped)
         names = probe_names(funs, elab_skipped)
@@ -874,10 +877,13 @@ defmodule Muro.Emit.Asm do
                 err
 
               nil ->
+                pruned = Muro.Emit.QuotientRaw.prune(book, funs: kept)
+
                 {:ok,
                  %{
+                   book: pruned,
                    kept: kept,
-                   skips: ordered_skips(book, funs, skipped),
+                   skips: ordered_skips(pruned, funs, skipped),
                    proto?: proto?,
                    heap?: heap?
                  }}

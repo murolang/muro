@@ -104,7 +104,7 @@ defmodule Muro.Emit.Otp do
     meets = meetings(book, marked)
     remote = remote_roles?(book)
     fragment = Session.run_fragment(book, run_names_in(mods, meets))
-    decls = Session.payload_decls(book)
+    decls = book |> Muro.Emit.QuotientRaw.prune(funs: []) |> Session.payload_decls()
 
     {:ok,
      source(parent, mods, decls, fragment, host_clauses(book), marked, remote)

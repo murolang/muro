@@ -39,7 +39,7 @@ defmodule Muro.Emit.Rattle.Choreo do
   end
 
   defp build(chors, book, stem) do
-    ctx = %{decls: Muro.Session.payload_decls(book)}
+    ctx = %{decls: book |> Muro.Emit.QuotientRaw.prune(funs: []) |> Muro.Session.payload_decls()}
     reg0 = %{data: [], records: [], vars: MapSet.new()}
 
     {kept, omitted, reg} =
