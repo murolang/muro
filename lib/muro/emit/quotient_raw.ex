@@ -747,14 +747,46 @@ defmodule Muro.Emit.QuotientRaw do
        when tag in [:sess, :sjump] and is_list(args),
        do: Enum.reduce(args, acc, &walk_sexpr(&1, bound, &2))
 
-  defp walk_session_proto({:case, _scrut, arms}, bound, acc) when is_list(arms) do
-    Enum.reduce(arms, acc, fn {_label, proto}, a ->
+  defp walk_session_proto({:case, scrut, arms}, bound, acc) when is_list(arms) do
+    acc = walk_case_scrut(scrut, bound, acc)
+
+    Enum.reduce(arms, acc, fn {label, proto}, a ->
+      a = if is_binary(label), do: MapSet.put(a, label), else: a
       walk_session_proto(proto, bound, a)
     end)
   end
 
   defp walk_session_proto(other, _bound, _acc) do
     raise ArgumentError, "Muro.Emit.QuotientRaw: unhandled session protocol #{inspect(other)}"
+  end
+
+  defp walk_case_scrut({:name, var}, bound, acc), do: walk_case_var(var, bound, acc)
+
+  defp walk_case_scrut({:run, fname, var}, bound, acc) when is_binary(fname) do
+    walk_case_var(var, bound, MapSet.put(acc, fname))
+  end
+
+  defp walk_case_scrut({:run, fname, var, extra}, bound, acc)
+       when is_binary(fname) and is_list(extra) do
+    acc = Enum.reduce(extra, MapSet.put(acc, fname), &walk_case_var(&1, bound, &2))
+    walk_case_var(var, bound, acc)
+  end
+
+  defp walk_case_scrut(other, _bound, _acc) do
+    raise ArgumentError, "Muro.Emit.QuotientRaw: unhandled case scrutinee #{inspect(other)}"
+  end
+
+  defp walk_case_var(name, bound, acc) when is_atom(name) do
+    if MapSet.member?(bound, name), do: acc, else: MapSet.put(acc, Atom.to_string(name))
+  end
+
+  defp walk_case_var(name, bound, acc) when is_binary(name) do
+    if MapSet.member?(bound, name), do: acc, else: MapSet.put(acc, name)
+  end
+
+  defp walk_case_var(other, _bound, _acc) do
+    raise ArgumentError,
+          "Muro.Emit.QuotientRaw: unhandled case scrutinee variable #{inspect(other)}"
   end
 
   defp walk_sexpr({:lit, _}, _bound, acc), do: acc

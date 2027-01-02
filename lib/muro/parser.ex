@@ -5216,7 +5216,7 @@ defmodule Muro.Parser do
 
       case ident(rest) do
         {:ok, _, rest} ->
-          case parse_param_binders(skip(rest)) do
+          case without_span(fn -> parse_param_binders(skip(rest)) end) do
             {:ok, _, rest} ->
               rest = skip(rest)
               has_prefix?(rest, ":") and not has_prefix?(rest, "::")
