@@ -145,6 +145,9 @@ defmodule Muro.IRDiffCorpus do
   # value on the first `@cases` inputs and a value on later ones,
   # as `ggatherf` and `identf` do in `gpu_f32_kernels.muro` and
   # `lookup` does in `vec.muro`.
+  # The helpers in `examples/levenshtein_buf.muro` take a `Buf`. The
+  # generator has no buffer value, so every input is skipped.
+  # `levenshtein` takes two slices and is compared.
   # `rl_cartpole.muro`, `rl_cartpole_numeric.muro`, `rl_cartpole_policy.muro`,
   # `rl_cartpole_reals.muro`, `rl_cartpole_synth_policy.muro`,
   # `rl_inverted_pendulum.muro`, `rl_inverted_pendulum_policy.muro`,
@@ -309,6 +312,13 @@ defmodule Muro.IRDiffCorpus do
     {"examples/gpu_kernel_logic.muro", "rmsScale"},
     {"examples/gpu_kernel_logic.muro", "xor32"},
     {"examples/gpu_kernel_logic.muro", "xor8"},
+    {"examples/levenshtein_buf.muro", "cell-up"},
+    {"examples/levenshtein_buf.muro", "cell-write"},
+    {"examples/levenshtein_buf.muro", "init-row"},
+    {"examples/levenshtein_buf.muro", "put-init"},
+    {"examples/levenshtein_buf.muro", "step-cell"},
+    {"examples/levenshtein_buf.muro", "step-row"},
+    {"examples/levenshtein_buf.muro", "step-row-go"},
     {"examples/exact_reals.muro", "hold"},
     {"examples/exact_reals.muro", "piAt"},
     {"examples/ramanujan.muro", "hold"},

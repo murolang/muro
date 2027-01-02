@@ -72,6 +72,18 @@ defmodule Muro.Emit.Haskell do
   def render(book, path, opts \\ [])
 
   def render(book, path, opts) when is_list(book) and is_binary(path) and is_list(opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :haskell) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        render_f32(book, path, opts)
+    end
+  end
+
+  def render(_book, path, _opts) when is_binary(path), do: {:error, "#{path} has no run to emit"}
+
+  defp render_f32(book, path, opts) do
     case Muro.Emit.F32Refuse.prepare(book, :haskell) do
       {:error, msg} ->
         {:error, msg}
@@ -83,8 +95,6 @@ defmodule Muro.Emit.Haskell do
         end
     end
   end
-
-  def render(_book, path, _opts) when is_binary(path), do: {:error, "#{path} has no run to emit"}
 
   defp render_image(book, path, opts) when is_list(book) and is_binary(path) and is_list(opts) do
     linear = Keyword.get(opts, :linear, false) == true
@@ -134,11 +144,12 @@ defmodule Muro.Emit.Haskell do
     located(decl, "haskell: session #{decl.name} is not emitted: #{reason}")
   end
 
-  # Exact 1 stays `:linear`. Every other grade pair becomes `:affine`,
-  # which is what `Grade.erase/1` does to a pair, including grade 0.
-  # An atom quantity is already a kernel grade and stays.
+  # Exact 1 stays `:linear`. Every other grade pair delegates to
+  # `Muro.Grade.erase/1`, keeping reusable pairs as `:reuse` and erasing
+  # other pairs (including grade 0) to `:affine` so host fields keep
+  # their slot. An atom quantity is already a kernel grade and stays.
   defp keep_linear({:grade, _, _} = q) do
-    if Muro.Grade.kernel_qty(q) == :linear, do: :linear, else: :affine
+    if Muro.Grade.kernel_qty(q) == :linear, do: :linear, else: Muro.Grade.erase(q)
   end
 
   defp keep_linear(t) when is_tuple(t) do

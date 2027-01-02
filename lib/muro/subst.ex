@@ -43,6 +43,7 @@ defmodule Muro.Subst do
   defp shift_if({:atom, _} = t, _d), do: t
   defp shift_if({:slit, _} = t, _d), do: t
   defp shift_if({:blit, _} = t, _d), do: t
+  defp shift_if({:buflit, _, _} = t, _d), do: t
   defp shift_if({:def, _} = t, _d), do: t
   defp shift_if({:hole, _} = t, _d), do: t
   defp shift_if({:word, _, []} = t, _d), do: t
@@ -166,6 +167,28 @@ defmodule Muro.Subst do
 
       {:baft, a, b} ->
         {:baft, walk(op, d, a), walk(op, d, b)}
+
+      {:bufty, e} ->
+        {:bufty, walk(op, d, e)}
+
+      {:buflit, k, vs} ->
+        {:buflit, k, vs}
+
+      {:withbuf, e, n, init, r, f} ->
+        {:withbuf, walk(op, d, e), walk(op, d, n), walk(op, d, init), walk(op, d, r),
+         walk(op, d, f)}
+
+      {:buflen, b} ->
+        {:buflen, walk(op, d, b)}
+
+      {:bufget, b, i} ->
+        {:bufget, walk(op, d, b), walk(op, d, i)}
+
+      {:bufset, b, i, v} ->
+        {:bufset, walk(op, d, b), walk(op, d, i), walk(op, d, v)}
+
+      {:bufswap, b, i, v} ->
+        {:bufswap, walk(op, d, b), walk(op, d, i), walk(op, d, v)}
 
       {:matom, e, p, bs} ->
         {:matom, walk(op, d, e), walk(op, d + 1, p), walk_atom_branches(op, d, bs)}

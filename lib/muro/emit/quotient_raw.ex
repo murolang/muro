@@ -397,6 +397,9 @@ defmodule Muro.Emit.QuotientRaw do
       {:word, :opt, [a]} ->
         walk_live_type(ctx, a, acc, budget1)
 
+      {:bufty, a} ->
+        walk_live_type(ctx, a, acc, budget1)
+
       {:app, _, _} = app ->
         {head, args} = peel_apps(app, [])
 
@@ -460,6 +463,9 @@ defmodule Muro.Emit.QuotientRaw do
         acc
 
       {:blit, _} ->
+        acc
+
+      {:buflit, _, _} ->
         acc
 
       {:hole, _} ->
@@ -536,6 +542,9 @@ defmodule Muro.Emit.QuotientRaw do
         acc
 
       {:blit, _} ->
+        acc
+
+      {:buflit, _, _} ->
         acc
 
       {:hole, _} ->
